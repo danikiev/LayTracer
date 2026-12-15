@@ -22,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Removed
 
 - the unused private helper ``solver._interface_transmission`` and unused imports in ``solver.py``; ``LayerStack`` remains available from ``laytracer`` and ``laytracer.model`` (#20)
+- support for Python 3.9, which reached its end of life in October 2025; LayTracer needs Python 3.10 or later
 
 ### Fixed
 
@@ -32,7 +33,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - the example 5 plot title and the test docstrings show their non-ASCII characters again; an encoding error had replaced them with question marks since v0.4.0
 - the documentation states correctly when sensitivity records are marked invalid, and every public function and dataclass documents its parameters, return values and fields (#21)
 - display formulas in the documentation no longer show a small vertical scroll bar in Chrome and Edge
-- the Python 3.9 tests run again, on Ubuntu 24.04: GitHub has no Python 3.9 for Ubuntu 26.04, which ``ubuntu-latest`` now uses
 
 ## [v0.5.0] - 2026-10-12
 

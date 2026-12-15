@@ -32,7 +32,7 @@ Dependencies
 LayTracer leverages numerous Python packages. 
 Below are the key dependencies:
 
-* `Python <https://www.python.org>`_ (3.9 or newer)
+* `Python <https://www.python.org>`_ (3.10 or newer)
 * `NumPy <https://www.numpy.org>`_ (2 or newer)
 * `SciPy <https://www.scipy.org>`_
 * `Pandas <https://pandas.pydata.org/>`_

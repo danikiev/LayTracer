@@ -41,7 +41,7 @@ Documentation: [https://danikiev.github.io/LayTracer](https://danikiev.github.io
 
 ### Prerequisites
 
-- Python 3.9 or newer and `pip`
+- Python 3.10 or newer and `pip`
 - [Conda](https://conda.io) package manager (recommended for full reproducible setup via [miniforge](https://github.com/conda-forge/miniforge))
 
 ### Install with conda
@@ -113,7 +113,7 @@ pip install -e .
 
 ### Dependencies
 
-- Python ≥ 3.9
+- Python ≥ 3.10
 - NumPy (≥ 2), SciPy, Pandas
 - Matplotlib, Plotly, cmcrameri
 - psutil, joblib (≥ 1.4)
