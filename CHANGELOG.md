@@ -29,6 +29,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - ``SolveDiagnostics.criticality_margin`` is evaluated from ``q`` and no longer reads 0 for near-grazing rays that still propagate (#19)
 - the example 5 plot title and the test docstrings show their non-ASCII characters again; an encoding error had replaced them with question marks since v0.4.0
 - the documentation states correctly when sensitivity records are marked invalid, and every public function and dataclass documents its parameters, return values and fields (#21)
+- display formulas in the documentation no longer show a small vertical scroll bar in Chrome and Edge
 
 ## [v0.5.0] - 2026-10-12
 
