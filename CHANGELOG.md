@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - the package source is plain ASCII, which a test enforces; plot labels and the rendered documentation look as before (#22)
 - the reference list at the end of the PDF documentation is titled References, as on the HTML pages
+- the documentation requires Sphinx 9.1.1 or later, whose PDF tables work with the June 2026 LaTeX release, in place of the workaround in ``conf.py`` ([sphinx-doc/sphinx#14465](https://github.com/sphinx-doc/sphinx/issues/14465))
 
 ### Removed
 
