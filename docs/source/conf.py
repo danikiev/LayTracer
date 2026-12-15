@@ -250,6 +250,8 @@ latex_elements = {
     'preamble': r'''
 \usepackage{csquotes}
 \usepackage[titles]{tocloft}
+% The reference list at the end of the PDF has the title of the reference lists of the HTML pages
+\addto\captionsenglish{\renewcommand{\bibname}{References}}
 \usepackage{qrcode}
 \AtEndDocument{%
 \clearpage

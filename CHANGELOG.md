@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - the package source is plain ASCII, which a test enforces; plot labels and the rendered documentation look as before (#22)
+- the reference list at the end of the PDF documentation is titled References, as on the HTML pages
 
 ### Removed
 
