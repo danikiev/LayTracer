@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - optional ``q`` and ``vmax`` keyword arguments of ``psv_rt_coefficients``, ``sh_rt_coefficients`` and ``normalize_rt_coefficient``, which evaluate the coefficients without cancellation near grazing incidence (#18)
 - ``RayResult.q``, the transformed ray parameter of the solved ray (#18)
 - support for PEP 440 pre-release tags such as ``v1.0.0rc1`` in the release workflows, described in ``RELEASE.md`` (#23)
+- support for Python 3.15, which the tests now cover
 
 ### Changed
 
