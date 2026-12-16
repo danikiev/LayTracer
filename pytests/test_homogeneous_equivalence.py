@@ -143,15 +143,18 @@ class TestHomogeneousEquivalence:
     # fixtures
 
     @pytest.fixture(scope="class")
-    def analytical(self):
+    @classmethod
+    def analytical(cls):
         return _analytical_solution()
 
     @pytest.fixture(scope="class")
-    def homo_code(self):
+    @classmethod
+    def homo_code(cls):
         return _run_code(_homo_model())
 
     @pytest.fixture(scope="class")
-    def layered_code(self):
+    @classmethod
+    def layered_code(cls):
         return _run_code(_two_layer_identical_model())
 
     # travel time
