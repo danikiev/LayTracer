@@ -1,0 +1,20 @@
+Item,Value
+Date,2026-12-16
+LayTracer commit,52f0fcc
+Python,3.12.16
+Platform,Windows-11-10.0.26300-SP0
+Processor,"Intel64 Family 6 Model 170 Stepping 4, GenuineIntel"
+numpy,2.5.5
+scipy,1.18.1
+pandas,3.1.2
+mpmath,1.4.1
+fteikpy,2.4.0
+pykonal,0.4.1
+scikit-fmm,2025.6.23
+matplotlib,3.11.2
+cmcrameri,2.0.2
+Threads,1
+Seed,none: the comparison has no random numbers
+fteikpy sweeps,2; a third sweep gives the same times
+scikit-fmm start,circle of radius 5 h around the source
+Command,python comparisons/head_waves.py

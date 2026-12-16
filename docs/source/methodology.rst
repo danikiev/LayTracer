@@ -62,6 +62,8 @@ branch discovery or automatic phase search.
 
 ----
 
+.. _head-waves-first-arrivals:
+
 Head waves and first arrivals
 =============================
 

@@ -1,0 +1,36 @@
+# Packages of the comparison scripts. They are not dependencies of LayTracer.
+# Create the environment from the repository root, then install LayTracer
+# from the checkout:
+#
+#   conda env create -f comparisons/environment.yml
+#   conda activate laytracer-comparisons
+#   pip install --no-deps -e .
+name: laytracer-comparisons
+channels:
+  - conda-forge
+dependencies:
+  - python=3.12
+  # LayTracer
+  - numpy>=2
+  # OpenBLAS: numpy with the MKL build of conda-forge crashed in matrix
+  # products on the computer that made the stored results.
+  - libblas=*=*openblas
+  - scipy
+  - pandas
+  - matplotlib
+  - plotly
+  - cmcrameri
+  - psutil
+  - joblib>=1.4
+  # Reference and compared codes
+  - mpmath=1.4.1
+  - obspy=1.5.1
+  - scikit-fmm=2025.6.23
+  - numba
+  - pip
+  - pip:
+      - pyrocko==2026.6.2
+      - fteikpy==2.4.0
+      # PyKonal has no binary wheel for every platform. Where it has none,
+      # pip builds it, which needs a C compiler.
+      - pykonal==0.4.1

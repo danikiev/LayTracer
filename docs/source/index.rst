@@ -143,6 +143,7 @@ Overview
    getting_started
    methodology   
    examples/index
+   comparisons/index
    api/index
    citing
    contributing

@@ -1,0 +1,28 @@
+Solver,Interfaces,h (m),Nodes,Run time (s),Largest error (ms),RMS error (ms),Mean error (ms)
+fteikpy,on grid lines,50,"35,506",0.02,0.738,0.149,+0.110
+PyKonal,on grid lines,50,"35,506",0.03,9.210,4.697,-3.972
+scikit-fmm,on grid lines,50,"35,506",0.01,15.168,9.284,-8.776
+fteikpy,on grid lines,25,"140,995",0.06,0.797,0.079,+0.056
+PyKonal,on grid lines,25,"140,995",0.11,4.547,2.404,-2.046
+scikit-fmm,on grid lines,25,"140,995",0.09,8.230,4.867,-4.601
+fteikpy,on grid lines,12.5,"561,925",0.27,0.743,0.047,+0.027
+PyKonal,on grid lines,12.5,"561,925",0.38,2.312,1.224,-1.045
+scikit-fmm,on grid lines,12.5,"561,925",0.27,4.239,2.444,-2.311
+fteikpy,on grid lines,6.25,"2,243,593",0.92,0.804,0.036,+0.012
+PyKonal,on grid lines,6.25,"2,243,593",1.82,1.157,0.621,-0.532
+scikit-fmm,on grid lines,6.25,"2,243,593",1.35,1.848,1.259,-1.190
+fteikpy,on grid lines,3.125,"8,966,161",7.55,0.829,0.033,+0.005
+PyKonal,on grid lines,3.125,"8,966,161",8.22,0.592,0.314,-0.269
+scikit-fmm,on grid lines,3.125,"8,966,161",5.63,0.925,0.633,-0.597
+fteikpy,inside cells,30,"98,056",0.04,4.956,1.558,+0.159
+PyKonal,inside cells,30,"98,056",0.09,8.111,3.314,+3.040
+scikit-fmm,inside cells,30,"98,056",0.07,4.245,1.063,+0.103
+fteikpy,inside cells,15,"390,511",0.18,2.484,0.770,-0.021
+PyKonal,inside cells,15,"390,511",0.37,2.314,1.656,+1.544
+scikit-fmm,inside cells,15,"390,511",0.22,1.891,0.522,+0.063
+fteikpy,inside cells,7.5,"1,558,621",0.67,1.243,0.392,+0.040
+PyKonal,inside cells,7.5,"1,558,621",1.23,1.931,0.802,+0.735
+scikit-fmm,inside cells,7.5,"1,558,621",0.84,0.917,0.256,-0.046
+fteikpy,inside cells,3.75,"6,227,641",4.36,0.789,0.194,-0.007
+PyKonal,inside cells,3.75,"6,227,641",5.45,0.533,0.404,+0.376
+scikit-fmm,inside cells,3.75,"6,227,641",3.50,0.481,0.129,-0.020
