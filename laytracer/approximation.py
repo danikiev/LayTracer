@@ -557,7 +557,8 @@ class TravelTimeApproximator:
         source_phase : {"P", "SV", "SH", "S"}
             One direct-ray source phase. Ignored when ``itinerary`` is given.
         itinerary : RayItinerary, optional
-            Explicit ordered fixed-topology path.
+            Explicit ordered fixed-topology path. A head-wave itinerary
+            raises ``ValueError``.
         n_jobs, backend, sequential_limit, rays_per_chunk, tol, max_iter, verbose
             Controls forwarded to the exact anchor call to :func:`trace_rays`.
 
@@ -575,6 +576,11 @@ class TravelTimeApproximator:
         if itinerary is not None:
             if not isinstance(itinerary, RayItinerary):
                 raise TypeError("itinerary must be a RayItinerary object.")
+            if any(interaction.kind == "head" for interaction in itinerary.interactions):
+                raise ValueError(
+                    "TravelTimeApproximator does not support head-wave itineraries: whether "
+                    "a head wave exists depends on the offset, not only on the endpoint layers."
+                )
             phase = itinerary.source_phase
         else:
             if not isinstance(source_phase, str):

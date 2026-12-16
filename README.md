@@ -198,10 +198,39 @@ print(kernel.vp_layer_indices, kernel.dtravel_time_dvp)
 print(kernel.vs_layer_indices, kernel.dtravel_time_dvs)
 ```
 
-The itinerary is fixed by the caller. LayTracer does not search for phase
-branches or guarantee a global first arrival. The legacy ``reflection=`` and
+The itinerary is fixed by the caller. Apart from the first-arrival mode below,
+LayTracer does not search for phase branches. The legacy ``reflection=`` and
 ``refraction=`` tuple arguments remain available; in that API ``refraction``
 means a prescribed transmission or mode conversion, not a head wave.
+
+### Trace head waves and first arrivals
+
+```python
+head = laytracer.trace_rays(
+    source,
+    receiver,
+    vel_df,
+    itinerary=laytracer.RayItinerary("P", [laytracer.Interaction(3500.0, "head", "P")]),
+)
+
+first = laytracer.trace_rays(
+    source,
+    receiver,
+    vel_df,
+    first_arrival=True,
+    requested={"travel_times", "rays", "branches"},
+)
+print(head.travel_times[0], first.travel_times[0], first.branches[0])
+```
+
+A head wave runs along an interface in the faster layer beyond it. Its time,
+ray parameter and path have a closed form, and its outputs are NaN where it does
+not exist. Its spreading and coefficient products are NaN, because a head wave
+is not a zero-order ray. With ``first_arrival=True``, each pair returns the
+earliest of the direct wave and all head waves. This is the first-arrival time
+that an eikonal solver computes on a grid; LayTracer computes it from rays,
+without a grid. ``branches`` is -1 for the direct wave, or the row of the
+head-wave interface in the ``Depth`` column.
 
 ### Approximate a dense traveltime table from exact anchors
 
@@ -308,9 +337,9 @@ fig.show()
 
 | Symbol | Description |
 | --- | --- |
-| `trace_rays(sources, receivers, velocity_df, ...)` | Trace all source–receiver pairs with optional parallelism; multi-phase input returns a phase-keyed result dictionary |
-| `Interaction` / `RayItinerary` | Ordered, fixed-topology reflection and transmission/mode-conversion description |
-| `TraceResult` | Container: source phase, travel times, ray paths, ray parameters, optional attributes, diagnostics, and sensitivities |
+| `trace_rays(sources, receivers, velocity_df, ...)` | Trace all source–receiver pairs with optional parallelism; multi-phase input returns a phase-keyed result dictionary; `first_arrival=True` returns the earliest of the direct wave and the head waves |
+| `Interaction` / `RayItinerary` | Ordered, fixed-topology reflection, transmission/mode-conversion and head-wave description |
+| `TraceResult` | Container: source phase, travel times, ray paths, ray parameters, optional attributes, diagnostics, sensitivities, and branches |
 | `RaySensitivity` | Sparse fixed-topology derivatives with respect to layer velocities, interface depths, and endpoint coordinates |
 
 ### Approximation

@@ -74,7 +74,7 @@ class RaySensitivity:
         Horizontal slowness :math:`p` of the solved ray (s/m).
     doffset_dray_parameter : float
         :math:`X_p` of the solved ray (m^2/s); infinite for a horizontal
-        ray within one layer.
+        ray within one layer and for a head wave.
     valid : bool
         *False* if the ray cannot be differentiated.  The layer and
         interface arrays are then empty, and the endpoint gradients,
@@ -360,4 +360,117 @@ def compute_ray_sensitivity(
         dray_parameter_dreceiver=dparameter_receiver,
         ray_parameter=p,
         doffset_dray_parameter=x_p,
+    )
+
+
+def compute_head_wave_sensitivity(
+    model: ModelArrays,
+    source: np.ndarray,
+    receiver: np.ndarray,
+    source_phase: str,
+    interface_index: int,
+    glide_layer: int,
+) -> RaySensitivity:
+    r"""Differentiate one head wave at fixed horizontal offset.
+
+    The head wave runs along the interface in row *interface_index* of the
+    model ``Depth`` array, in *glide_layer*, at the velocity :math:`v_n`.
+    Its ray parameter :math:`p = 1/v_n` does not depend on the geometry, so
+    :math:`X_p` is infinite and the only ray-parameter derivative is
+    :math:`p_{v_n} = -1/v_n^2`.  The time
+    :math:`T = pX + \sum_j h_j c_j / v_j`, with
+    :math:`c_j = \sqrt{1 - p^2 v_j^2}` on the legs, has the leg derivatives
+    :math:`T_{v_j} = -h_j/(v_j^2 c_j)` and :math:`T_{h_j} = c_j/v_j` of
+    :func:`compute_ray_sensitivity`, and
+
+    .. math::
+
+       \frac{\partial T}{\partial v_n} = -\frac{L}{v_n^2}, \qquad
+       L = X - \sum_j \frac{h_j p v_j}{c_j},
+
+    where :math:`L` is the length of the path along the interface.  An
+    endpoint on the interface takes its depth derivative from the layer on
+    the side of the endpoints, where the head wave exists.
+    """
+    source = np.asarray(source, dtype=np.float64)
+    receiver = np.asarray(receiver, dtype=np.float64)
+    phase = normalize_phase(source_phase)
+    velocities = model.vp if phase == "P" else model.vs
+    v_n = float(velocities[glide_layer])
+    p = 1.0 / v_n
+    depth = float(model.depths[interface_index])
+    # +1 if the endpoints are above the interface, -1 if they are below it.
+    side = 1.0 if glide_layer == interface_index else -1.0
+    endpoint_layer = interface_index - 1 if side > 0.0 else interface_index
+
+    def _legs(z_start, z_end):
+        segment = {"start_z": z_start, "end_z": z_end, "phase": phase}
+        return [leg for leg in compile_path_legs(model, [segment]) if leg.thickness > 1e-9]
+
+    source_legs = _legs(float(source[2]), depth)
+    receiver_legs = _legs(depth, float(receiver[2]))
+    legs = source_legs + receiver_legs
+    h = np.array([leg.thickness for leg in legs], dtype=np.float64)
+    v = np.array([leg.velocity for leg in legs], dtype=np.float64)
+    c = np.sqrt((v_n - v) * (v_n + v)) / v_n
+
+    delta = receiver - source
+    horizontal = float(np.hypot(delta[0], delta[1]))
+    glide_length = max(horizontal - float(np.sum(h * p * v / c)), 0.0)
+
+    layer_indices = np.array([leg.layer_index for leg in legs] + [glide_layer], dtype=np.int64)
+    phases = np.array([leg.phase for leg in legs] + [phase])
+    dtime_dvelocity = np.append(-h / (v**2 * c), -glide_length / v_n**2)
+    dparameter_dvelocity = np.append(np.zeros(len(legs)), -1.0 / v_n**2)
+    vp_indices, dtime_dvp, dparameter_dvp = _group_layer_derivatives(
+        layer_indices, phases == "P", dtime_dvelocity, dparameter_dvelocity
+    )
+    vs_indices, dtime_dvs, dparameter_dvs = _group_layer_derivatives(
+        layer_indices, phases != "P", dtime_dvelocity, dparameter_dvelocity
+    )
+
+    # The legs of both endpoints end in the layer next to the interface.
+    v_end = float(velocities[endpoint_layer])
+    eta_end = float(np.sqrt((v_n - v_end) * (v_n + v_end))) / (v_n * v_end)
+    interface_indices: list[int] = []
+    dtime_interfaces: list[float] = []
+    depth_tolerance = 1e-8
+    for row, interface_depth in enumerate(model.depths[1:], start=1):
+        if row == interface_index:
+            interface_indices.append(row)
+            dtime_interfaces.append(2.0 * side * eta_end)
+            continue
+        thickness_coeff = np.zeros(len(legs), dtype=np.float64)
+        for index, leg in enumerate(legs):
+            if abs(leg.z_end - interface_depth) <= depth_tolerance:
+                thickness_coeff[index] += leg.direction
+            if abs(leg.z_start - interface_depth) <= depth_tolerance:
+                thickness_coeff[index] -= leg.direction
+        if np.any(thickness_coeff):
+            interface_indices.append(row)
+            dtime_interfaces.append(float(np.sum(thickness_coeff * c / v)))
+
+    if horizontal > 1e-12:
+        ux, uy = delta[0] / horizontal, delta[1] / horizontal
+    else:
+        ux, uy = 0.0, 0.0
+    source_eta = c[0] / v[0] if source_legs else eta_end
+    receiver_eta = c[-1] / v[-1] if receiver_legs else eta_end
+
+    return RaySensitivity(
+        vp_layer_indices=vp_indices,
+        dtravel_time_dvp=dtime_dvp,
+        dray_parameter_dvp=dparameter_dvp,
+        vs_layer_indices=vs_indices,
+        dtravel_time_dvs=dtime_dvs,
+        dray_parameter_dvs=dparameter_dvs,
+        interface_indices=np.asarray(interface_indices, dtype=np.int64),
+        dtravel_time_dinterface_depths=np.asarray(dtime_interfaces, dtype=np.float64),
+        dray_parameter_dinterface_depths=np.zeros(len(interface_indices)),
+        dtravel_time_dsource=np.array([-p * ux, -p * uy, -side * source_eta]),
+        dtravel_time_dreceiver=np.array([p * ux, p * uy, -side * receiver_eta]),
+        dray_parameter_dsource=np.zeros(3),
+        dray_parameter_dreceiver=np.zeros(3),
+        ray_parameter=p,
+        doffset_dray_parameter=np.inf,
     )

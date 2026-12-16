@@ -434,8 +434,9 @@ class SolveDiagnostics:
         :func:`solve` raises :class:`RuntimeError` when it does not, so the
         diagnostics it returns always have ``converged=True``.
     method : str
-        ``"q_newton"`` for the quadratic iteration or ``"q_brentq"`` for
-        the safeguarded bracketed fallback.
+        ``"q_newton"`` for the quadratic iteration, ``"q_brentq"`` for
+        the safeguarded bracketed fallback, or ``"head_wave"`` for the
+        closed-form head wave, which has ``q`` infinite.
     iterations : int
         Number of quadratic Newton updates attempted.
     fallback_iterations : int
@@ -1056,6 +1057,266 @@ def solve(
         complex_coefficient_product=complex_prod_val,
         diagnostics=diagnostics,
         q=float(q),
+    )
+
+
+# =======================================================================
+#  Head waves
+# =======================================================================
+
+def _head_wave_times(
+    depths: np.ndarray,
+    velocities: np.ndarray,
+    z_src: float,
+    z_rcv: float,
+    epicentral_dist: float,
+) -> tuple[np.ndarray, np.ndarray]:
+    r"""Closed-form head-wave times along every model interface.
+
+    A head wave runs along the interface at depth :math:`d` in the layer
+    beyond it: the layer below :math:`d` if both endpoints are above it, and
+    the layer above :math:`d` if both are below it.  With the thicknesses
+    :math:`h_k` and velocities :math:`v_k` of the legs between the endpoints
+    and the interface, and the velocity :math:`v_n` beyond it,
+
+    .. math::
+
+       T = \frac{X}{v_n} + \sum_k h_k \sqrt{\frac{1}{v_k^2} - \frac{1}{v_n^2}},
+       \qquad
+       X_{\mathrm{crit}} = \sum_k \frac{h_k v_k}{\sqrt{v_n^2 - v_k^2}}.
+
+    The head wave exists if every leg is slower than :math:`v_n` and
+    :math:`X \ge X_{\mathrm{crit}}`.  An endpoint on the interface has a leg
+    of zero length.  If both endpoints are on it, the faster side is taken.
+
+    Parameters
+    ----------
+    depths : numpy.ndarray
+        Layer-top depths (m, positive downward), shape ``(L,)``.  The first
+        layer extends upward and the last downward without limit.
+    velocities : numpy.ndarray
+        Phase velocity of each layer (m/s), shape ``(L,)``.
+    z_src, z_rcv : float
+        Endpoint depths (m, positive downward).
+    epicentral_dist : float
+        Horizontal endpoint distance :math:`X` (m).
+
+    Returns
+    -------
+    times : numpy.ndarray
+        Head-wave time along the interface in each row ``1, ..., L - 1`` of
+        *depths* (s), shape ``(L - 1,)``; ``inf`` where no head wave exists.
+    glide_layers : numpy.ndarray of int
+        Index of the layer that carries each head wave, shape ``(L - 1,)``.
+    """
+    depths = np.asarray(depths, dtype=np.float64)
+    v = np.asarray(velocities, dtype=np.float64)
+    rows = np.arange(1, len(depths))
+    if rows.size == 0:
+        return np.empty(0), np.empty(0, dtype=np.int64)
+
+    tops = depths.copy()
+    tops[0] = -np.inf
+    bottoms = np.append(depths[1:], np.inf)
+    # Endpoints above the interface: the head wave runs in the layer below it.
+    below = _head_waves_below_endpoints(tops, bottoms, v, (z_src, z_rcv), epicentral_dist)
+    # Endpoints below the interface: the same in the model turned upside down.
+    above = _head_waves_below_endpoints(
+        -bottoms[::-1], -tops[::-1], v[::-1], (-z_src, -z_rcv), epicentral_dist
+    )[::-1]
+    return np.minimum(below, above), np.where(above < below, rows - 1, rows)
+
+
+def _head_waves_below_endpoints(
+    tops: np.ndarray,
+    bottoms: np.ndarray,
+    v: np.ndarray,
+    ends: tuple[float, float],
+    epicentral_dist: float,
+) -> np.ndarray:
+    r"""Head-wave times along the interfaces below both endpoints.
+
+    The interface in row ``j`` is the top of layer ``j``, and its head wave
+    runs in that layer.  Returns the times for rows ``1, ..., L - 1``, with
+    ``inf`` where no head wave exists.  Only the rows that pass two O(L)
+    checks are summed: the layer below the interface must be faster than
+    every leg, and the lower bound :math:`\sum_k h_k v_k / v_n` of
+    :math:`X_{\mathrm{crit}}` must not exceed the offset.
+    """
+    depth_tolerance = 1e-9
+    roundoff = 64.0 * _FLOAT_EPS * max(epicentral_dist, 1.0)
+    # Leg length of both endpoints in each layer k above an interface below them.
+    h = sum(np.clip(bottoms[:-1] - np.maximum(z, tops[:-1]), 0.0, None) for z in ends)
+    legs = h > depth_tolerance
+    h = np.where(legs, h, 0.0)
+    v_legs = v[:-1]
+    v_n = v[1:]
+    fastest_leg = np.maximum.accumulate(np.where(legs, v_legs, 0.0))
+    candidates = np.flatnonzero(
+        (max(ends) <= tops[1:] + depth_tolerance)
+        & (v_n > fastest_leg)
+        & (np.cumsum(h * v_legs) / v_n <= epicentral_dist + roundoff)
+    )
+    times = np.full(v_n.size, np.inf)
+    if candidates.size == 0:
+        return times
+
+    # Rows: candidate interfaces; columns: the layers above the deepest of them.
+    n_columns = candidates[-1] + 1
+    v_k = v_legs[:n_columns]
+    v_c = v_n[candidates][:, None]
+    above = np.arange(n_columns) <= candidates[:, None]
+    h_c = np.where(above, h[:n_columns], 0.0)
+    on_leg = h_c > 0.0
+    root = np.sqrt(np.where(on_leg, (v_c - v_k) * (v_c + v_k), 1.0))
+    x_crit = np.sum(h_c * v_k / root, axis=1)
+    intercept = np.sum(h_c * root / (np.where(on_leg, v_k, 1.0) * v_c), axis=1)
+    exists = epicentral_dist >= x_crit - roundoff
+    times[candidates] = np.where(exists, epicentral_dist / v_c[:, 0] + intercept, np.inf)
+    return times
+
+
+def _solve_head_wave(
+    segments: list[dict],
+    phase: str,
+    glide_velocity: float,
+    glide_q: float | None,
+    epicentral_dist: float,
+    z_src: float,
+    z_rcv: float,
+    interface_depth: float,
+    return_ray_path: bool = True,
+    need_ray_parameter: bool = True,
+    need_tstar: bool = False,
+    need_spreading: bool = False,
+    need_trans_product: bool = False,
+    need_complex_coefficient_product: bool = False,
+    need_diagnostics: bool = False,
+) -> RayResult:
+    r"""Trace a head wave in closed form.
+
+    The ray meets the interface at the critical angle, runs the glide length
+    :math:`L = X - X_{\mathrm{crit}}` along it at the velocity :math:`v_n` of
+    the layer beyond it, and leaves it at the critical angle.  With
+    :math:`p = 1/v_n` and :math:`r_k = \sqrt{(v_n - v_k)(v_n + v_k)} =
+    v_n\cos\theta_k`, a leg layer adds :math:`h_k v_k / r_k` to the offset
+    and :math:`h_k v_n / (v_k r_k)` to the time, so that
+
+    .. math::
+
+       T = \frac{X}{v_n} + \sum_k \frac{h_k r_k}{v_k v_n}, \qquad
+       t^* = \sum_k \frac{h_k v_n}{v_k r_k Q_k} + \frac{L}{v_n Q_n}.
+
+    A head wave is not a zero-order ray, so the spreading and the
+    coefficient products are NaN.  The caller checks that the head wave
+    exists (see :func:`_head_wave_times`).
+
+    Parameters
+    ----------
+    segments : list of dict
+        The source leg toward the interface and the receiver leg away from
+        it, with keys 'h', 'v', 'phase', 'start_z', 'end_z' and, for t*,
+        'qp' or 'qs'.  A leg of zero length is omitted.
+    phase : str
+        Canonical phase of the head wave.
+    glide_velocity : float
+        Velocity :math:`v_n` of the layer beyond the interface (m/s).
+    glide_q : float or None
+        Quality factor :math:`Q_n` of that layer, needed for t*.
+    epicentral_dist : float
+        Horizontal source-receiver distance :math:`X` (m).
+    z_src, z_rcv : float
+        Source and receiver depths (m, positive downward).
+    interface_depth : float
+        Depth of the interface (m, positive downward).
+    return_ray_path, need_ray_parameter, need_tstar : bool
+        Outputs to compute, as in :func:`solve`.
+    need_spreading, need_trans_product, need_complex_coefficient_product : bool
+        Outputs returned as NaN.
+    need_diagnostics : bool
+        Return a :class:`SolveDiagnostics` record with ``method="head_wave"``.
+
+    Returns
+    -------
+    RayResult
+        The head-wave ray.  Outputs that were not requested are *None*.
+    """
+    v_n = float(glide_velocity)
+    if need_tstar:
+        _validate_dynamic_inputs(segments, [], need_tstar=True, need_coefficients=False)
+        if glide_q is None:
+            raise ValueError(f"{q_factor_key(phase).upper()} is required when tstar is requested.")
+        if not np.isfinite(glide_q) or glide_q <= 0.0:
+            raise ValueError("Requested tstar requires finite, positive Q values.")
+
+    tt = epicentral_dist / v_n
+    tstar_val = 0.0
+    x_legs = 0.0
+    pts_list = [[0.0, z_src]]
+    for seg in segments:
+        going_down = seg["end_z"] >= seg["start_z"]
+        order = slice(None) if going_down else slice(None, None, -1)
+        seg_h = np.asarray(seg["h"], dtype=np.float64)[order]
+        seg_v = np.asarray(seg["v"], dtype=np.float64)[order]
+        root = np.sqrt((v_n - seg_v) * (v_n + seg_v))
+        dx = seg_h * seg_v / root
+        tt += float(np.sum(seg_h * root / (seg_v * v_n)))
+        x_legs += float(np.sum(dx))
+        if need_tstar:
+            seg_q = np.asarray(seg[q_factor_key(seg["phase"])], dtype=np.float64)[order]
+            tstar_val += float(np.sum(seg_h * v_n / (seg_v * root * seg_q)))
+        if return_ray_path:
+            step_z = seg_h if going_down else -seg_h
+            z = seg["start_z"] + np.cumsum(step_z)
+            z[-1] = seg["end_z"]
+            if seg["end_z"] == interface_depth:
+                # Source leg: from the source to the start of the glide.
+                x = np.cumsum(dx)
+            else:
+                # Receiver leg: from the end of the glide to the receiver.
+                remaining = np.cumsum(dx[::-1])[::-1]
+                x = epicentral_dist - np.append(remaining[1:], 0.0)
+                pts_list.append([epicentral_dist - remaining[0], interface_depth])
+            pts_list.extend(np.column_stack((x, z)).tolist())
+
+    glide_length = max(epicentral_dist - x_legs, 0.0)
+    if need_tstar:
+        tstar_val += glide_length / (v_n * glide_q)
+
+    pts = None
+    if return_ray_path:
+        if not segments or segments[-1]["end_z"] == interface_depth:
+            # No receiver leg: the glide ends at the receiver.
+            pts_list.append([epicentral_dist, z_rcv])
+        pts = np.array(pts_list)
+
+    p = 1.0 / v_n
+    diagnostics = SolveDiagnostics(
+        converged=True,
+        method="head_wave",
+        iterations=0,
+        initial_q=np.inf,
+        final_q=np.inf,
+        initial_ray_parameter=p,
+        ray_parameter=p,
+        signed_offset_residual=0.0,
+        absolute_offset_residual=0.0,
+        conditioning=0.0,
+        criticality_margin=0.0,
+    ) if need_diagnostics else None
+
+    return RayResult(
+        travel_time=tt,
+        ray_path=pts,
+        ray_parameter=p if need_ray_parameter else None,
+        tstar=tstar_val if need_tstar else None,
+        spreading=np.nan if need_spreading else None,
+        trans_product=np.nan if need_trans_product else None,
+        complex_coefficient_product=(
+            complex(np.nan, 0.0) if need_complex_coefficient_product else None
+        ),
+        diagnostics=diagnostics,
+        q=np.inf,
     )
 
 

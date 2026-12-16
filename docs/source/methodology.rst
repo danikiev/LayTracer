@@ -55,9 +55,106 @@ offset and traveltime while retaining one physical model-parameter index.
 
 The legacy ``reflection`` and ``refraction`` tuple arguments compile to the
 same representation.  In that legacy spelling, ``refraction`` denotes a
-prescribed transmission or mode conversion.  It does not enumerate a
-critically refracted head wave.  The solver does not perform branch discovery,
-automatic phase search, or global first-arrival selection.
+prescribed transmission or mode conversion, not a head wave.  Head waves have
+their own interaction kind, ``head``, described in the next section.  Apart
+from the first-arrival mode of that section, the solver does not perform
+branch discovery or automatic phase search.
+
+----
+
+Head waves and first arrivals
+=============================
+
+A ray cannot turn inside a flat layer of constant velocity.  The first arrival
+between two points is therefore the direct wave or a head wave.  A head wave
+runs along an interface at depth :math:`d` in the layer beyond it: in the layer
+below :math:`d` if both endpoints are above :math:`d`, and in the layer above
+:math:`d` if both endpoints are below it.  Let :math:`v_n` be the velocity of
+that layer, and let :math:`h_k` and :math:`v_k` be the thicknesses and
+velocities of the legs between the endpoints and the interface.  The head wave
+has the closed form
+
+.. math::
+   p = \frac{1}{v_n}, \qquad
+   T = \frac{X}{v_n} + \sum_k h_k \sqrt{\frac{1}{v_k^2} - \frac{1}{v_n^2}},
+
+with the critical distance and the length of the path along the interface
+
+.. math::
+   X_{\mathrm{crit}} = \sum_k h_k \tan\theta_k, \quad
+   \sin\theta_k = \frac{v_k}{v_n}, \qquad
+   L = X - X_{\mathrm{crit}}.
+
+The head wave exists only if every :math:`v_k < v_n` and
+:math:`X \ge X_{\mathrm{crit}}`.  At :math:`X = X_{\mathrm{crit}}` its time
+equals that of the critically reflected wave.  An endpoint on the interface
+has a leg of zero length.
+
+``Interaction(depth, "head", phase)`` is the only interaction of its
+itinerary, and its phase is the source phase.  LayTracer evaluates the closed
+form without a root solve, and the diagnostics report ``method="head_wave"``.
+Where the head wave does not exist, its outputs are NaN and its ray path is
+empty.  The attenuation operator adds :math:`L/(v_n Q_n)` for the path along
+the interface.  The sensitivities use the leg derivatives of
+`Fixed-topology analytic sensitivities`_ at :math:`p = 1/v_n` and add
+
+.. math::
+   \frac{\partial T}{\partial v_n} = -\frac{L}{v_n^2}, \qquad
+   \frac{\partial p}{\partial v_n} = -\frac{1}{v_n^2}.
+
+The ray parameter does not depend on the geometry.  Therefore
+:math:`\partial X/\partial p` is infinite, and all other ray-parameter
+derivatives are zero.
+
+With ``first_arrival=True``, :func:`~laytracer.trace_rays` traces the direct
+wave, evaluates every head wave that exists, and returns the earliest.  The
+``branches`` output is -1 for the direct wave, or the row of the head-wave
+interface in the ``Depth`` column.  Each phase is traced on its own velocity,
+without mode conversion.  The result is the first-arrival time that an
+eikonal solver computes on a grid of Vp or Vs, but LayTracer computes it
+from rays, without a grid.
+A velocity gradient split into thin layers of constant velocity gives a chain
+of head waves.  As the layers get thinner, their first arrival approaches that
+of the diving wave.
+
+.. _head-wave-amplitude:
+
+Head-wave amplitude
+-------------------
+
+A head wave is not a zero-order ray.  It comes from the branch point of the
+plane-wave reflection coefficient :math:`R(p)` at :math:`p^* = 1/v_n`, where
+the vertical slowness :math:`\eta_n` in the layer beyond the interface is
+zero.  Near this point :math:`R` changes linearly with :math:`\eta_n`, and the
+leading term of the head wave has an extra factor :math:`1/\omega`
+(:cite:t:`CervenyRavindra1971`).  If both legs are in one layer of velocity
+:math:`v_1`, and the point source has unit amplitude at 1 m, the amplitude
+is
+
+.. math::
+   A_{\mathrm{head}} = \frac{\left|\partial R/\partial\eta_n\right| p^*}
+                            {\omega\,\eta_1\,X^{1/2}\,L^{3/2}},
+   \qquad
+   \eta_1 = \sqrt{\frac{1}{v_1^2} - \frac{1}{v_n^2}},
+
+with :math:`R = R_{PP}` for a P head wave and the derivative taken at
+:math:`\eta_n = 0`.  For legs through several layers, see
+:cite:t:`CervenyRavindra1971`.
+
+The formula fails near the critical distance.  As :math:`L \to 0` it grows
+without bound, while the true amplitude stays finite.  There the head wave
+and the reflected wave arrive within about one period of each other and
+interfere.  The zero-order amplitude of the reflected wave is not reliable
+there either, because :math:`R` changes fast near :math:`p^*`.  The formula
+holds only where the head wave arrives more than about one period before
+the reflected wave.  At a higher frequency, this zone starts closer to
+:math:`X_{\mathrm{crit}}`.  Farther out, the head wave can be the first
+arrival and still be much weaker than the reflected wave.
+
+The spreading and the coefficient products of LayTracer do not depend on
+frequency, so they are NaN for a head wave.  See
+:ref:`sphx_glr_examples_07_head_waves_first_arrivals.py` for the amplitudes
+of one model and where the formula fails.
 
 ----
 

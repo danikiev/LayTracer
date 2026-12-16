@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - optional ``q`` and ``vmax`` keyword arguments of ``psv_rt_coefficients``, ``sh_rt_coefficients`` and ``normalize_rt_coefficient``, which evaluate the coefficients without cancellation near grazing incidence (#18)
 - ``RayResult.q``, the transformed ray parameter of the solved ray (#18)
 - support for PEP 440 pre-release tags such as ``v1.0.0rc1`` in the release workflows, described in ``RELEASE.md`` (#23)
+- head waves, as the interaction kind ``Interaction(depth, "head", phase)``, and the first-arrival mode ``trace_rays(..., first_arrival=True)``, which returns the earliest of the direct wave and all head waves, with the new output ``branches`` (#24)
 - support for Python 3.15, which the tests now cover
 
 ### Changed

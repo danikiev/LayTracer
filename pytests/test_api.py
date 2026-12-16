@@ -387,7 +387,7 @@ def test_legacy_040_contract_is_preserved():
     assert sequence["SV"].source_phase == "SV"
 
     parameter_names = list(inspect.signature(laytracer.trace_rays).parameters)
-    assert parameter_names[:-1] == [
+    assert parameter_names[:-2] == [
         "sources",
         "receivers",
         "velocity_df",
@@ -404,7 +404,7 @@ def test_legacy_040_contract_is_preserved():
         "max_iter",
         "verbose",
     ]
-    assert parameter_names[-1] == "itinerary"
+    assert parameter_names[-2:] == ["itinerary", "first_arrival"]
 
 
 def test_explicit_itinerary_matches_legacy_reflection():
