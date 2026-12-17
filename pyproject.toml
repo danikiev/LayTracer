@@ -54,7 +54,7 @@ docs = [
 ]
 
 [tool.setuptools.packages.find]
-exclude = ["pytests", "tests", "comparisons*"]
+include = ["laytracer", "laytracer.*"]
 
 [tool.setuptools_scm]
 version_file = "laytracer/version.py"
