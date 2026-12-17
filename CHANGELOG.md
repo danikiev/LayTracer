@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - support for PEP 440 pre-release tags such as ``v1.0.0rc1`` in the release workflows, described in ``RELEASE.md`` (#23)
 - head waves, as the interaction kind ``Interaction(depth, "head", phase)``, and the first-arrival mode ``trace_rays(..., first_arrival=True)``, which returns the earliest of the direct wave and all head waves, with the new output ``branches`` (#24)
 - a Comparisons section in the documentation, whose pages compare LayTracer with exact solutions and other codes from results stored by the scripts in ``comparisons/``; the first page compares the first-arrival mode with three grid eikonal solvers (#25)
+- ``doffset_dray_parameter``, ``endpoint_cosines`` and ``wavefront_curvatures``, opt-in outputs of ``trace_rays`` and ``solve`` with dX/dp, the cosines of the ray at both endpoints and the principal curvatures of the wavefront there (#26)
 - support for Python 3.15, which the tests now cover
 
 ### Changed

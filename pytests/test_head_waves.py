@@ -288,7 +288,8 @@ def test_first_arrival_parallel_matches_sequential():
                     sequential_limit=0, rays_per_chunk=5, **kw)
 
     for phase in expected:
-        for name in ("travel_times", "ray_parameters", "tstar", "branches"):
+        for name in ("travel_times", "ray_parameters", "tstar", "branches",
+                     "doffset_dray_parameter", "endpoint_cosines", "wavefront_curvatures"):
             np.testing.assert_array_equal(getattr(actual[phase], name),
                                           getattr(expected[phase], name))
         for ray, expected_ray in zip(actual[phase].rays, expected[phase].rays):

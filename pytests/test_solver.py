@@ -35,6 +35,9 @@ def test_solve_additive_arguments_follow_the_legacy_positional_contract():
         "max_iter",
         "need_complex_coefficient_product",
         "need_diagnostics",
+        "need_doffset_dray_parameter",
+        "need_endpoint_cosines",
+        "need_wavefront_curvatures",
     ]
 
 

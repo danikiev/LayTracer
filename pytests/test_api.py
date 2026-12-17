@@ -588,6 +588,9 @@ def _assert_same_trace(actual, expected):
         "spreading",
         "trans_product",
         "complex_coefficient_product",
+        "doffset_dray_parameter",
+        "endpoint_cosines",
+        "wavefront_curvatures",
     ):
         np.testing.assert_array_equal(getattr(actual, name), getattr(expected, name))
     assert actual.source_phase == expected.source_phase

@@ -47,6 +47,9 @@ TRACE_OUTPUTS = frozenset({
     "diagnostics",
     "sensitivities",
     "branches",
+    "doffset_dray_parameter",
+    "endpoint_cosines",
+    "wavefront_curvatures",
 })
 DEFAULT_REQUESTED = ("travel_times", "rays", "ray_parameters")
 
@@ -61,7 +64,7 @@ _MAX_BYTES_PER_TASK = 16 * 2**20
 # and first-arrival tuples append the branch; a shorter tuple means branch -1.
 _COLUMNS = (
     "tt", "rays", "p", "tstar", "spread", "trans", "complex", "diagnostics", "sensitivities",
-    "branch",
+    "dxdp", "cosines", "curvatures", "branch",
 )
 
 
@@ -134,7 +137,7 @@ class RayItinerary:
 
 @dataclass
 class TraceResult:
-    """Container for multi-ray tracing results.
+    r"""Container for multi-ray tracing results.
 
     Attributes
     ----------
@@ -165,6 +168,18 @@ class TraceResult:
         interface in the ``Depth`` column of the model, or -1 for a ray
         that is not a head wave. With ``first_arrival=True`` it names the
         earliest branch. *None* if not requested.
+    doffset_dray_parameter : numpy.ndarray or None
+        Derivative :math:`X_p = \partial X/\partial p` of the offset with
+        respect to the ray parameter (m^2/s), shape ``(n_rays,)``.
+    endpoint_cosines : numpy.ndarray or None
+        Cosines of the angle between the ray and the vertical at the source
+        and at the receiver, shape ``(n_rays, 2)``.
+    wavefront_curvatures : numpy.ndarray or None
+        Principal curvatures of the wavefront (1/m), shape
+        ``(n_rays, 2, 2)``: ``[:, 0]`` at the source and ``[:, 1]`` at the
+        receiver, each with the curvature in the ray plane first and the
+        curvature across it second.  At each endpoint the wave comes from
+        the other endpoint (see the Notes of :func:`trace_rays`).
     """
 
     travel_times: np.ndarray
@@ -178,6 +193,9 @@ class TraceResult:
     diagnostics: list[SolveDiagnostics | None] | None = None
     sensitivities: list[RaySensitivity | None] | None = None
     branches: np.ndarray | None = None
+    doffset_dray_parameter: np.ndarray | None = None
+    endpoint_cosines: np.ndarray | None = None
+    wavefront_curvatures: np.ndarray | None = None
 
 
 def _normalize_requested(requested: Sequence[str] | None) -> frozenset[str]:
@@ -256,6 +274,11 @@ def _empty_columns(n: int, kw: dict) -> dict:
         ),
         "diagnostics": _objects(kw["need_diagnostics"]),
         "sensitivities": _objects(kw["need_sensitivities"]),
+        "dxdp": _floats(kw.get("need_doffset_dray_parameter")),
+        "cosines": np.full((n, 2), np.nan) if kw.get("need_endpoint_cosines") else None,
+        "curvatures": (
+            np.full((n, 2, 2), np.nan) if kw.get("need_wavefront_curvatures") else None
+        ),
         "branch": np.full(n, -1, dtype=np.int64) if kw.get("need_branches") else None,
     }
 
@@ -276,7 +299,10 @@ def _scatter_tile(out: dict, columns: dict, tile: tuple, n_rcv: int) -> None:
         if column is None:
             continue
         if isinstance(column, np.ndarray):
-            out[key].reshape(-1, n_rcv)[s0:s1, r0:r1] = column.reshape(s1 - s0, width)
+            tail = column.shape[1:]
+            out[key].reshape(-1, n_rcv, *tail)[s0:s1, r0:r1] = column.reshape(
+                s1 - s0, width, *tail
+            )
         else:
             for row, isrc in enumerate(range(s0, s1)):
                 start = isrc * n_rcv + r0
@@ -563,6 +589,9 @@ def _trace_one_many(
     transcoef_method: str,
     tol: float,
     max_iter: int,
+    need_doffset_dray_parameter: bool = False,
+    need_endpoint_cosines: bool = False,
+    need_wavefront_curvatures: bool = False,
 ) -> dict[str, tuple]:
     """Trace one source-receiver pair for multiple source phases."""
     sz = float(src[2])
@@ -582,7 +611,8 @@ def _trace_one_many(
 
         if can_share_direct and family in cache:
             base, q_val = cache[family]
-            tt, ray3d, p_val, tstar, spreading, _, complex_product, diagnostics, sensitivity = base
+            (tt, ray3d, p_val, tstar, spreading, _, complex_product, diagnostics, sensitivity,
+             *wavefront) = base
             trans = (
                 _direct_trans_product(ma, sz, rz, source_phase, p_val, transcoef_method, q_val)
                 if need_trans_product else None
@@ -597,6 +627,7 @@ def _trace_one_many(
                 complex_product,
                 diagnostics,
                 sensitivity,
+                *wavefront,
             )
             continue
 
@@ -621,13 +652,17 @@ def _trace_one_many(
             transcoef_method=transcoef_method,
             tol=tol,
             max_iter=max_iter,
+            need_doffset_dray_parameter=need_doffset_dray_parameter,
+            need_endpoint_cosines=need_endpoint_cosines,
+            need_wavefront_curvatures=need_wavefront_curvatures,
             return_q=can_share_direct,
         )
 
         if can_share_direct:
             cache[family] = base
             base, q_val = base
-            tt, ray3d, p_val, tstar, spreading, _, complex_product, diagnostics, sensitivity = base
+            (tt, ray3d, p_val, tstar, spreading, _, complex_product, diagnostics, sensitivity,
+             *wavefront) = base
             trans = (
                 _direct_trans_product(ma, sz, rz, source_phase, p_val, transcoef_method, q_val)
                 if need_trans_product else None
@@ -642,6 +677,7 @@ def _trace_one_many(
                 complex_product,
                 diagnostics,
                 sensitivity,
+                *wavefront,
             )
         else:
             results[source_phase] = base
@@ -668,6 +704,9 @@ def _trace_one(
     transcoef_method: str,
     tol: float,
     max_iter: int,
+    need_doffset_dray_parameter: bool = False,
+    need_endpoint_cosines: bool = False,
+    need_wavefront_curvatures: bool = False,
     return_q: bool = False,
 ) -> tuple:
     """Trace a single source->receiver ray.
@@ -725,6 +764,9 @@ def _trace_one(
                     1.0 + 0.0j if need_complex_coefficient_product else None,
                     diagnostics,
                     sensitivity,
+                    np.nan if need_doffset_dray_parameter else None,
+                    np.full(2, np.nan) if need_endpoint_cosines else None,
+                    np.full((2, 2), np.nan) if need_wavefront_curvatures else None,
                 ), 0.0)
 
             v_hz = float(vel[0])
@@ -779,6 +821,9 @@ def _trace_one(
                 complex_hz,
                 diagnostics_hz,
                 sensitivity_hz,
+                np.inf if need_doffset_dray_parameter else None,
+                np.zeros(2) if need_endpoint_cosines else None,
+                np.full((2, 2), 1.0 / epic) if need_wavefront_curvatures else None,
             ), np.inf)
 
         h_f = stack.h[valid]
@@ -815,6 +860,9 @@ def _trace_one(
             transcoef_method=transcoef_method,
             tol=tol,
             max_iter=max_iter,
+            need_doffset_dray_parameter=need_doffset_dray_parameter,
+            need_endpoint_cosines=need_endpoint_cosines,
+            need_wavefront_curvatures=need_wavefront_curvatures,
         )
 
         ray3d = _project_ray_to_3d(res.ray_path, sx, sy, dx, dy, epic)
@@ -834,6 +882,9 @@ def _trace_one(
             res.complex_coefficient_product,
             res.diagnostics,
             sensitivity,
+            res.doffset_dray_parameter,
+            res.endpoint_cosines,
+            res.wavefront_curvatures,
         ), res.q)
 
     if ordered_interactions and ordered_interactions[0].kind == "head":
@@ -856,6 +907,9 @@ def _trace_one(
             need_complex_coefficient_product=need_complex_coefficient_product,
             need_diagnostics=need_diagnostics,
             need_sensitivities=need_sensitivities,
+            need_doffset_dray_parameter=need_doffset_dray_parameter,
+            need_endpoint_cosines=need_endpoint_cosines,
+            need_wavefront_curvatures=need_wavefront_curvatures,
         ), None)
 
     if ordered_interactions:
@@ -885,6 +939,9 @@ def _trace_one(
             transcoef_method=transcoef_method,
             tol=tol,
             max_iter=max_iter,
+            need_doffset_dray_parameter=need_doffset_dray_parameter,
+            need_endpoint_cosines=need_endpoint_cosines,
+            need_wavefront_curvatures=need_wavefront_curvatures,
         )
         ray3d = _project_ray_to_3d(res.ray_path, sx, sy, dx, dy, epic)
         sensitivity = (
@@ -903,6 +960,9 @@ def _trace_one(
             res.complex_coefficient_product,
             res.diagnostics,
             sensitivity,
+            res.doffset_dray_parameter,
+            res.endpoint_cosines,
+            res.wavefront_curvatures,
         ), res.q)
 
     ray_segments = []
@@ -1016,6 +1076,9 @@ def _trace_one(
             None,
             compute_ray_sensitivity(ma, src, rcv, source_phase, [], np.nan)
             if need_sensitivities else None,
+            np.nan if need_doffset_dray_parameter else None,
+            np.full(2, np.nan) if need_endpoint_cosines else None,
+            np.full((2, 2), np.nan) if need_wavefront_curvatures else None,
         ), None)
 
     all_h = np.concatenate([s["h"] for s in ray_segments])
@@ -1039,6 +1102,9 @@ def _trace_one(
         transcoef_method=transcoef_method,
         tol=tol,
         max_iter=max_iter,
+        need_doffset_dray_parameter=need_doffset_dray_parameter,
+        need_endpoint_cosines=need_endpoint_cosines,
+        need_wavefront_curvatures=need_wavefront_curvatures,
     )
 
     ray3d = _project_ray_to_3d(res.ray_path, sx, sy, dx, dy, epic)
@@ -1058,6 +1124,9 @@ def _trace_one(
         res.complex_coefficient_product,
         res.diagnostics,
         sensitivity,
+        res.doffset_dray_parameter,
+        res.endpoint_cosines,
+        res.wavefront_curvatures,
     ), res.q)
 
 
@@ -1076,6 +1145,9 @@ def _trace_head_wave(
     need_complex_coefficient_product: bool,
     need_diagnostics: bool,
     need_sensitivities: bool,
+    need_doffset_dray_parameter: bool = False,
+    need_endpoint_cosines: bool = False,
+    need_wavefront_curvatures: bool = False,
 ) -> tuple:
     """Trace the head wave along the interface in row *interface_index*.
 
@@ -1095,6 +1167,9 @@ def _trace_head_wave(
             None,
             _empty_sensitivity(False, "No head wave exists for these endpoints.")
             if need_sensitivities else None,
+            np.nan if need_doffset_dray_parameter else None,
+            np.full(2, np.nan) if need_endpoint_cosines else None,
+            np.full((2, 2), np.nan) if need_wavefront_curvatures else None,
             interface_index,
         )
 
@@ -1113,6 +1188,8 @@ def _trace_head_wave(
     ]
     velocities = ma.vp if source_phase == "P" else ma.vs
     q_factors = ma.qp if source_phase == "P" else ma.qs
+    # The layer next to the interface on the side of the endpoints.
+    side_layer = interface_index - 1 if glide_layer == interface_index else interface_index
     res = _solve_head_wave(
         segments,
         source_phase,
@@ -1129,6 +1206,10 @@ def _trace_head_wave(
         need_trans_product=need_trans_product,
         need_complex_coefficient_product=need_complex_coefficient_product,
         need_diagnostics=need_diagnostics,
+        need_doffset_dray_parameter=need_doffset_dray_parameter,
+        need_endpoint_cosines=need_endpoint_cosines,
+        need_wavefront_curvatures=need_wavefront_curvatures,
+        side_velocity=float(velocities[side_layer]),
     )
     sensitivity = (
         compute_head_wave_sensitivity(
@@ -1146,6 +1227,9 @@ def _trace_head_wave(
         res.complex_coefficient_product,
         res.diagnostics,
         sensitivity,
+        res.doffset_dray_parameter,
+        res.endpoint_cosines,
+        res.wavefront_curvatures,
         interface_index,
     )
 
@@ -1169,6 +1253,9 @@ def _trace_first_arrival(
     transcoef_method: str,
     tol: float,
     max_iter: int,
+    need_doffset_dray_parameter: bool = False,
+    need_endpoint_cosines: bool = False,
+    need_wavefront_curvatures: bool = False,
 ) -> tuple:
     """Trace the earliest of the direct wave and the head waves of one pair.
 
@@ -1185,6 +1272,9 @@ def _trace_first_arrival(
         need_complex_coefficient_product=need_complex_coefficient_product,
         need_diagnostics=need_diagnostics,
         need_sensitivities=need_sensitivities,
+        need_doffset_dray_parameter=need_doffset_dray_parameter,
+        need_endpoint_cosines=need_endpoint_cosines,
+        need_wavefront_curvatures=need_wavefront_curvatures,
     )
     direct = _trace_one(
         ma=ma,
@@ -1234,6 +1324,12 @@ def _unpack_results(
     def _value(result, index):
         return result[index] if len(result) > index else None
 
+    def _stacked(index, shape):
+        values = [_value(r, index) for r in results]
+        return np.array(
+            [np.full(shape, np.nan) if v is None else v for v in values], dtype=float
+        ).reshape((len(values),) + shape)
+
     tt = np.array([r[0] for r in results], dtype=float)
     rays = [r[1] for r in results] if "rays" in requested else None
     p_arr = _maybe_array([r[2] for r in results]) if "ray_parameters" in requested else None
@@ -1253,9 +1349,15 @@ def _unpack_results(
     sensitivities = (
         [_value(r, 8) for r in results] if "sensitivities" in requested else None
     )
+    doffset = (
+        _maybe_array([_value(r, 9) for r in results])
+        if "doffset_dray_parameter" in requested else None
+    )
+    cosines = _stacked(10, (2,)) if "endpoint_cosines" in requested else None
+    curvatures = _stacked(11, (2, 2)) if "wavefront_curvatures" in requested else None
     branches = (
         np.array(
-            [-1 if _value(r, 9) is None else _value(r, 9) for r in results], dtype=np.int64
+            [-1 if _value(r, 12) is None else _value(r, 12) for r in results], dtype=np.int64
         )
         if "branches" in requested else None
     )
@@ -1272,6 +1374,9 @@ def _unpack_results(
         diagnostics=diagnostics,
         sensitivities=sensitivities,
         branches=branches,
+        doffset_dray_parameter=doffset,
+        endpoint_cosines=cosines,
+        wavefront_curvatures=curvatures,
     )
 
 
@@ -1333,9 +1438,11 @@ def trace_rays(
         Explicit set of requested outputs. Valid names are
         ``travel_times``, ``rays``, ``ray_parameters``, ``tstar``,
         ``spreading``, ``trans_product``, ``complex_coefficient_product``,
-        ``diagnostics``, ``sensitivities``, and ``branches``. The set must
-        include ``travel_times``. Diagnostic and sensitivity records are
-        allocated only when explicitly requested.
+        ``diagnostics``, ``sensitivities``, ``branches``,
+        ``doffset_dray_parameter``, ``endpoint_cosines``, and
+        ``wavefront_curvatures``. The set must include ``travel_times``.
+        Diagnostic and sensitivity records are allocated only when
+        explicitly requested.
     transcoef_method : str
         ``'standard'`` (Zoeppritz) or ``'normalized'``. The legacy
         spelling ``'angle'`` is an alias for ``'standard'``.
@@ -1384,6 +1491,28 @@ def trace_rays(
     factor of order :math:`1/\omega` and fails near the critical distance.
     Its ``spreading``, ``trans_product`` and ``complex_coefficient_product``
     are therefore NaN.
+
+    ``doffset_dray_parameter``, ``endpoint_cosines`` and
+    ``wavefront_curvatures`` describe the wavefront where the ray meets an
+    endpoint, for a wave that comes from the other endpoint. With the
+    velocity :math:`v_e` and the cosine :math:`c_e` of the ray angle from the
+    vertical at the endpoint, the principal curvatures are
+
+    .. math::
+
+       \kappa_{\mathrm{in}} = \frac{v_e}{c_e^2\,X_p}, \qquad
+       \kappa_{\mathrm{out}} = \frac{p\,v_e}{X}
+
+    in the ray plane and across it, where :math:`X_p = \partial X/\partial p`
+    and :math:`X` is the epicentral distance. :math:`X_p` and the cosines
+    keep full precision near grazing incidence. A vertical ray has
+    :math:`X_p = \sum_k h_k v_k`, and both curvatures equal :math:`v_e/X_p`.
+    A horizontal ray within one layer has an infinite :math:`X_p`, zero
+    cosines and both curvatures equal to :math:`1/X`. A head wave has an
+    infinite :math:`X_p` and :math:`\kappa_{\mathrm{in}} = 0`, because its
+    front is a cone; an endpoint on its interface takes the velocity of the
+    layer on the side of the endpoints. The three outputs are NaN for
+    coincident endpoints.
 
     Above ``sequential_limit`` the source-receiver matrix is split into
     tiles of at most ``rays_per_chunk`` rays. Each task writes its rays into
@@ -1434,6 +1563,9 @@ def trace_rays(
     need_diagnostics = "diagnostics" in requested_set
     need_sensitivities = "sensitivities" in requested_set
     need_branches = "branches" in requested_set
+    need_doffset_dray_parameter = "doffset_dray_parameter" in requested_set
+    need_endpoint_cosines = "endpoint_cosines" in requested_set
+    need_wavefront_curvatures = "wavefront_curvatures" in requested_set
 
     sources = np.atleast_2d(sources)
     receivers = np.atleast_2d(receivers)
@@ -1515,6 +1647,9 @@ def trace_rays(
         need_diagnostics=need_diagnostics,
         need_sensitivities=need_sensitivities,
         need_branches=need_branches,
+        need_doffset_dray_parameter=need_doffset_dray_parameter,
+        need_endpoint_cosines=need_endpoint_cosines,
+        need_wavefront_curvatures=need_wavefront_curvatures,
         transcoef_method=transcoef_method,
         tol=tol,
         max_iter=max_iter,
@@ -1566,6 +1701,9 @@ def trace_rays(
                     transcoef_method=transcoef_method,
                     tol=tol,
                     max_iter=max_iter,
+                    need_doffset_dray_parameter=need_doffset_dray_parameter,
+                    need_endpoint_cosines=need_endpoint_cosines,
+                    need_wavefront_curvatures=need_wavefront_curvatures,
                 )
                 for i in range(n_src)
                 for j in range(n_rcv)
@@ -1592,6 +1730,9 @@ def trace_rays(
                 transcoef_method=transcoef_method,
                 tol=tol,
                 max_iter=max_iter,
+                need_doffset_dray_parameter=need_doffset_dray_parameter,
+                need_endpoint_cosines=need_endpoint_cosines,
+                need_wavefront_curvatures=need_wavefront_curvatures,
             )
             for i in range(n_src)
             for j in range(n_rcv)
@@ -1698,6 +1839,9 @@ def trace_rays(
             diagnostics=arr["diagnostics"],
             sensitivities=arr["sensitivities"],
             branches=arr["branch"],
+            doffset_dray_parameter=arr["dxdp"],
+            endpoint_cosines=arr["cosines"],
+            wavefront_curvatures=arr["curvatures"],
         )
         for phase, arr in out.items()
     }

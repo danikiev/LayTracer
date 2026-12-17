@@ -552,6 +552,75 @@ which is evaluated in its :math:`q` form, as are :math:`\cos\theta_s` and
 
 ----
 
+.. _wavefront-at-endpoints:
+
+Wavefront at the endpoints
+==========================
+
+The spreading combines :math:`X_p = \partial X/\partial p` with the cosines
+of the ray at the source and at the receiver.  On request,
+:func:`~laytracer.trace_rays` returns these quantities as
+``doffset_dray_parameter`` and ``endpoint_cosines``, and the two principal
+curvatures of the wavefront at both endpoints as ``wavefront_curvatures``.
+Some uses need the shape of the front where the ray meets an endpoint.  For
+example, the response of a free surface near the S-wave critical angle
+depends on the curvature of the incident front.
+
+Take an endpoint with the velocity :math:`v_e` and the cosine
+:math:`c_e = \cos\theta_e`, where :math:`\theta_e` is the angle between the
+ray and the vertical, and a wave that comes from the other endpoint.  If the
+endpoint moves horizontally in the ray plane,
+:math:`\mathrm{d}T/\mathrm{d}X = p`, so
+
+.. math::
+   \frac{\partial^2 T}{\partial X^2} = \frac{\mathrm{d}p}{\mathrm{d}X}
+   = \frac{1}{X_p}.
+
+Near the endpoint the velocity is constant and the rays are straight.  The
+second derivative of :math:`T` is then :math:`\kappa / v_e` along the front,
+where :math:`\kappa` is the curvature of the front, and zero along the ray.
+A horizontal step in the ray plane has the component :math:`c_e` along the
+front, so :math:`\partial^2 T/\partial X^2 = c_e^2\,\kappa_{\mathrm{in}}/v_e`.
+A horizontal step across the ray plane is along the front, and the
+cylindrical symmetry of the model gives
+:math:`\partial^2 T/\partial y^2 = p/X` for it.  The two principal
+curvatures are therefore
+
+.. math::
+   \kappa_{\mathrm{in}} = \frac{v_e}{c_e^2\,X_p}, \qquad
+   \kappa_{\mathrm{out}} = \frac{p\,v_e}{X} = \frac{\sin\theta_e}{X}
+
+in the ray plane and across it.  A front that moves away from the other
+endpoint has positive curvatures.  ``wavefront_curvatures[:, 0]`` holds
+:math:`(\kappa_{\mathrm{in}}, \kappa_{\mathrm{out}})` at the source, for a
+wave from the receiver, and ``wavefront_curvatures[:, 1]`` holds them at the
+receiver.
+
+Special cases:
+
+- **Homogeneous model:** :math:`X = R\sin\theta` and
+  :math:`X_p = v R/\cos^2\theta`, where :math:`R` is the source-receiver
+  distance, so both curvatures equal :math:`1/R` at both endpoints.  In a
+  layered model the radii of the front differ from :math:`R`.
+- **Vertical ray** (:math:`p = 0`): :math:`X_p = \sum_k h_k v_k`, and both
+  curvatures equal :math:`v_e/X_p`.
+- **Horizontal ray within one layer:** :math:`X_p` is infinite, the cosines
+  are zero, and both curvatures equal :math:`1/X`.
+- **Head wave:** :math:`X_p` is infinite and
+  :math:`\kappa_{\mathrm{in}} = 0`, because the front of a head wave is a
+  cone.  An endpoint on the interface takes the velocity of the layer on the
+  side of the endpoints.
+- **Coincident endpoints:** the three outputs are NaN.
+
+For every ray except a head wave, each leg adds
+:math:`h_k v_k/c_k^3 > 0` to :math:`X_p`.  :math:`X_p` is therefore
+positive, :math:`\kappa_{\mathrm{in}}` is positive and finite, and no
+caustic occurs.  As for the spreading, :math:`X_p` and the cosines are
+evaluated from :math:`q`, so they keep full precision near grazing
+incidence.
+
+----
+
 Reflection and transmission coefficients
 ========================================
 

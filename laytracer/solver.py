@@ -30,6 +30,9 @@ SOLVE_OUTPUTS = frozenset({
     "trans_product",
     "complex_coefficient_product",
     "diagnostics",
+    "doffset_dray_parameter",
+    "endpoint_cosines",
+    "wavefront_curvatures",
 })
 
 
@@ -504,6 +507,17 @@ class RayResult:
         :math:`q = p\,v_{\max}/\sqrt{1 - p^2 v_{\max}^2}` of the solved ray.
         Leg cosines evaluated from *q* keep full precision near grazing
         incidence, where :math:`p\,v_{\max} \to 1`.
+    doffset_dray_parameter : float or None
+        Derivative :math:`X_p = \partial X/\partial p` of the offset with
+        respect to the ray parameter (m^2/s), if requested.
+    endpoint_cosines : numpy.ndarray or None
+        Cosines of the angle between the ray and the vertical at the source
+        and at the receiver, shape ``(2,)``, if requested.
+    wavefront_curvatures : numpy.ndarray or None
+        Principal curvatures of the wavefront (1/m), shape ``(2, 2)``, if
+        requested.  Row 0 is the source and row 1 the receiver; column 0 is
+        the curvature in the ray plane and column 1 the curvature across
+        it.  At each endpoint the wave comes from the other endpoint.
     """
 
     travel_time: float
@@ -515,6 +529,21 @@ class RayResult:
     complex_coefficient_product: complex | None = None
     diagnostics: SolveDiagnostics | None = None
     q: float | None = None
+    doffset_dray_parameter: float | None = None
+    endpoint_cosines: np.ndarray | None = None
+    wavefront_curvatures: np.ndarray | None = None
+
+
+def _endpoint_velocities(segments: list[dict]) -> tuple[float, float]:
+    """Return the phase velocities of the path at the source and at the receiver."""
+    first_seg = segments[0]
+    last_seg = segments[-1]
+    first_down = first_seg["end_z"] >= first_seg["start_z"]
+    last_down = last_seg["end_z"] >= last_seg["start_z"]
+    return (
+        float(first_seg["v"][0 if first_down else -1]),
+        float(last_seg["v"][-1 if last_down else 0]),
+    )
 
 
 def _validate_dynamic_inputs(
@@ -585,6 +614,9 @@ def solve(
     max_iter: int = 10,
     need_complex_coefficient_product: bool = False,
     need_diagnostics: bool = False,
+    need_doffset_dray_parameter: bool = False,
+    need_endpoint_cosines: bool = False,
+    need_wavefront_curvatures: bool = False,
 ) -> RayResult:
     r"""Solve the two-point ray tracing problem for an arbitrary path.
 
@@ -613,9 +645,10 @@ def solve(
     requested : collection of str, optional
         Outputs to compute: ``travel_times``, ``rays``, ``ray_parameters``,
         ``tstar``, ``spreading``, ``trans_product``,
-        ``complex_coefficient_product`` and ``diagnostics``.  The set must
-        include ``travel_times``.  When given, it overrides the boolean
-        flags below.
+        ``complex_coefficient_product``, ``diagnostics``,
+        ``doffset_dray_parameter``, ``endpoint_cosines`` and
+        ``wavefront_curvatures``.  The set must include ``travel_times``.
+        When given, it overrides the boolean flags below.
     return_ray_path : bool
         Return the ray path.
     need_ray_parameter : bool
@@ -644,6 +677,14 @@ def solve(
         Compute the signed or complex product of interface coefficients.
     need_diagnostics : bool
         Return a :class:`SolveDiagnostics` record.
+    need_doffset_dray_parameter : bool
+        Return :math:`X_p = \partial X/\partial p` (m^2/s).
+    need_endpoint_cosines : bool
+        Return the cosines of the angle between the ray and the vertical at
+        the source and at the receiver.
+    need_wavefront_curvatures : bool
+        Return the principal curvatures of the wavefront at the source and
+        at the receiver (see Notes).
 
     Returns
     -------
@@ -658,6 +699,22 @@ def solve(
     RuntimeError
         If the root in *q* cannot be bracketed, or if the recomputed offset
         misses the tolerance.
+
+    Notes
+    -----
+    At an endpoint with the velocity :math:`v_e` and the cosine :math:`c_e`,
+    the wavefront of a wave that comes from the other endpoint has the
+    principal curvatures
+
+    .. math::
+
+       \kappa_{\mathrm{in}} = \frac{v_e}{c_e^2\,X_p}, \qquad
+       \kappa_{\mathrm{out}} = \frac{p\,v_e}{X}
+
+    in the ray plane and across it.  :math:`X_p` and the cosines are
+    evaluated from *q*, without cancellation near grazing incidence.  A
+    vertical ray has :math:`X_p = \sum_k h_k v_k`, and both curvatures equal
+    :math:`v_e / X_p`.
     """
     requested = _normalize_requested(requested)
     if requested is not None:
@@ -668,8 +725,14 @@ def solve(
         need_trans_product = "trans_product" in requested
         need_complex_coefficient_product = "complex_coefficient_product" in requested
         need_diagnostics = "diagnostics" in requested
+        need_doffset_dray_parameter = "doffset_dray_parameter" in requested
+        need_endpoint_cosines = "endpoint_cosines" in requested
+        need_wavefront_curvatures = "wavefront_curvatures" in requested
 
     need_coefficients = need_trans_product or need_complex_coefficient_product
+    need_wavefront = (
+        need_doffset_dray_parameter or need_endpoint_cosines or need_wavefront_curvatures
+    )
     if need_coefficients:
         transcoef_method = _normalize_transcoef_method(transcoef_method)
     if need_tstar or need_coefficients:
@@ -747,6 +810,14 @@ def solve(
 
             tstar = float(tstar_val) if need_tstar else None
 
+        dXdp_val = cosines_val = curvatures_val = None
+        if need_wavefront:
+            # p -> 0 limits: X_p = sum(h_k * v_k), and p * v_e / X -> v_e / X_p.
+            dXdp_val = float(np.sum(h * v))
+            v_ends = np.array(_endpoint_velocities(segments))
+            cosines_val = np.ones(2)
+            curvatures_val = np.column_stack((v_ends / dXdp_val, v_ends / dXdp_val))
+
         diagnostics = SolveDiagnostics(
             converged=True,
             method="q_newton",
@@ -771,6 +842,9 @@ def solve(
             complex_coefficient_product=complex_prod_val,
             diagnostics=diagnostics,
             q=0.0,
+            doffset_dray_parameter=dXdp_val if need_doffset_dray_parameter else None,
+            endpoint_cosines=cosines_val if need_endpoint_cosines else None,
+            wavefront_curvatures=curvatures_val if need_wavefront_curvatures else None,
         )
 
     # -- Same-layer (direct line) --
@@ -799,6 +873,15 @@ def solve(
              if need_complex_coefficient_product:
                  complex_prod = 1.0 + 0.0j
 
+        dXdp_val = cosines_val = curvatures_val = None
+        if need_wavefront:
+            # A straight ray of length R: c = dz / R, X_p = v R / c^2 and both
+            # curvatures equal 1 / R.
+            cos_ray = dz / dist
+            dXdp_val = float(v[0] * dist / cos_ray**2)
+            cosines_val = np.full(2, cos_ray)
+            curvatures_val = np.full((2, 2), 1.0 / dist)
+
         # q = tan(theta) of the straight leg; q_from_p(p) would cancel near grazing
         q_direct = float(epicentral_dist / dz) if dz > 0.0 else np.inf
         diagnostics = SolveDiagnostics(
@@ -825,6 +908,9 @@ def solve(
             complex_coefficient_product=complex_prod,
             diagnostics=diagnostics,
             q=float(q_direct),
+            doffset_dray_parameter=dXdp_val if need_doffset_dray_parameter else None,
+            endpoint_cosines=cosines_val if need_endpoint_cosines else None,
+            wavefront_curvatures=curvatures_val if need_wavefront_curvatures else None,
         )
 
     # -- General multi-layer case --
@@ -1022,30 +1108,35 @@ def solve(
 
     pts = np.array(pts_list) if return_ray_path else None
 
-    # -- Geometrical spreading --
+    # -- Geometrical spreading and the wavefront at the endpoints --
     spreading_val = None
-    if need_spreading:
+    dXdp_val = cosines_val = curvatures_val = None
+    if need_spreading or need_wavefront:
         dXdq = offset_dq(q, h, lmd)
         # dq/dp = vmax / (1 - p^2 vmax^2)^1.5 = vmax (1 + q^2)^1.5, and the
         # source- and receiver-side cosines are taken from q, without cancellation.
         dqdp = vmax * root_q ** 3
         dXdp = dXdq * dqdp
 
-        first_seg = segments[0]
-        last_seg = segments[-1]
-        first_down = first_seg["end_z"] >= first_seg["start_z"]
-        last_down = last_seg["end_z"] >= last_seg["start_z"]
-        v_sourceside = float(first_seg["v"][0 if first_down else -1])
-        v_receiverside = float(last_seg["v"][-1 if last_down else 0])
+        v_sourceside, v_receiverside = _endpoint_velocities(segments)
 
         cos_is = math.sqrt(1.0 + (1.0 - (v_sourceside / vmax) ** 2) * q * q) / root_q
         cos_ir = math.sqrt(1.0 + (1.0 - (v_receiverside / vmax) ** 2) * q * q) / root_q
 
-        if p > 1e-15 and abs(dXdp) > 0:
+        if need_spreading and p > 1e-15 and abs(dXdp) > 0:
             # Relative geometrical spreading (Cerveny, 2001)
             spreading_val = float(
                 np.sqrt(epicentral_dist * abs(dXdp) * cos_is * cos_ir / p)
             )
+
+        if need_wavefront:
+            # Principal curvatures in and across the ray plane (see Notes).
+            cosines_val = np.array([cos_is, cos_ir])
+            curvatures_val = np.array([
+                [v_sourceside / (cos_is * cos_is * dXdp), p * v_sourceside / epicentral_dist],
+                [v_receiverside / (cos_ir * cos_ir * dXdp), p * v_receiverside / epicentral_dist],
+            ])
+            dXdp_val = float(dXdp)
 
     return RayResult(
         travel_time=tt,
@@ -1057,6 +1148,9 @@ def solve(
         complex_coefficient_product=complex_prod_val,
         diagnostics=diagnostics,
         q=float(q),
+        doffset_dray_parameter=dXdp_val if need_doffset_dray_parameter else None,
+        endpoint_cosines=cosines_val if need_endpoint_cosines else None,
+        wavefront_curvatures=curvatures_val if need_wavefront_curvatures else None,
     )
 
 
@@ -1192,6 +1286,10 @@ def _solve_head_wave(
     need_trans_product: bool = False,
     need_complex_coefficient_product: bool = False,
     need_diagnostics: bool = False,
+    need_doffset_dray_parameter: bool = False,
+    need_endpoint_cosines: bool = False,
+    need_wavefront_curvatures: bool = False,
+    side_velocity: float | None = None,
 ) -> RayResult:
     r"""Trace a head wave in closed form.
 
@@ -1208,7 +1306,9 @@ def _solve_head_wave(
        t^* = \sum_k \frac{h_k v_n}{v_k r_k Q_k} + \frac{L}{v_n Q_n}.
 
     A head wave is not a zero-order ray, so the spreading and the
-    coefficient products are NaN.  The caller checks that the head wave
+    coefficient products are NaN.  Its front is a cone: :math:`X_p` is
+    infinite, the curvature in the ray plane is zero, and the curvature
+    across it is :math:`p\,v_e/X`.  The caller checks that the head wave
     exists (see :func:`_head_wave_times`).
 
     Parameters
@@ -1235,6 +1335,13 @@ def _solve_head_wave(
         Outputs returned as NaN.
     need_diagnostics : bool
         Return a :class:`SolveDiagnostics` record with ``method="head_wave"``.
+    need_doffset_dray_parameter, need_endpoint_cosines, need_wavefront_curvatures : bool
+        Wavefront outputs, as in :func:`solve`.
+    side_velocity : float or None
+        Velocity of the layer next to the interface on the side of the
+        endpoints (m/s).  An endpoint on the interface has no leg and takes
+        its cosine and its velocity from this layer.  Needed for the
+        wavefront outputs.
 
     Returns
     -------
@@ -1253,11 +1360,18 @@ def _solve_head_wave(
     tstar_val = 0.0
     x_legs = 0.0
     pts_list = [[0.0, z_src]]
+    # Velocities at the source and at the receiver; an endpoint without a leg
+    # is on the interface.
+    v_ends = [side_velocity, side_velocity]
     for seg in segments:
         going_down = seg["end_z"] >= seg["start_z"]
         order = slice(None) if going_down else slice(None, None, -1)
         seg_h = np.asarray(seg["h"], dtype=np.float64)[order]
         seg_v = np.asarray(seg["v"], dtype=np.float64)[order]
+        if seg["end_z"] == interface_depth:
+            v_ends[0] = float(seg_v[0])
+        else:
+            v_ends[1] = float(seg_v[-1])
         root = np.sqrt((v_n - seg_v) * (v_n + seg_v))
         dx = seg_h * seg_v / root
         tt += float(np.sum(seg_h * root / (seg_v * v_n)))
@@ -1305,6 +1419,13 @@ def _solve_head_wave(
         criticality_margin=0.0,
     ) if need_diagnostics else None
 
+    cosines_val = curvatures_val = None
+    if need_doffset_dray_parameter or need_endpoint_cosines or need_wavefront_curvatures:
+        v_ends = np.array(v_ends, dtype=np.float64)
+        cosines_val = np.sqrt((v_n - v_ends) * (v_n + v_ends)) / v_n
+        across = p * v_ends / epicentral_dist if epicentral_dist > 0.0 else np.full(2, np.inf)
+        curvatures_val = np.column_stack((np.zeros(2), across))
+
     return RayResult(
         travel_time=tt,
         ray_path=pts,
@@ -1317,6 +1438,9 @@ def _solve_head_wave(
         ),
         diagnostics=diagnostics,
         q=np.inf,
+        doffset_dray_parameter=np.inf if need_doffset_dray_parameter else None,
+        endpoint_cosines=cosines_val if need_endpoint_cosines else None,
+        wavefront_curvatures=curvatures_val if need_wavefront_curvatures else None,
     )
 
 
