@@ -16,6 +16,7 @@ ALL_OUTPUTS = [
     "travel_times", "rays", "ray_parameters", "tstar", "spreading", "trans_product",
     "complex_coefficient_product", "diagnostics", "doffset_dray_parameter",
     "endpoint_cosines", "wavefront_curvatures", "endpoint_directions", "turning_layers",
+    "kmah_indices",
 ]
 
 
@@ -45,6 +46,10 @@ def _trace(source, receivers, model, **kw):
 FANG_CHEN = _model([0, 100, 200, 300, 400, 500], [1800, 2400, 2600, 2700, 2850, 2000],
                    [4.0, 0.0, 1.0, 0.0, 1.5, 0.0])
 TRANSITION = _model([0, 1000, 1100], [2000, 2300, 2600], [0.3, 3.0, 0.3])
+# A fast constant layer over a slower gradient layer: the rays that turn in
+# the gradient layer run backward on their whole branch, from an infinite
+# offset at 650 m down to the offset of the ray that turns at 800 m.
+WAVEGUIDE = _model([0, 200, 400, 800], [2000, 3000, 2500, 2000], [0.0, 0.0, 2.0, 0.0])
 
 # All rays of the direct wave from an independent prototype, sorted by time:
 # (turning row, turning depth (m), travel time (s), ray parameter (s/m)).
@@ -85,7 +90,7 @@ def test_rays_of_the_tables(model, depth, offset, rays):
                      key=lambda ray: ray[0])
     expected = [ray for ray in rays if ray[0] > 0]
     assert len(turning) == len(expected)
-    for (time_i, branch, s, _, _), (row_i, z_t, time_ref, _) in zip(turning, expected):
+    for (time_i, branch, s, *_), (row_i, z_t, time_ref, _) in zip(turning, expected):
         assert branch.layer == row_i
         assert abs(branch.z_start + s * s - z_t) < 0.051
         assert abs(time_i - time_ref) < 1e-12
@@ -205,6 +210,11 @@ def test_rays_continue_across_the_junction():
                - before.ray_parameters[0] * step) < 1e-12
     assert abs(after.ray_parameters[0] / before.ray_parameters[0] - 1.0) < 1e-12
     assert abs(after.spreading[0] / before.spreading[0] - 1.0) < 1e-6
+    # X_inf is not an edge: the nearest edge is the end of the branch at 500 m.
+    end = branch.pieces()[-1][3]
+    for result, sign in ((before, -1.0), (after, 1.0)):
+        X = x_inf * (1.0 + sign * 1e-9)
+        assert abs(result.diagnostics[0].branch_edge_distance - (end - X)) < 1e-9
 
 
 # -- Symmetry, directions and coefficients ------------------------------------
@@ -221,7 +231,10 @@ def test_reciprocity(model, depth, offsets):
     for i, X in enumerate(offsets):
         back = _trace([X, 0.0, 0.0], [0.0, 0.0, depth], model)
         assert back.turning_layers[0] == forward.turning_layers[i]
+        assert back.kmah_indices[0] == forward.kmah_indices[i]
         assert back.diagnostics[0].n_rays == forward.diagnostics[i].n_rays
+        assert abs(back.diagnostics[0].branch_edge_distance
+                   - forward.diagnostics[i].branch_edge_distance) < 1e-9
         assert abs(back.travel_times[0] / forward.travel_times[i] - 1.0) < 1e-13
         assert abs(back.ray_parameters[0] / forward.ray_parameters[i] - 1.0) < 1e-12
         assert abs(back.spreading[0] / forward.spreading[i] - 1.0) < 1e-10
@@ -272,21 +285,26 @@ def test_transmission_products_count_each_crossing():
     assert abs(result.trans_product[0] - abs(expected)) < 1e-13
 
 
-def test_turning_layers_in_every_mode():
-    receivers = np.column_stack([np.linspace(100.0, 3000.0, 30), np.zeros(30), np.zeros(30)])
-    sequential = _trace([0.0, 0.0, 10.0], receivers, FANG_CHEN)
-    parallel = _trace([0.0, 0.0, 10.0], receivers, FANG_CHEN, n_jobs=2, sequential_limit=1,
+@pytest.mark.parametrize("model, depth, kmah", [(FANG_CHEN, 10.0, {0}), (WAVEGUIDE, 100.0, {0, 1})])
+def test_turning_layers_in_every_mode(model, depth, kmah):
+    receivers = np.column_stack([np.linspace(100.0, 6000.0, 60), np.zeros(60), np.zeros(60)])
+    sequential = _trace([0.0, 0.0, depth], receivers, model)
+    parallel = _trace([0.0, 0.0, depth], receivers, model, n_jobs=2, sequential_limit=1,
                       backend="threading")
-    phases = _trace([0.0, 0.0, 10.0], receivers, FANG_CHEN, source_phase=["P", "SV", "SH"])
-    np.testing.assert_array_equal(parallel.turning_layers, sequential.turning_layers)
-    np.testing.assert_array_equal(parallel.travel_times, sequential.travel_times)
-    np.testing.assert_array_equal(phases["P"].turning_layers, sequential.turning_layers)
-    np.testing.assert_array_equal(phases["SV"].turning_layers, phases["SH"].turning_layers)
-    np.testing.assert_array_equal(phases["SV"].travel_times, phases["SH"].travel_times)
-    assert set(sequential.turning_layers) == {-1, 0, 2, 4}
-    without = _trace([0.0, 0.0, 10.0], receivers,
-                     FANG_CHEN.drop(columns=["dVp_dz", "dVs_dz"]))
+    phases = _trace([0.0, 0.0, depth], receivers, model, source_phase=["P", "SV", "SH"])
+    for name in ("turning_layers", "kmah_indices", "travel_times"):
+        np.testing.assert_array_equal(getattr(parallel, name), getattr(sequential, name))
+        np.testing.assert_array_equal(getattr(phases["P"], name), getattr(sequential, name))
+        np.testing.assert_array_equal(getattr(phases["SV"], name), getattr(phases["SH"], name))
+    edges = [d.branch_edge_distance for d in sequential.diagnostics]
+    np.testing.assert_array_equal([d.branch_edge_distance for d in parallel.diagnostics], edges)
+    assert set(sequential.kmah_indices) == kmah
+    if model is FANG_CHEN:
+        assert set(sequential.turning_layers) == {-1, 0, 2, 4}
+    without = _trace([0.0, 0.0, depth], receivers, model.drop(columns=["dVp_dz", "dVs_dz"]))
     assert np.all(without.turning_layers == -1)
+    assert np.all(without.kmah_indices == 0)
+    assert all(d.branch_edge_distance == np.inf for d in without.diagnostics)
 
 
 # -- Number of rays: a dense scan of random models ----------------------------
@@ -308,7 +326,11 @@ def _random_model(rng):
 
 
 def _dense_turning_offsets(model, z1, z2, n=200_000):
-    """X(u) of every branch on a dense grid, from a direct p-domain implementation."""
+    """X(u) of every branch on a dense grid, from a direct p-domain implementation.
+
+    Returns a dict for each branch with its layer, the grid of u, the offsets
+    and whether the branch continues the ray without a turning point at an
+    endpoint inside the layer (a junction)."""
     depths = model["Depth"].to_numpy()
     v_top, g = model["Vp"].to_numpy(), model["dVp_dz"].to_numpy()
     bottoms = np.append(depths[1:], np.inf)
@@ -350,7 +372,9 @@ def _dense_turning_offsets(model, z1, z2, n=200_000):
             leg_x = weight * p * h * (va + vb) / (ca + cb)
             offsets[chunk:chunk + 100_000] = (np.sum(leg_x, axis=1)
                                               + 2.0 * np.sqrt(u[:, 0] ** 2 - v_edge ** 2) / abs(g[m]))
-        curves.append(offsets)
+        inside = depths[m] < edge < bottoms[m]
+        curves.append({"layer": m, "u": u_start + (u_end - u_start) * t, "x": offsets,
+                       "junction": inside and edge in (z_s, z_d) and u_start == v_edge})
     return curves
 
 
@@ -367,10 +391,192 @@ def test_number_of_rays_matches_a_dense_scan():
             curves = _dense_turning_offsets(model, z1, z2)
             for X in np.linspace(50.0, 12000.0, 120):
                 dense = 0
-                for offsets in curves:
-                    side = offsets > X
+                for curve in curves:
+                    side = curve["x"] > X
                     dense += int(np.count_nonzero(side[1:] != side[:-1]))
                 found = len(direct_turning_rays(ma, z1, z2, "P", X))
                 assert found == dense, (model, z1, z2, X)
                 checked += found
     assert checked > 20
+
+
+# -- All rays of a pair, KMAH indices and edges ------------------------------
+
+def _all_rays(source, receiver, model, **kw):
+    kw.setdefault("tol", 1e-11)
+    kw.setdefault("requested", ALL_OUTPUTS)
+    return laytracer.trace_all_direct_rays(
+        np.asarray(source, dtype=float), np.asarray(receiver, dtype=float), model, **kw
+    )
+
+
+@pytest.mark.parametrize("model, depth, offset, rays", TABLE_RAYS)
+def test_all_rays_of_the_tables(model, depth, offset, rays):
+    """All rays of Tables 2 and 3, sorted by time; the first is the ray of trace_rays."""
+    result = _all_rays([0.0, 0.0, depth], [offset, 0.0, 0.0], model)
+    assert len(result.travel_times) == len(rays)
+    for k, (row, _, time, p) in enumerate(rays):
+        assert abs(result.travel_times[k] - time) < 1e-12
+        assert abs(result.ray_parameters[k] / p - 1.0) < 1e-12
+        assert result.turning_layers[k] == row
+        assert result.diagnostics[k].n_rays == len(rays)
+        # In the transition zone, the branch of 1000-1100 m runs backward.
+        assert result.kmah_indices[k] == int(model is TRANSITION and row == 1)
+        assert (result.doffset_dray_parameter[k] > 0.0) == (result.kmah_indices[k] == 1)
+    if not rays:
+        assert result.rays == [] and result.endpoint_cosines.shape == (0, 2)
+        assert result.ray_parameters.shape == (0,) and result.kmah_indices.shape == (0,)
+        return
+    first = _trace([0.0, 0.0, depth], [offset, 0.0, 0.0], model)
+    for name in ("travel_times", "ray_parameters", "spreading", "tstar", "turning_layers",
+                 "kmah_indices", "doffset_dray_parameter", "endpoint_directions"):
+        np.testing.assert_array_equal(getattr(first, name)[0], getattr(result, name)[0])
+    np.testing.assert_array_equal(first.rays[0], result.rays[0])
+    assert first.diagnostics[0] == result.diagnostics[0]
+
+
+def test_all_rays_without_gradients():
+    model = FANG_CHEN.drop(columns=["dVp_dz", "dVs_dz"])
+    result = _all_rays([0.0, 0.0, 10.0], [1800.0, 0.0, 0.0], model)
+    single = _trace([0.0, 0.0, 10.0], [1800.0, 0.0, 0.0], model)
+    assert len(result.travel_times) == 1
+    for name in ("travel_times", "ray_parameters", "spreading", "complex_coefficient_product"):
+        np.testing.assert_array_equal(getattr(result, name), getattr(single, name))
+    assert result.kmah_indices[0] == 0 and result.turning_layers[0] == -1
+    assert result.diagnostics[0].branch_edge_distance == np.inf
+
+
+def test_all_rays_check_their_input():
+    with pytest.raises(ValueError, match="three coordinates"):
+        laytracer.trace_all_direct_rays([0.0, 0.0], [1.0, 0.0, 0.0], FANG_CHEN)
+    with pytest.raises(ValueError, match="one phase"):
+        laytracer.trace_all_direct_rays([0.0, 0.0, 10.0], [1.0, 0.0, 0.0], FANG_CHEN,
+                                        source_phase=["P", "SV"])
+
+
+def test_kmah_indices_mark_the_backward_branch():
+    """Only the rays that turn in 1000-1100 m of the transition zone touch a caustic."""
+    for X in np.linspace(1200.0, 9000.0, 53):
+        result = _all_rays([0.0, 0.0, 100.0], [X, 0.0, 0.0], TRANSITION)
+        np.testing.assert_array_equal(result.kmah_indices, result.turning_layers == 1)
+        turning = result.turning_layers >= 0
+        np.testing.assert_array_equal((result.doffset_dray_parameter > 0.0)[turning],
+                                      result.kmah_indices[turning] == 1)
+        assert np.all(np.diff(result.travel_times) >= 0.0)
+
+
+@pytest.mark.parametrize("offset", [5000.0, 7000.0])
+def test_all_rays_are_reciprocal(offset):
+    forward = _all_rays([0.0, 0.0, 100.0], [offset, 0.0, 0.0], TRANSITION)
+    back = _all_rays([offset, 0.0, 0.0], [0.0, 0.0, 100.0], TRANSITION)
+    np.testing.assert_allclose(back.travel_times, forward.travel_times, rtol=1e-13)
+    np.testing.assert_array_equal(back.turning_layers, forward.turning_layers)
+    np.testing.assert_array_equal(back.kmah_indices, forward.kmah_indices)
+    np.testing.assert_allclose(back.spreading, forward.spreading, rtol=1e-10)
+
+
+def _arc_end(model, z1, z2):
+    """Offset of the arc in the first layer that turns at the bottom of the layer."""
+    v0, g, bottom = model["Vp"][0], model["dVp_dz"][0], model["Depth"][1]
+    v1, v2, v_limit = v0 + g * z1, v0 + g * z2, v0 + g * bottom
+    return (math.sqrt(v_limit ** 2 - v1 ** 2) + math.sqrt(v_limit ** 2 - v2 ** 2)) / g
+
+
+@pytest.mark.parametrize("model, depth, edges", [
+    (FANG_CHEN, 10.0, {0: [617.7], 2: [715.5, 2058.6], 4: [1604.5, 2479.2]}),
+    (TRANSITION, 100.0, {0: [7390.1], 1: [7390.1, 3678.2], 2: [3678.2]}),
+])
+def test_edges_of_the_tables(model, depth, edges):
+    """branch_edge_distance is the distance to the ends of the arc and of the branches.
+
+    Every interface that bounds a branch in Tables 2 and 3 has a jump in the
+    velocity or in its gradient, so each branch, and the arc in the first
+    layer, is one family of rays with an edge at each end.
+    """
+    ends = {0: [_arc_end(model, depth, 0.0)]}
+    for branch in direct_branches(ModelArrays.from_dataframe(model), depth, 0.0, "P"):
+        pieces = branch.pieces()
+        ends[branch.layer] = [pieces[0][2]] + ([pieces[-1][3]] if branch.bounded else [])
+    assert ends.keys() == edges.keys()
+    for layer in edges:
+        np.testing.assert_allclose(ends[layer], edges[layer], atol=0.05)
+    every_end = sorted({x for values in ends.values() for x in values})
+    offsets = np.concatenate([np.linspace(50.0, 9000.0, 90),
+                              [x + d for x in every_end for d in (-1e-3, 1e-3)]])
+    near = 0
+    for X in offsets:
+        result = _all_rays([0.0, 0.0, depth], [X, 0.0, 0.0], model)
+        for k in range(len(result.travel_times)):
+            layer = max(int(result.turning_layers[k]), 0)
+            expected = min(abs(X - x) for x in ends[layer])
+            assert abs(result.diagnostics[k].branch_edge_distance - expected) < 1e-6
+            near += expected < 2e-3
+    # Each end has a ray within 1 mm of it, on one side or on both.
+    assert near >= len(every_end)
+
+
+@pytest.mark.parametrize("source, receiver", [(1200.0, 0.0), (2000.0, 0.0), (3000.0, 500.0)])
+def test_split_medium_has_no_edge(source, receiver):
+    """A constant gradient split into layers: one family of rays without an edge."""
+    offsets = np.linspace(25.0, 8000.0, 40)
+    result = _trace([0.0, 0.0, source], np.column_stack(
+        [offsets, np.zeros_like(offsets), np.full_like(offsets, receiver)]), SPLIT)
+    assert all(d.branch_edge_distance == np.inf for d in result.diagnostics)
+    assert np.all(result.kmah_indices == 0)
+
+
+def test_waveguide_branch_runs_backward():
+    """Rays below a fast constant layer touch a caustic, and they arrive first."""
+    offsets = np.array([3500.0, 6000.0])
+    result = _trace([0.0, 0.0, 100.0], np.column_stack(
+        [offsets, np.zeros(2), np.zeros(2)]), WAVEGUIDE)
+    np.testing.assert_array_equal(result.turning_layers, [2, 2])
+    np.testing.assert_array_equal(result.kmah_indices, [1, 1])
+    assert np.all(result.doffset_dray_parameter > 0.0)
+    # The branch runs from an infinite offset to the ray that turns at 800 m.
+    branch = direct_branches(ModelArrays.from_dataframe(WAVEGUIDE), 100.0, 0.0, "P")[0]
+    (_, _, start, end), = branch.pieces()
+    assert start == np.inf
+    np.testing.assert_allclose([d.branch_edge_distance for d in result.diagnostics],
+                               offsets - end, rtol=1e-12)
+
+
+def test_kmah_and_edges_match_a_dense_scan():
+    """KMAH indices and edge distances of turning rays in the random models.
+
+    In the dense scan, the folds are the local extrema of X(u), and every end
+    of a branch is an edge, except a junction with the ray without a turning
+    point.  The interfaces of the random models all have a velocity jump.
+    The samples are uniform in the square root of u - u_start, in which X is
+    smooth, so X at the start of a branch follows from the first two samples.
+    """
+    rng = np.random.default_rng(29)
+    checked = 0
+    for _ in range(6):
+        model = _random_model(rng)
+        depths = model["Depth"].to_numpy()
+        pairs = [(0.0, rng.uniform(0.0, depths[1])), tuple(rng.uniform(0.0, depths[2], 2)),
+                 tuple(rng.uniform(depths[-3], depths[-1], 2))]
+        for z1, z2 in pairs:
+            curves = {curve["layer"]: curve for curve in _dense_turning_offsets(model, z1, z2)}
+            for X in np.linspace(50.0, 12000.0, 60):
+                result = _all_rays([0.0, 0.0, z1], [X, 0.0, z2], model,
+                                   requested=["travel_times", "ray_parameters", "diagnostics",
+                                              "turning_layers", "kmah_indices"])
+                for k in np.flatnonzero(result.turning_layers >= 0):
+                    if result.diagnostics[k].method != "turning":
+                        continue
+                    curve = curves[int(result.turning_layers[k])]
+                    u, x = curve["u"], curve["x"]
+                    i = int(np.clip(np.searchsorted(u, 1.0 / result.ray_parameters[k]),
+                                    1, len(u) - 2))
+                    folds = np.flatnonzero(np.diff(np.sign(np.diff(x)))) + 1
+                    lo = folds[folds <= i].max(initial=0)
+                    hi = folds[folds > i].min(initial=len(u) - 1)
+                    assert result.kmah_indices[k] == int(x[hi] < x[lo])
+                    x_lo = 2.0 * x[0] - x[1] if lo == 0 else x[lo]
+                    left = math.inf if lo == 0 and curve["junction"] else abs(X - x_lo)
+                    expected = min(left, abs(X - x[hi]))
+                    assert abs(result.diagnostics[k].branch_edge_distance - expected) < 1e-3
+                    checked += 1
+    assert checked > 100

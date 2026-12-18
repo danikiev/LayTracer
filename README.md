@@ -260,9 +260,11 @@ gradient layer is an arc of a circle with a closed-form offset, time and
 derivatives. Between two endpoints in one gradient layer, the arc can turn: the
 ray to 4 km leaves the source downward. The direct wave also finds rays that
 turn in another layer with a gradient, and returns the earliest; the
-``turning_layers`` output names the layer. At 6 km, the ray would have to turn
-in the basement, which has no gradient, so the outputs are NaN and the
-diagnostics give a ``failure_reason``. First arrivals, head waves along a
+``turning_layers`` output names the layer. ``trace_all_direct_rays()`` returns
+all rays of one pair, also the later arrivals of a triplication, and
+``kmah_indices`` marks the rays that touched a caustic. At 6 km, the ray would
+have to turn in the basement, which has no gradient, so the outputs are NaN and
+the diagnostics give a ``failure_reason``. First arrivals, head waves along a
 gradient layer and the traveltime approximator are not available for models
 with gradients.
 
@@ -377,6 +379,7 @@ explorer.save("explorer.html")
 | Symbol | Description |
 | --- | --- |
 | `trace_rays(sources, receivers, velocity_df, ...)` | Trace all source–receiver pairs with optional parallelism; multi-phase input returns a phase-keyed result dictionary; `first_arrival=True` returns the earliest of the direct wave and the head waves |
+| `trace_all_direct_rays(source, receiver, velocity_df, ...)` | Trace all rays of the direct wave between one source and one receiver, sorted by time, in a model with velocity gradients |
 | `Interaction` / `RayItinerary` | Ordered, fixed-topology reflection, transmission/mode-conversion and head-wave description |
 | `TraceResult` | Container: source phase, travel times, ray paths, ray parameters, optional attributes, diagnostics, sensitivities, and branches |
 | `RaySensitivity` | Sparse fixed-topology derivatives with respect to layer velocities, velocity gradients, interface depths, and endpoint coordinates |

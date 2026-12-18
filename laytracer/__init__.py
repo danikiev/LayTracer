@@ -22,6 +22,7 @@ Multi-ray
 ~~~~~~~~~
 .. autosummary::
    trace_rays
+   trace_all_direct_rays
    TraceResult
    Interaction
    RayItinerary
@@ -76,7 +77,7 @@ from .amplitude import (
     find_brewster_angles,
     normalize_rt_coefficient,
 )
-from .api import Interaction, RayItinerary, TraceResult, trace_rays
+from .api import Interaction, RayItinerary, TraceResult, trace_all_direct_rays, trace_rays
 from .sensitivity import RaySensitivity
 from .approximation import (
     AnchorSelection,
@@ -123,6 +124,7 @@ __all__ = [
     "RayItinerary",
     "RaySensitivity",
     "trace_rays",
+    "trace_all_direct_rays",
     # approximation
     "AnchorSelection",
     "LinearizedRayChange",

@@ -44,7 +44,7 @@ from .solver import (
     solve,
     transmission_product,
 )
-from .turning import direct_branches, direct_turning_rays
+from .turning import direct_branches, direct_runs, direct_turning_rays
 
 
 TRACE_OUTPUTS = frozenset({
@@ -63,6 +63,7 @@ TRACE_OUTPUTS = frozenset({
     "wavefront_curvatures",
     "endpoint_directions",
     "turning_layers",
+    "kmah_indices",
 })
 DEFAULT_REQUESTED = ("travel_times", "rays", "ray_parameters")
 
@@ -75,11 +76,11 @@ _MAX_BYTES_PER_TASK = 16 * 2**20
 
 # Per-ray result tuple layout shared by _trace_one and _trace_one_many. Head-wave
 # and first-arrival tuples append the branch, and the direct wave of a phase with
-# velocity gradients appends the branch and the turning layer; a shorter tuple
-# means branch -1 and turning layer -1.
+# velocity gradients appends the branch, the turning layer and the KMAH index; a
+# shorter tuple means branch -1, turning layer -1 and KMAH index 0.
 _COLUMNS = (
     "tt", "rays", "p", "tstar", "spread", "trans", "complex", "diagnostics", "sensitivities",
-    "dxdp", "cosines", "curvatures", "directions", "branch", "turning",
+    "dxdp", "cosines", "curvatures", "directions", "branch", "turning", "kmah",
 )
 
 
@@ -206,6 +207,14 @@ class TraceResult:
         ``Depth`` column of the model, or -1 for a ray without a turning
         point.  Only a ray of the direct wave in a layer with a velocity
         gradient can turn.  *None* if not requested.
+    kmah_indices : numpy.ndarray or None
+        KMAH index of each ray, shape ``(n_rays,)``: the number of caustics
+        that the ray touches between the source and the receiver.  It is 1
+        for a ray that turns in another layer on a piece of its branch where
+        :math:`\partial X/\partial p > 0`, and 0 for all other rays and
+        where no ray exists.  Each caustic multiplies the amplitude by
+        :math:`e^{-i\pi/2}` (see the Notes of :func:`trace_rays`).  *None*
+        if not requested.
     """
 
     travel_times: np.ndarray
@@ -224,6 +233,7 @@ class TraceResult:
     wavefront_curvatures: np.ndarray | None = None
     endpoint_directions: np.ndarray | None = None
     turning_layers: np.ndarray | None = None
+    kmah_indices: np.ndarray | None = None
 
 
 def _normalize_requested(requested: Sequence[str] | None) -> frozenset[str]:
@@ -310,6 +320,7 @@ def _empty_columns(n: int, kw: dict) -> dict:
         "directions": np.full((n, 2), np.nan) if kw.get("need_endpoint_directions") else None,
         "branch": np.full(n, -1, dtype=np.int64) if kw.get("need_branches") else None,
         "turning": np.full(n, -1, dtype=np.int64) if kw.get("need_turning_layers") else None,
+        "kmah": np.zeros(n, dtype=np.int64) if kw.get("need_kmah_indices") else None,
     }
 
 
@@ -392,6 +403,7 @@ def _trace_batch(tile, src_tile, rcv_tile, kw):
     columns = {phase: _empty_columns(n, kw) for phase in source_phases}
     kw.pop("need_branches", None)
     kw.pop("need_turning_layers", None)
+    kw.pop("need_kmah_indices", None)
 
     k = 0
     for src in src_tile:
@@ -794,7 +806,7 @@ def _trace_one_many(
     return results
 
 
-def _earliest_direct_ray(
+def _direct_rays(
     ma: ModelArrays,
     src: np.ndarray,
     rcv: np.ndarray,
@@ -806,64 +818,91 @@ def _earliest_direct_ray(
     needs: _Needs,
     need_sensitivities: bool,
     transcoef_method: str,
-) -> tuple[tuple, float | None]:
-    """Earliest ray of the direct wave of a phase with velocity gradients.
+    all_rays: bool = False,
+) -> list[tuple[tuple, float | None]]:
+    """Rays of the direct wave of a phase with velocity gradients, sorted by time.
 
     *values* and *q* describe the ray without a turning point, or the arc
     between two endpoints in one layer, which turns if *turned*.  The turning
-    rays of :func:`~laytracer.turning.direct_turning_rays` compete with it.
-    Returns the per-ray tuple, with the branch (none) and the turning layer
-    appended, and the *q* of the returned ray.
+    rays of :func:`~laytracer.turning.direct_turning_rays` join it; it comes
+    first on a tie.  Returns ``(values, q)`` for each ray, with the branch
+    (none), the turning layer and the KMAH index appended to the per-ray
+    tuple.  Unless *all_rays*, only the earliest ray is returned.  Where no
+    ray exists, the list is empty with *all_rays*, and otherwise holds the
+    ray without a turning point, whose outputs are NaN.
     """
     sz, rz = float(src[2]), float(rcv[2])
-    rays = direct_turning_rays(ma, sz, rz, source_phase, epic) if epic >= 1e-10 else []
+    turning = direct_turning_rays(ma, sz, rz, source_phase, epic) if epic >= 1e-10 else []
     own = math.isfinite(values[0])
-    n_rays = int(own) + len(rays)
-    best = min(rays, key=lambda ray: ray[0], default=None)
-    if best is None or (own and values[0] <= best[0]):
+    n_rays = int(own) + len(turning)
+    runs = direct_runs(ma, sz, rz, source_phase) if needs.diagnostics else None
+    candidates = sorted(
+        ([(values[0], 0, None)] if own else []) + [(ray[0], 1, ray) for ray in turning],
+        key=lambda candidate: candidate[:2],
+    )
+    if not all_rays:
+        candidates = candidates[:1]
+
+    rays = []
+    for _, _, ray in candidates:
+        if ray is None:
+            diagnostics = values[7]
+            if diagnostics is not None:
+                diagnostics = replace(
+                    diagnostics, n_rays=n_rays,
+                    branch_edge_distance=runs.own(epic, diagnostics.branch_edge_distance),
+                )
+            layer = _layer_index(sz, ma.depths) if turned else -1
+            rays.append((values[:7] + (diagnostics,) + values[8:] + (None, layer, 0), q))
+            continue
+        _, branch, s, iterations, s_initial, piece = ray
+        res = branch.ray(s, epic, sz, rz, needs, transcoef_method, iterations, s_initial)
+        sx, sy = float(src[0]), float(src[1])
+        ray3d = _project_ray_to_3d(
+            res.ray_path, sx, sy, float(rcv[0]) - sx, float(rcv[1]) - sy, epic
+        )
+        diagnostics = (
+            replace(
+                res.diagnostics, n_rays=n_rays,
+                branch_edge_distance=runs.turning(branch, piece, epic),
+            )
+            if res.diagnostics is not None else None
+        )
+        sensitivity = (
+            _empty_sensitivity(False, "Sensitivities of turning rays are not available yet.")
+            if need_sensitivities else None
+        )
+        rays.append(((
+            res.travel_time,
+            ray3d,
+            res.ray_parameter,
+            res.tstar,
+            res.spreading,
+            res.trans_product,
+            res.complex_coefficient_product,
+            diagnostics,
+            sensitivity,
+            res.doffset_dray_parameter,
+            res.endpoint_cosines,
+            res.wavefront_curvatures,
+            res.endpoint_directions,
+            None,
+            branch.layer,
+            branch.kmah(piece),
+        ), res.q))
+
+    if not rays and not all_rays:
+        # No ray: the outputs of the ray without a turning point are NaN.
         diagnostics, sensitivity = values[7], values[8]
-        if not own and direct_branches(ma, sz, rz, source_phase):
+        if direct_branches(ma, sz, rz, source_phase):
             reason = None
             if diagnostics is not None:
                 reason = f"{diagnostics.failure_reason} No turning ray reaches it either."
                 diagnostics = replace(diagnostics, failure_reason=reason)
             if sensitivity is not None:
                 sensitivity = _empty_sensitivity(False, reason or sensitivity.reason)
-        if diagnostics is not None:
-            diagnostics = replace(diagnostics, n_rays=n_rays)
-        layer = _layer_index(sz, ma.depths) if turned else -1
-        return values[:7] + (diagnostics, sensitivity) + values[9:] + (None, layer), q
-
-    _, branch, s, iterations, s_initial = best
-    res = branch.ray(s, epic, sz, rz, needs, transcoef_method, iterations, s_initial)
-    sx, sy = float(src[0]), float(src[1])
-    ray3d = _project_ray_to_3d(
-        res.ray_path, sx, sy, float(rcv[0]) - sx, float(rcv[1]) - sy, epic
-    )
-    diagnostics = (
-        replace(res.diagnostics, n_rays=n_rays) if res.diagnostics is not None else None
-    )
-    sensitivity = (
-        _empty_sensitivity(False, "Sensitivities of turning rays are not available yet.")
-        if need_sensitivities else None
-    )
-    return (
-        res.travel_time,
-        ray3d,
-        res.ray_parameter,
-        res.tstar,
-        res.spreading,
-        res.trans_product,
-        res.complex_coefficient_product,
-        diagnostics,
-        sensitivity,
-        res.doffset_dray_parameter,
-        res.endpoint_cosines,
-        res.wavefront_curvatures,
-        res.endpoint_directions,
-        None,
-        branch.layer,
-    ), res.q
+        rays.append((values[:7] + (diagnostics, sensitivity) + values[9:] + (None, -1, 0), q))
+    return rays
 
 
 def _trace_one(
@@ -890,19 +929,26 @@ def _trace_one(
     need_wavefront_curvatures: bool = False,
     need_endpoint_directions: bool = False,
     return_q: bool = False,
+    all_rays: bool = False,
 ) -> tuple:
     """Trace a single source->receiver ray.
 
     With ``return_q=True`` the per-ray tuple is returned together with the
     transformed ray parameter *q* of the solved ray, as ``(values, q)``.
+    With ``all_rays=True``, for the direct wave only, a list of the per-ray
+    tuples of all its rays is returned, sorted by time (see
+    :func:`_direct_rays`).
     """
 
     def _result(values: tuple, q: float | None) -> tuple:
         return (values, q) if return_q else values
 
-    def _direct(values: tuple, q: float | None, turned: bool = False) -> tuple:
+    def _direct(values: tuple, q: float | None, turned: bool = False) -> tuple | list:
         """Return the direct wave; with velocity gradients, the earliest of its rays."""
-        if ma.gradient(source_phase) is not None:
+        if ma.gradient(source_phase) is None:
+            if all_rays:
+                return [values] if math.isfinite(values[0]) else []
+        else:
             needs = _Needs(
                 ray_path=need_rays,
                 ray_parameter=need_ray_parameters or need_sensitivities,
@@ -916,10 +962,13 @@ def _trace_one(
                 curvatures=need_wavefront_curvatures,
                 directions=need_endpoint_directions,
             )
-            values, q = _earliest_direct_ray(
+            rays = _direct_rays(
                 ma, src, rcv, source_phase, epic, values, q, turned, needs,
-                need_sensitivities, transcoef_method,
+                need_sensitivities, transcoef_method, all_rays,
             )
+            if all_rays:
+                return [ray_values for ray_values, _ in rays]
+            values, q = rays[0]
         return _result(values, q)
 
     source_phase = normalize_phase(source_phase)
@@ -1549,7 +1598,7 @@ def _unpack_results(
     """Unpack a flat list of per-ray result tuples into a TraceResult."""
 
     def _maybe_array(values):
-        if all(v is None for v in values):
+        if values and all(v is None for v in values):
             return None
         return np.array([np.nan if v is None else v for v in values], dtype=float)
 
@@ -1600,6 +1649,12 @@ def _unpack_results(
         )
         if "turning_layers" in requested else None
     )
+    kmah_indices = (
+        np.array(
+            [0 if _value(r, 15) is None else _value(r, 15) for r in results], dtype=np.int64
+        )
+        if "kmah_indices" in requested else None
+    )
 
     return TraceResult(
         travel_times=tt,
@@ -1618,6 +1673,7 @@ def _unpack_results(
         wavefront_curvatures=curvatures,
         endpoint_directions=directions,
         turning_layers=turning_layers,
+        kmah_indices=kmah_indices,
     )
 
 
@@ -1723,8 +1779,9 @@ def trace_rays(
         ``spreading``, ``trans_product``, ``complex_coefficient_product``,
         ``diagnostics``, ``sensitivities``, ``branches``,
         ``doffset_dray_parameter``, ``endpoint_cosines``,
-        ``wavefront_curvatures``, ``endpoint_directions`` and
-        ``turning_layers``. The set must include ``travel_times``.
+        ``wavefront_curvatures``, ``endpoint_directions``,
+        ``turning_layers`` and ``kmah_indices``. The set must include
+        ``travel_times``.
         Diagnostic and sensitivity records are allocated only when
         explicitly requested.
     transcoef_method : str
@@ -1793,11 +1850,26 @@ def trace_rays(
     them and its turning point twice. More than one ray connects the
     endpoints where the ranges of offsets of two layers overlap, or where
     the rays of one layer fold back (a triplication). ``n_rays`` in the
-    diagnostics counts these rays, and ``turning_layers`` gives the layer
-    in which the returned ray turns. Where no ray exists, for example in a
-    shadow zone, the outputs are NaN. The sensitivities of a turning ray
-    are not available yet: its sensitivity record is invalid and gives the
-    reason.
+    diagnostics counts these rays, ``turning_layers`` gives the layer in
+    which the returned ray turns, and :func:`trace_all_direct_rays` returns
+    all of them. Where no ray exists, for example in a shadow zone, the
+    outputs are NaN. The sensitivities of a turning ray are not available
+    yet: its sensitivity record is invalid and gives the reason.
+
+    Where the rays of a branch fold back, they touch a caustic. A ray that
+    turns in another layer has touched one if :math:`X_p > 0`, and its
+    ``kmah_indices`` is then 1. For the time dependence
+    :math:`e^{-i\omega t}` with :math:`\omega > 0`, as in
+    :cite:t:`AkiRichards2002` and :cite:t:`Cerveny2001`, each caustic
+    multiplies the amplitude by :math:`e^{-i\pi/2}`, and
+    ``complex_coefficient_product`` takes the vertical slowness beyond the
+    critical angle with a positive imaginary part. For the time dependence
+    :math:`e^{i\omega t}`, take the complex conjugate of both. The
+    ``spreading`` uses :math:`|X_p|`. Zero-order ray theory fails near a
+    caustic and where a ray grazes an interface. ``branch_edge_distance``
+    in the diagnostics gives the offset distance from the ray to the nearest
+    such edge of its family of rays; the junction where a turning ray
+    continues the ray without a turning point is not an edge.
 
     A head wave (``Interaction(depth, "head", phase)`` or a first arrival
     with ``branches >= 0``) has a closed-form time, :math:`p = 1/v_n` and
@@ -1887,6 +1959,7 @@ def trace_rays(
     need_wavefront_curvatures = "wavefront_curvatures" in requested_set
     need_endpoint_directions = "endpoint_directions" in requested_set
     need_turning_layers = "turning_layers" in requested_set
+    need_kmah_indices = "kmah_indices" in requested_set
 
     sources = np.atleast_2d(sources)
     receivers = np.atleast_2d(receivers)
@@ -1978,6 +2051,7 @@ def trace_rays(
         need_wavefront_curvatures=need_wavefront_curvatures,
         need_endpoint_directions=need_endpoint_directions,
         need_turning_layers=need_turning_layers,
+        need_kmah_indices=need_kmah_indices,
         transcoef_method=transcoef_method,
         tol=tol,
         max_iter=max_iter,
@@ -1990,7 +2064,7 @@ def trace_rays(
                 key: value for key, value in common_kw.items()
                 if key not in (
                     "source_phases", "return_dict", "need_branches", "need_turning_layers",
-                    "first_arrival",
+                    "need_kmah_indices", "first_arrival",
                 )
             }
             results = [
@@ -2177,7 +2251,90 @@ def trace_rays(
             wavefront_curvatures=arr["curvatures"],
             endpoint_directions=arr["directions"],
             turning_layers=arr["turning"],
+            kmah_indices=arr["kmah"],
         )
         for phase, arr in out.items()
     }
     return results if return_dict else results[source_phases[0]]
+
+
+def trace_all_direct_rays(
+    source: np.ndarray,
+    receiver: np.ndarray,
+    velocity_df: pd.DataFrame,
+    source_phase: str = "P",
+    requested: Sequence[str] | None = DEFAULT_REQUESTED,
+    transcoef_method: str = "standard",
+    tol: float = 1e-4,
+    max_iter: int = 10,
+) -> TraceResult:
+    r"""Trace all rays of the direct wave between one source and one receiver.
+
+    In a model with velocity gradients, more than one ray of the direct wave
+    can connect two points: the ray without a turning point and the rays
+    that turn in other layers (see the Notes of :func:`trace_rays`).
+    :func:`trace_rays` returns the earliest of them. This function returns
+    all of them, which gives the later arrivals of a triplication.
+
+    Parameters
+    ----------
+    source, receiver : numpy.ndarray
+        Coordinates of the source and of the receiver, shape ``(3,)``.
+    velocity_df : pandas.DataFrame
+        Velocity model, as in :func:`trace_rays`.
+    source_phase : str
+        Wave phase: ``'P'``, ``'SV'``, ``'SH'``, or ``'S'`` (alias for
+        ``'SV'``).
+    requested : sequence of str, optional
+        Requested outputs, as in :func:`trace_rays`.
+    transcoef_method : str
+        ``'standard'`` (Zoeppritz) or ``'normalized'``.
+    tol : float
+        Newton convergence tolerance (m) for the ray without a turning point.
+    max_iter : int
+        Maximum Newton iterations for the ray without a turning point.
+
+    Returns
+    -------
+    TraceResult
+        One entry for each ray, sorted by travel time; on a tie, the ray
+        without a turning point comes first. The ``n_rays`` of the
+        diagnostics is the number of entries. Empty where no ray exists, as
+        in a shadow zone: :func:`trace_rays` then gives the reason in its
+        diagnostics. In a model without velocity gradients, the only entry
+        is the ray of :func:`trace_rays`.
+    """
+    source = np.asarray(source, dtype=float).reshape(-1)
+    receiver = np.asarray(receiver, dtype=float).reshape(-1)
+    if source.shape != (3,) or receiver.shape != (3,):
+        raise ValueError("source and receiver must each have three coordinates.")
+    if not isinstance(source_phase, str):
+        raise ValueError("source_phase must be one phase.")
+    phase = normalize_phase(source_phase)
+    requested_set = _normalize_requested(requested)
+    rays = _trace_one(
+        ma=ModelArrays.from_dataframe(velocity_df),
+        src=source,
+        rcv=receiver,
+        source_phase=phase,
+        refl_list=[],
+        refr_list=[],
+        ordered_interactions=None,
+        need_rays="rays" in requested_set,
+        need_ray_parameters="ray_parameters" in requested_set,
+        need_tstar="tstar" in requested_set,
+        need_spreading="spreading" in requested_set,
+        need_trans_product="trans_product" in requested_set,
+        need_complex_coefficient_product="complex_coefficient_product" in requested_set,
+        need_diagnostics="diagnostics" in requested_set,
+        need_sensitivities="sensitivities" in requested_set,
+        transcoef_method=transcoef_method,
+        tol=tol,
+        max_iter=max_iter,
+        need_doffset_dray_parameter="doffset_dray_parameter" in requested_set,
+        need_endpoint_cosines="endpoint_cosines" in requested_set,
+        need_wavefront_curvatures="wavefront_curvatures" in requested_set,
+        need_endpoint_directions="endpoint_directions" in requested_set,
+        all_rays=True,
+    )
+    return _unpack_results(rays, requested_set, phase)

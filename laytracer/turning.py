@@ -28,6 +28,15 @@ cosine :math:`c_e = \sqrt{1 - v(z_e)^2/u^2}` at the edge,
 where :math:`m_k` is 1 or 2 and :math:`X_k, T_k` are the legs of
 :func:`~laytracer.solver.solve`.  The last terms are the two halves of the leg
 in the turning layer, whose lower end moves with :math:`p`.
+
+The offset is monotonic on each *piece* of a branch.  A ray on a piece where
+the offset decreases as the turning point moves away, so that
+:math:`\partial X/\partial p > 0`, has touched one caustic: its KMAH index is
+1.  The *edges* of the direct wave, where ray theory fails, are the folds
+between the pieces and the ends of the branches where the ray grazes an
+interface.  Two branches that meet at an interface without a jump in the
+velocity or its gradient continue each other, as does a branch that starts
+at the endpoint where the ray without a turning point is horizontal.
 """
 
 from __future__ import annotations
@@ -62,7 +71,7 @@ _LEG_KEYS = ("h", "v", "v_bottom", "g", "vp", "vs", "vp_bottom", "vs_bottom", "r
 
 
 class TurningBranch:
-    """Rays of the direct wave that turn in one layer with a velocity gradient.
+    r"""Rays of the direct wave that turn in one layer with a velocity gradient.
 
     Built by :func:`direct_branches`.  See the module docstring for the branch
     variable *s*.
@@ -83,6 +92,16 @@ class TurningBranch:
         end of an unbounded branch, the offset increases monotonically.
     bounded : bool
         Whether the branch ends at *s_end*.
+    start_smooth : bool
+        Whether the branch continues another ray family at its start without
+        an edge: the ray without a turning point at :math:`X_\infty`, or the
+        rays that turn on the other side of an interface without a jump in
+        the velocity or its gradient.
+    end_smooth : bool
+        Whether a bounded branch ends at such an interface, where the branch
+        of the next layer continues it.
+    index : int
+        Position of the branch in the list of :func:`direct_branches`.
     """
 
     def __init__(self, ma, phase, layer, below, once, twice, far, z_edge, z_end):
@@ -142,6 +161,13 @@ class TurningBranch:
             self.s_end = 0.0
         else:
             self.s_end = math.sqrt(w_end) if self.bounded else self._tail_start()
+        # Rows of the interfaces at the edge and at the far end of the layer.
+        edge_row, end_row = (layer, layer + 1) if below else (layer + 1, layer)
+        self.start_smooth = self.d_edge == 0.0 and (
+            self.edge_inside or _smooth_interface(ma, phase, edge_row)
+        )
+        self.end_smooth = self.bounded and _smooth_interface(ma, phase, end_row)
+        self.index = -1
         self._pieces = None
 
     # -- Offset and time along the branch ------------------------------------
@@ -251,19 +277,25 @@ class TurningBranch:
         self._pieces = pieces
         return pieces
 
-    def roots(self, X: float) -> list[tuple[float, int, float]]:
+    def roots(self, X: float) -> list[tuple[float, int, float, int]]:
         """Rays of the branch that reach the offset *X*.
 
-        Returns ``(s, iterations, initial s)`` for each ray.
+        Returns ``(s, iterations, initial s, piece)`` for each ray, where
+        *piece* is the index of its piece in :meth:`pieces`.
         """
         found = []
-        for s_a, s_b, x_a, x_b in self.pieces():
+        for piece, (s_a, s_b, x_a, x_b) in enumerate(self.pieces()):
             if x_a == x_b or not min(x_a, x_b) <= X <= max(x_a, x_b):
                 continue
             root = self._solve(s_a, s_b, x_a, x_b, X)
             if all(abs(root[0] - other[0]) > 1e-12 * self.s_end for other in found):
-                found.append(root)
+                found.append((*root, piece))
         return found
+
+    def kmah(self, piece: int) -> int:
+        """KMAH index of the rays on *piece*: 1 where X decreases along it, else 0."""
+        _, _, x_a, x_b = self.pieces()[piece]
+        return 1 if x_b < x_a else 0
 
     def _offset_and_slope(self, s: float) -> tuple[float, float]:
         with np.errstate(divide="ignore", invalid="ignore"):
@@ -592,7 +624,125 @@ def _build_branches(ma, z_s, z_d, phase, gradients):
                 _segment_between(ma, z_edge, z_d, phase),
                 z_edge, z_end,
             ))
-    return [branch for branch in branches if not branch.empty]
+    branches = [branch for branch in branches if not branch.empty]
+    for index, branch in enumerate(branches):
+        branch.index = index
+    return branches
+
+
+def _smooth_interface(ma: ModelArrays, phase: str, row: int) -> bool:
+    """Whether the velocity of *phase* and its gradient are continuous at the top of layer *row*.
+
+    The relative tolerance is 1e-12, so that a layer split into two with the
+    same velocity line counts as one.
+    """
+    if row <= 0 or row >= len(ma.depths):
+        return False
+    velocity = ma.vp if velocity_key(phase) == "Vp" else ma.vs
+    gradient = ma.gradient(phase)
+    above = float(velocity[row - 1] + gradient[row - 1] * (ma.depths[row] - ma.depths[row - 1]))
+    below = float(velocity[row])
+    g_above, g_below = float(gradient[row - 1]), float(gradient[row])
+    return (
+        abs(above - below) <= 1e-12 * max(abs(above), abs(below))
+        and abs(g_above - g_below) <= 1e-12 * max(abs(g_above), abs(g_below))
+    )
+
+
+class DirectRuns:
+    """Edges of the monotonic runs of the direct wave between two depths.
+
+    A *run* is a stretch of the family of rays of the direct wave on which
+    the offset changes monotonically: the ray without a turning point, the
+    pieces of the branches, and the smooth continuations between them.  Its
+    ends are edges, where ray theory fails, unless the run has no end there.
+    Built by :func:`direct_runs`.
+    """
+
+    def __init__(self, own: tuple, pieces: dict):
+        self._own = own
+        self._pieces = pieces
+
+    @staticmethod
+    def _distance(X: float, left, right) -> float:
+        distance = math.inf
+        if left is not None:
+            distance = min(distance, abs(X - left))
+        if right is not None:
+            distance = min(distance, abs(right - X))
+        return distance
+
+    def own(self, X: float, end_distance: float) -> float:
+        """Distance from the ray without a turning point at *X* to its nearest edge.
+
+        *end_distance* is the distance to the largest offset of that ray, as
+        the solver reports it; it applies where no branch continues the ray.
+        """
+        left, right = self._own
+        if right == "end":
+            return end_distance
+        return self._distance(X, left, right)
+
+    def turning(self, branch: TurningBranch, piece: int, X: float) -> float:
+        """Distance from the ray on *piece* of *branch* at *X* to its nearest edge."""
+        left, right = self._pieces[(branch.index, piece)]
+        return self._distance(X, left, right)
+
+
+def direct_runs(ma: ModelArrays, z_src: float, z_rcv: float, phase: str) -> DirectRuns:
+    """Runs of the direct wave between two depths, cached on *ma*; see :class:`DirectRuns`."""
+    branches = direct_branches(ma, z_src, z_rcv, phase)
+    phase = normalize_phase(phase)
+    z_s, z_d = (float(z_src), float(z_rcv)) if z_src <= z_rcv else (float(z_rcv), float(z_src))
+    cache = ma.__dict__.setdefault("_turning_runs", {})
+    key = (z_s, z_d, phase)
+    if key not in cache:
+        cache[key] = _build_runs(ma, z_s, z_d, branches)
+    return cache[key]
+
+
+def _build_runs(ma, z_s, z_d, branches) -> DirectRuns:
+    l_s, l_d = _layer_index(z_s, ma.depths), _layer_index(z_d, ma.depths)
+    by_layer = {(branch.layer, branch.below): branch.index for branch in branches}
+    # The family that each smoothly starting branch continues.
+    successor = {}
+    for branch in branches:
+        if not branch.start_smooth:
+            continue
+        inner = branch.layer - 1 if branch.below else branch.layer + 1
+        if branch.z_edge == (z_d if branch.below else z_s) or inner == l_s == l_d:
+            successor.setdefault("own", branch.index)
+        elif (inner, branch.below) in by_layer:
+            successor.setdefault(by_layer[(inner, branch.below)], branch.index)
+
+    runs = {}
+    continued = set(successor.values())
+    for start in ["own"] + [b.index for b in branches if b.index not in continued]:
+        # Chain of [key, X at its start, X at its end, increasing, edge at its start].
+        chain, key, end = [], start, None
+        while key is not None:
+            if key == "own":
+                chain.append(["own", 0.0, None, True, False])
+                end, key = "end", successor.get("own")
+                continue
+            branch = branches[key]
+            for j, (s_a, s_b, x_a, x_b) in enumerate(branch.pieces()):
+                # A fold starts every piece but the first and the tail beyond s_end.
+                edge = (not chain) if j == 0 else (s_a > 0.0 and math.isfinite(s_b))
+                chain.append([(key, j), x_a, x_b, x_b > x_a, edge])
+            end = chain[-1][2] if branch.bounded else None
+            key = successor.get(key) if branch.end_smooth else None
+        first = 0
+        for i in range(1, len(chain) + 1):
+            if i < len(chain) and not chain[i][4] and chain[i][3] == chain[i - 1][3]:
+                continue
+            head = chain[first]
+            left = head[1] if (first > 0 or head[4]) and head[0] != "own" else None
+            right = end if i == len(chain) else chain[i][1]
+            for entry in chain[first:i]:
+                runs[entry[0]] = (left, right)
+            first = i
+    return DirectRuns(runs.pop("own"), runs)
 
 
 def direct_turning_rays(
@@ -604,10 +754,11 @@ def direct_turning_rays(
 ) -> list[tuple[float, TurningBranch, float, int, float]]:
     """Turning rays of the direct wave that reach the offset *X*.
 
-    Returns ``(travel time, branch, s, iterations, initial s)`` for each ray.
+    Returns ``(travel time, branch, s, iterations, initial s, piece)`` for
+    each ray.
     """
     rays = []
     for branch in direct_branches(ma, z_src, z_rcv, phase):
-        for s, iterations, s_initial in branch.roots(X):
-            rays.append((branch.time(s), branch, s, iterations, s_initial))
+        for s, iterations, s_initial, piece in branch.roots(X):
+            rays.append((branch.time(s), branch, s, iterations, s_initial, piece))
     return rays

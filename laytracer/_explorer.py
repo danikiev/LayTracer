@@ -325,6 +325,8 @@ def _fields(result, order: np.ndarray) -> dict:
             ]
     if getattr(result, "turning_layers", None) is not None:
         fields["layer"] = [int(result.turning_layers[k]) for k in order]
+    if getattr(result, "kmah_indices", None) is not None:
+        fields["kmah"] = [int(result.kmah_indices[k]) for k in order]
     if result.diagnostics is not None:
         diagnostics = [result.diagnostics[k] for k in order]
         # A turning ray has q = inf: its largest velocity is 1/p itself.
@@ -332,6 +334,10 @@ def _fields(result, order: np.ndarray) -> dict:
              for d in diagnostics]
         if any(value is not None for value in q):
             fields["q"] = q
+        edge = [None if d is None else "inf" if d.branch_edge_distance == np.inf
+                else _r(d.branch_edge_distance) for d in diagnostics]
+        if any(value not in (None, "inf") for value in edge):
+            fields["edge"] = edge
         fields["method"] = [None if d is None else d.method for d in diagnostics]
         fields["reason"] = [None if d is None else d.failure_reason for d in diagnostics]
     return fields
@@ -462,10 +468,12 @@ var ROWS=[
  ["q","diagnostics.final_q",function(v){return v==="inf"?"\u221e":sci(v,4);}],
  ["dirs","endpoint_directions",function(v){return v?dsign(v[0])+", "+dsign(v[1]):"NaN";}],
  ["layer","turning_layers",function(v){return fin(v)?(v<0?MINUS+"1":String(v)):"NaN";}],
+ ["kmah","kmah_indices",function(v){return fin(v)?String(v):"NaN";}],
  ["cos","endpoint_cosines",function(v){return v?fix(v[0],4)+", "+fix(v[1],4):"NaN";}],
  ["xp","doffset_dray_parameter (m\u00b2/s)",function(v){return sci(v,4);}],
  ["L","spreading",function(v){return sci(v,4);}],
  ["tstar","tstar (s)",function(v){return sci(v,4);}],
+ ["edge","diagnostics.branch_edge_distance (m)",function(v){return v==="inf"?"\u221e":fix(v,1);}],
  ["method","diagnostics.method",function(v){return v||"";}]
 ];
 

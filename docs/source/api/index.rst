@@ -48,6 +48,8 @@ Multi-ray interface
 
 .. autofunction:: laytracer.trace_rays
 
+.. autofunction:: laytracer.trace_all_direct_rays
+
 .. autoclass:: laytracer.TraceResult
    :members:
 

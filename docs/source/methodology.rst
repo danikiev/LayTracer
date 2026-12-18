@@ -1002,6 +1002,9 @@ in the diagnostics counts the rays, ``turning_layers`` gives the layer in
 which the returned ray turns, and the diagnostics report
 ``method="turning"``.  Where no ray exists, for example in a shadow zone
 between two branches, the outputs are NaN.
+:func:`~laytracer.trace_all_direct_rays` returns all rays of one source and
+one receiver, sorted by time.  It gives the later arrivals of a
+triplication, which :func:`~laytracer.trace_rays` does not return.
 
 Near the start of a branch, :math:`u` is close to :math:`u_0`, and the
 cosines :math:`\sqrt{1 - v^2/u^2}` lose digits if they are computed from
@@ -1058,6 +1061,54 @@ Outputs
 - **Head waves**: a head wave along a layer of constant velocity can have
   legs in layers with a gradient.  At :math:`p = 1/v_n`, its time is
   :math:`T = X/v_n + \sum_k \tau_k`, with the intercept times above.
+
+Caustics and edges
+------------------
+
+Where a branch folds back, :math:`X_p = 0`.  The neighbouring rays touch
+there and form a caustic.  The spreading is zero at the fold, and
+zero-order ray theory gives an infinite amplitude.  A ray that turns in
+another layer touches a caustic between its turning point and the receiver
+if :math:`X_p > 0` on its piece of the branch, and touches no caustic if
+:math:`X_p < 0`.  Its KMAH index :cite:p:`Cerveny2001`, the
+number of caustics that it touches, is 1 or 0.  This rule holds only for
+turning rays: a ray without a turning point has :math:`X_p > 0` and touches
+no caustic.  An arc in the layer of both endpoints has :math:`X_p < 0` where
+it turns.  Both have the index 0.  ``kmah_indices`` gives the index of each
+ray.
+
+The index sets the phase of the amplitude.  For the time dependence
+:math:`e^{-i\omega t}` with :math:`\omega > 0`, as in
+:cite:t:`AkiRichards2002` and :cite:t:`Cerveny2001`, each caustic multiplies
+the amplitude by :math:`e^{-i\pi/2}`.  A ray with the index :math:`k` thus
+has the phase factor :math:`e^{-ik\pi/2}`.  For the same time dependence,
+``complex_coefficient_product`` uses the vertical slowness with a positive
+imaginary part beyond the critical angle, so that the wave beyond the
+interface decays away from it.  For the time dependence
+:math:`e^{i\omega t}`, take the complex conjugate of both.  The spreading
+uses :math:`|X_p|`, so it does not change sign.
+
+Zero-order ray theory also fails near the end of a branch where the ray
+grazes an interface with a jump in the velocity or in its gradient.  These
+ends and the folds are the *edges* of the direct wave.  The outputs keep the
+values of ray theory near an edge.  ``branch_edge_distance`` in the
+diagnostics gives the offset distance from the ray to the nearest edge of
+its family of rays, so that rays with inaccurate amplitudes can be found.
+Two junctions are not edges, because a family of rays continues smoothly
+across them:
+
+- the junction at :math:`X_\infty`, where the ray without a turning point
+  is horizontal at an endpoint, and the branch of the layer of that
+  endpoint continues it;
+- an interface without a jump in the velocity or in its gradient, where the
+  branch of the next layer continues the branch of a layer, or the arc in
+  the layer of both endpoints.
+
+In a medium with one gradient split into layers, all rays form one family
+without an edge, and ``branch_edge_distance`` is infinite.  It is also
+infinite in a model without gradients, and NaN where no ray exists.  For
+the other itineraries in a model with gradients, the largest offset
+:math:`X_\infty` counts as an edge.
 
 Sensitivities
 -------------

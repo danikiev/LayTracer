@@ -484,6 +484,21 @@ class SolveDiagnostics:
         gradients, where rays that turn in different layers, or on different
         pieces of one branch, can connect the same endpoints.  The returned
         ray is the earliest.  Zero where no ray exists.
+    branch_edge_distance : float
+        Offset distance (m) from the ray to the nearest edge of its family
+        of rays, where zero-order ray theory fails.  An edge is a fold,
+        where :math:`\partial X/\partial p = 0` and the rays touch a
+        caustic, or an end of the family where the ray grazes an interface.
+        Here the largest offset :math:`X_\infty` of an itinerary, and the
+        offset at which an arc in one layer turns at the boundary of the
+        layer, count as edges.  For the direct wave, the functions
+        :func:`~laytracer.trace_rays` and
+        :func:`~laytracer.trace_all_direct_rays` know its turning rays and
+        do not count a junction where a turning ray continues the family
+        smoothly, as at :math:`X_\infty` where the ray is horizontal at an
+        endpoint.  Infinite where the family has no edge, as in a model
+        without velocity gradients, and for head waves.  NaN where no ray
+        exists.
     """
 
     converged: bool
@@ -500,6 +515,7 @@ class SolveDiagnostics:
     fallback_iterations: int = 0
     failure_reason: str | None = None
     n_rays: int = 1
+    branch_edge_distance: float = math.inf
 
 
 @dataclass
@@ -1453,6 +1469,7 @@ def _no_ray(reason: str, needs: _Needs) -> RayResult:
         criticality_margin=np.nan,
         failure_reason=reason,
         n_rays=0,
+        branch_edge_distance=np.nan,
     ) if needs.diagnostics else None
     return RayResult(
         travel_time=np.nan,
@@ -1557,6 +1574,16 @@ def _solve_gradient(
     i_rcv = len(h) - 1 if last_down else len(h) - sizes[-1]
     directions = np.array([1.0 if first_down else -1.0, 1.0 if last_down else -1.0])
 
+    vmax = float(max(np.max(v_top), np.max(v_bot)))
+    la, lb = v_top / vmax, v_bot / vmax
+    sa, sb = (1.0 - la) * (1.0 + la), (1.0 - lb) * (1.0 + lb)
+    terms = (h, la, lb, sa, sb)
+
+    # The offset is bounded unless a constant layer has the largest velocity.
+    flat = (sa == 0.0) & (sb == 0.0)
+    limits = h * (la + lb) / np.where(flat, 1.0, np.sqrt(sa) + np.sqrt(sb))
+    x_inf = np.inf if np.any(flat) else float(np.sum(limits))
+
     vertical = X < 1e-10
     if vertical:
         q, p, vmax = 0.0, 0.0, None
@@ -1564,18 +1591,13 @@ def _solve_gradient(
             method="q_newton", iterations=0, initial_q=0.0, final_q=0.0,
             initial_ray_parameter=0.0, ray_parameter=0.0, signed_offset_residual=0.0,
             absolute_offset_residual=0.0, conditioning=1.0, criticality_margin=1.0,
+            # A lone leg belongs to the arcs of its layer (see _solve_arc).
+            branch_edge_distance=(
+                _arc_largest_offset(segments[0]) if len(h) == 1 and not interactions else x_inf
+            ),
         )
         ca = cb = np.ones(len(h))
     else:
-        vmax = float(max(np.max(v_top), np.max(v_bot)))
-        la, lb = v_top / vmax, v_bot / vmax
-        sa, sb = (1.0 - la) * (1.0 + la), (1.0 - lb) * (1.0 + lb)
-        terms = (h, la, lb, sa, sb)
-
-        # The offset is bounded unless a constant layer has the largest velocity.
-        flat = (sa == 0.0) & (sb == 0.0)
-        limits = h * (la + lb) / np.where(flat, 1.0, np.sqrt(sa) + np.sqrt(sb))
-        x_inf = np.inf if np.any(flat) else float(np.sum(limits))
         if X >= x_inf:
             return _no_ray(
                 f"No ray of this itinerary reaches the offset {X:.9g} m: without a "
@@ -1657,6 +1679,7 @@ def _solve_gradient(
             conditioning=float(abs(q * _gradient_offset_terms(q, *terms, order=1) / X)),
             criticality_margin=_criticality_margin(float(q)),
             fallback_iterations=fallback_iterations,
+            branch_edge_distance=x_inf - X,
         )
 
     dx = p * h * (v_top + v_bot) / (ca + cb)
@@ -1821,6 +1844,7 @@ def _solve_arc(
         absolute_offset_residual=0.0,
         conditioning=float(abs(p * xp / X) / (1.0 + q * q)) if math.isfinite(q) else 0.0,
         criticality_margin=_criticality_margin(float(q)),
+        branch_edge_distance=max(_arc_largest_offset(seg) - X, 0.0),
     ) if needs.diagnostics else None
 
     return RayResult(
@@ -1840,6 +1864,24 @@ def _solve_arc(
         endpoint_directions=np.sign([c1, c2]) if needs.directions else None,
         turning_depth=z_src + (1.0 / p - v1) / g if turns else None,
     )
+
+
+def _arc_largest_offset(seg: dict) -> float:
+    r"""Largest offset of the arcs between two endpoints in one gradient layer.
+
+    The arc reaches it when it turns at the velocity :math:`v_l` = 'v_limit'
+    of the boundary of the layer:
+    :math:`(\sqrt{v_l^2 - v_1^2} + \sqrt{v_l^2 - v_2^2})/|g|`, with the
+    velocities :math:`v_1, v_2` at the endpoints.  Infinite where the layer
+    has no boundary on its faster side.
+    """
+    v_limit = float(seg.get("v_limit", np.inf))
+    if not math.isfinite(v_limit):
+        return math.inf
+    v1, v2 = float(seg["v"][0]), float(seg["v_bottom"][0])
+    return (
+        math.sqrt((v_limit - v1) * (v_limit + v1)) + math.sqrt((v_limit - v2) * (v_limit + v2))
+    ) / abs(float(seg["g"][0]))
 
 
 # =======================================================================
