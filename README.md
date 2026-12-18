@@ -33,7 +33,7 @@ Documentation: [https://danikiev.github.io/LayTracer](https://danikiev.github.io
 | **Relative amplitude attributes** | Geometrical spreading, attenuation, and angle-dependent P-SV/SH coefficient products; these are not complete synthetic amplitudes |
 | **Brewster angles** | Automatic detection of Brewster-like zeros in R/T coefficient curves |
 | **Parallel execution** | Multi-ray tracing with `joblib` / `loky` backend for large surveys |
-| **Visualisation** | 2-D ray path plots (matplotlib) and interactive 3-D viewer (Plotly) |
+| **Visualisation** | 2-D ray path plots (matplotlib), interactive 3-D viewer (Plotly), and an interactive HTML ray explorer for a line of receivers |
 | **Documentation** | Comprehensive [Sphinx docs](https://danikiev.github.io/LayTracer/) with extensive theory, gallery examples, and API reference |
 
 ---
@@ -327,6 +327,11 @@ laytracer.plot.velocity_profile(vel_df, param="Vp")
 # Interactive 3-D viewer
 fig = laytracer.plot.rays_3d(vel_df, rays=result.rays, sources=src, receivers=rcvs)
 fig.show()
+
+# Interactive ray explorer: a slider, a Play button and the outputs of each ray.
+# It shows in Jupyter as the last expression of a cell; save() writes an HTML file.
+explorer = laytracer.plot.ray_explorer(vel_df, src, rcvs, {"Direct wave": result})
+explorer.save("explorer.html")
 ```
 
 ---
@@ -389,6 +394,7 @@ fig.show()
 | `velocity_profile(vel_df, ...)` | 1-D velocity–depth profile, linear within gradient layers (matplotlib) |
 | `rays_2d(vel_df, rays, ...)` | 2-D ray paths over layered velocity cross-section (matplotlib) |
 | `rays_3d(vel_df, rays, ...)` | Interactive 3-D ray visualisation (Plotly) |
+| `ray_explorer(vel_df, source, receivers, results, ...)` | Self-contained HTML app that steps through the rays of a receiver line, with the outputs of each ray and of up to four waves |
 
 ---
 
@@ -514,6 +520,7 @@ Test modules:
 - `test_generalized.py` — generalized layered-media validation cases
 - `test_homogeneous_equivalence.py` — homogeneous-medium equivalence checks
 - `test_plot.py` — plotting helpers and visualisation options
+- `test_explorer.py` — interactive ray explorer: its data, missing rays and HTML page
 - `test_symmetry.py` — reciprocity and physical consistency checks
 
 ---
@@ -529,7 +536,8 @@ LayTracer/
 │   ├── sensitivity.py       # Sparse fixed-topology analytic sensitivities
 │   ├── amplitude.py         # Transmission coefficients, Zoeppritz, Brewster
 │   ├── api.py               # High-level multi-ray interface (trace_rays)
-│   └── plot.py              # Visualisation (2-D, 3-D, velocity profiles)
+│   ├── plot.py              # Visualisation (2-D, 3-D, velocity profiles, ray explorer)
+│   └── _explorer.py         # HTML, CSS and JavaScript of the ray explorer
 ├── examples/                # Sphinx-Gallery example scripts
 │   ├── 01_basic_raytracing.py
 │   ├── 02_paper_examples.py
@@ -548,6 +556,7 @@ LayTracer/
 │   ├── test_generalized.py
 │   ├── test_homogeneous_equivalence.py
 │   ├── test_plot.py
+│   ├── test_explorer.py
 │   └── test_symmetry.py
 ├── docs/                    # Sphinx documentation
 │   └── source/

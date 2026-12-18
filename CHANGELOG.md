@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - a Comparisons section in the documentation, whose pages compare LayTracer with exact solutions and other codes from results stored by the scripts in ``comparisons/``; the first page compares the first-arrival mode with three grid eikonal solvers (#25)
 - ``doffset_dray_parameter``, ``endpoint_cosines`` and ``wavefront_curvatures``, opt-in outputs of ``trace_rays`` and ``solve`` with dX/dp, the cosines of the ray at both endpoints and the principal curvatures of the wavefront there (#26)
 - layers with a linear velocity gradient, set by the optional ``dVp_dz`` and ``dVs_dz`` columns: their legs are closed-form arcs, which can turn between two endpoints in one layer, with derivatives with respect to the gradients, the opt-in output ``endpoint_directions``, ``SolveDiagnostics.failure_reason`` for itineraries without a ray, plots, and the gallery example 08 (#28)
+- ``plot.ray_explorer``, an interactive HTML app that steps through the rays of a receiver line and shows the outputs of up to four waves at each receiver; it works in Jupyter, in the gallery examples and, with ``RayExplorer.save``, as a standalone page (#30)
 - support for Python 3.15, which the tests now cover
 
 ### Changed

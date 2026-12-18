@@ -107,6 +107,11 @@ Visualisation
 
 .. autofunction:: laytracer.plot.rays_3d
 
+.. autofunction:: laytracer.plot.ray_explorer
+
+.. autoclass:: laytracer.plot.RayExplorer
+   :members: save, to_html
+
 .. only:: latex
 
    .. bibliography::

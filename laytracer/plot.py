@@ -1,15 +1,18 @@
 r"""
 Standalone visualisation helpers for LayTracer.
 
-Provides matplotlib-based 2-D plots and a Plotly-based 3-D ray viewer.
+Provides matplotlib-based 2-D plots, a Plotly-based 3-D ray viewer and an
+interactive HTML ray explorer.
 """
 
 from __future__ import annotations
 
-from typing import Sequence
+from typing import Mapping, Sequence
 
 import numpy as np
 import pandas as pd
+
+from ._explorer import RayExplorer
 
 
 def coefficient_panels(
@@ -724,3 +727,102 @@ def rays_3d(
         title="3-D Ray paths",
     )
     return fig
+
+
+def ray_explorer(
+    vel_df: pd.DataFrame,
+    source,
+    receivers,
+    results,
+    *,
+    vel_type: str = "Vp",
+    unit: str | None = None,
+    vertical_exaggeration: float | None = None,
+    markers: Mapping[str, float] | None = None,
+    presets: Sequence[float] | None = None,
+    start: float | None = None,
+    fan: int = 10,
+) -> RayExplorer:
+    r"""Interactive HTML app that steps through the rays of a receiver line.
+
+    The app draws the velocity model and the ray to one receiver.  A slider,
+    a *Play* button and optional preset buttons move the receiver along the
+    line.  A table gives the outputs of the ray to the selected receiver;
+    with more than one wave, it marks the wave that arrives first.  A dot
+    marks a turning point inside a layer.  Where a wave has no ray, the app
+    gives ``SolveDiagnostics.failure_reason``.
+
+    The app is one self-contained HTML fragment without external files.
+    It shows in Jupyter and in a Sphinx-Gallery example when the returned
+    object is the last expression of a cell or code block, and
+    :meth:`RayExplorer.save` writes it to an HTML file.  Its colours follow
+    the light or dark theme of the page.
+
+    Parameters
+    ----------
+    vel_df : pandas.DataFrame
+        Velocity model, as given to :func:`laytracer.trace_rays`.
+    source : array_like
+        Source position, shape ``(3,)``.  All rays must start at it.
+    receivers : array_like
+        Receiver positions, shape ``(N, 3)``.  The app sorts them by their
+        signed horizontal distance from the source along the line to the
+        farthest receiver.
+    results : TraceResult or mapping of str to TraceResult
+        Traced rays from *source* to *receivers*, with ray paths.  A mapping
+        gives up to four waves with their labels, for example
+        ``{"Direct wave": direct, "Head wave": head}``.  The table shows
+        every output that the first result holds, from ``travel_times`` to
+        ``diagnostics``.
+    vel_type : str, optional
+        ``'Vp'`` (default) or ``'Vs'``, for the colours and labels of the
+        layers.
+    unit : str, optional
+        ``'m'`` or ``'km'`` for the axes.  By default ``'km'`` when the view
+        is 20 km or wider.
+    vertical_exaggeration : float, optional
+        Ratio of the vertical scale to the horizontal scale.  By default the
+        app takes a ratio from 1 to 20 that gives a section about 0.35 times
+        as high as it is wide.  The app reduces the ratio when the section
+        would be higher than 0.85 times its width.
+    markers : mapping of str to float, optional
+        Labels and offsets (m) of dashed vertical reference lines, for
+        example ``{"crossover": 3400.0}``.
+    presets : sequence of float, optional
+        Offsets (m) of buttons that move the receiver to the nearest
+        receiver.
+    start : float, optional
+        Offset (m) of the receiver that the app shows first.  By default the
+        first preset, or the middle receiver.
+    fan : int, optional
+        Number of rays of the first wave, at evenly spaced receivers, that
+        the app draws faintly behind the selected ray.  Default 10; 0 draws
+        none.
+
+    Returns
+    -------
+    RayExplorer
+        The app.
+
+    Raises
+    ------
+    ValueError
+        If the sources differ, a result has another number of rays than
+        there are receivers or has no ray paths, or there are more than
+        four waves.
+    """
+    from ._explorer import build
+
+    return build(
+        vel_df,
+        source,
+        receivers,
+        results,
+        vel_type=vel_type,
+        unit=unit,
+        vertical_exaggeration=vertical_exaggeration,
+        markers=markers,
+        presets=presets,
+        start=start,
+        fan=fan,
+    )
