@@ -1,13 +1,15 @@
 r"""
-08. Layers with a velocity gradient
+06. Layers with a velocity gradient
 ===================================
 
 Sediments often get faster with depth. This example gives a sediment layer a
 velocity that increases linearly with depth, with the ``dVp_dz`` and
 ``dVs_dz`` columns of the model. In such a layer, each ray is an arc of a
-circle, and LayTracer traces it with closed forms. The example compares the
-results with the same layer split into thin layers of constant velocity, the
-usual approximation. The theory is in :ref:`gradient-layers`.
+circle, and LayTracer traces it with closed forms. An interactive explorer
+first steps through the direct wave, the head wave and the reflection,
+receiver by receiver. The example then compares the results with the same
+layer split into thin layers of constant velocity, the usual approximation.
+The theory is in :ref:`gradient-layers`.
 """
 
 ###############################################################################
@@ -44,6 +46,50 @@ source = np.array([0.0, 0.0, 1500.0])
 offsets = np.arange(100.0, 6001.0, 100.0)
 receivers = np.column_stack([offsets, np.zeros_like(offsets), np.zeros_like(offsets)])
 
+###############################################################################
+# Step through the rays
+# ---------------------
+#
+# The explorer below shows the direct wave, the head wave along the basement
+# top and the reflection from the basement top, for receivers every 25 m. The
+# table gives their outputs and marks the wave that arrives first. A direct
+# ray without a turning point reaches at most the offset
+# :math:`X_\infty = \sqrt{v_s^2 - v_r^2}/g`, where it becomes horizontal at
+# the source. Farther away, the ray turns below the source, and a dot marks
+# its turning point. Move the slider, press *Play*, or press a button to go to
+# an offset that the next sections discuss. Where a wave has no ray, the
+# explorer gives the reason.
+#
+# .. only:: latex
+#
+#    The explorer is interactive, and only the HTML documentation shows it.
+
+g = vel_df["dVp_dz"][0]
+v_source, v_receiver = 1800.0 + g * source[2], 1800.0
+x_inf = np.sqrt(v_source**2 - v_receiver**2) / g
+
+line_offsets = np.arange(0.0, 6001.0, 25.0)
+line = np.column_stack([line_offsets, np.zeros_like(line_offsets), np.zeros_like(line_offsets)])
+shown = ["travel_times", "rays", "ray_parameters", "spreading", "diagnostics",
+         "endpoint_directions", "endpoint_cosines", "doffset_dray_parameter", "tstar"]
+waves = {
+    "Direct wave": lt.trace_rays(source, line, vel_df, requested=shown, verbose=False),
+    "Head wave": lt.trace_rays(
+        source, line, vel_df, requested=shown, verbose=False,
+        itinerary=lt.RayItinerary("P", [lt.Interaction(2000.0, "head", "P")])),
+    "Reflection": lt.trace_rays(source, line, vel_df, reflection=[(2000.0, "P")],
+                                requested=shown, verbose=False),
+}
+lt.plot.ray_explorer(vel_df, source, line, waves, markers={"X\u221e": x_inf},
+                     presets=[1000.0, x_inf, 4000.0, 5600.0], start=4000.0)
+
+###############################################################################
+# Plot the velocity profile
+# -------------------------
+#
+# In the sediments, :math:`V_P` and :math:`V_S` increase linearly with depth.
+# The basement below 2 km has a constant velocity.
+
 fig, ax = plt.subplots(figsize=(4, 5))
 lt.plot.velocity_profile(vel_df, param="Vp", ax=ax, ylim=(2600.0, 0.0), label="Vp")
 lt.plot.velocity_profile(vel_df, param="Vs", ax=ax, ylim=(2600.0, 0.0), label="Vs",
@@ -57,22 +103,16 @@ plt.show()
 # ---------------------
 #
 # The source and the receivers are in the same layer, so each ray is one arc.
-# A ray without a turning point reaches at most the offset
-# :math:`X_\infty = \sqrt{v_s^2 - v_r^2}/g`, where it becomes horizontal at
-# the source. Beyond :math:`X_\infty`, the arc leaves the source downward and
-# turns below it. ``endpoint_directions`` shows this: +1 where the ray moves
-# downward and -1 where it moves upward. ``endpoint_cosines`` has no sign and
-# cannot show it. Beyond 5.4 km, the arc would turn below the basement top.
-# That ray would leave its layer, so the outputs are NaN and the diagnostics
-# give the reason.
+# Beyond :math:`X_\infty`, the arc leaves the source downward and turns below
+# it. ``endpoint_directions`` shows this: +1 where the ray moves downward and
+# -1 where it moves upward. ``endpoint_cosines`` has no sign and cannot show
+# it. Beyond 5.4 km, the arc would turn below the basement top. That ray would
+# leave its layer, so the outputs are NaN and the diagnostics give the reason.
 
 requested = ["travel_times", "rays", "ray_parameters", "spreading", "diagnostics",
              "endpoint_directions", "endpoint_cosines", "doffset_dray_parameter"]
 direct = lt.trace_rays(source, receivers, vel_df, requested=requested, verbose=False)
 
-g = vel_df["dVp_dz"][0]
-v_source, v_receiver = 1800.0 + g * source[2], 1800.0
-x_inf = np.sqrt(v_source**2 - v_receiver**2) / g
 exists = np.isfinite(direct.travel_times)
 turns = exists & (direct.endpoint_directions[:, 0] > 0.0)
 print(f"X_inf = {x_inf:.1f} m")

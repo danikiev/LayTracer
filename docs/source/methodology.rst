@@ -120,7 +120,7 @@ eikonal solver computes on a grid of Vp or Vs, but LayTracer computes it
 from rays, without a grid.
 A velocity gradient split into thin layers of constant velocity gives a chain
 of head waves.  As the layers get thinner, their first arrival approaches that
-of the diving wave, as :ref:`sphx_glr_examples_08_gradient_layers.py` shows.
+of the diving wave, as :ref:`sphx_glr_examples_06_gradient_layers.py` shows.
 
 .. _head-wave-amplitude:
 
@@ -158,7 +158,7 @@ arrival and still be much weaker than the reflected wave.
 
 The spreading and the coefficient products of LayTracer do not depend on
 frequency, so they are NaN for a head wave.  See
-:ref:`sphx_glr_examples_07_head_waves_first_arrivals.py` for the amplitudes
+:ref:`sphx_glr_examples_05_head_waves_first_arrivals.py` for the amplitudes
 of one model and where the formula fails.
 
 ----
@@ -216,6 +216,8 @@ Second derivative
      {\bigl[1 + (1 - \lambda_k^2)\,q^2\bigr]^{5/2}}
 
 ----
+
+.. _initial-estimate:
 
 Asymptotic initial estimate
 ===========================
@@ -501,7 +503,7 @@ distance limits using representative validation retraces. LayTracer
 deliberately does not perform those retraces, adapt anchors to an error
 tolerance, or fall back to exact tracing automatically. The visual
 accuracy--cost experiments in
-:ref:`sphx_glr_examples_06_visualizing_sensitivities.py` illustrate this
+:ref:`sphx_glr_examples_09_visualizing_sensitivities.py` illustrate this
 validation workflow.
 
 ----
@@ -1043,7 +1045,7 @@ Restrictions
 - :meth:`~laytracer.TravelTimeApproximator.fit` raises a ``ValueError`` for
   a model with gradients.
 
-:ref:`sphx_glr_examples_08_gradient_layers.py` compares a layer with a
+:ref:`sphx_glr_examples_06_gradient_layers.py` compares a layer with a
 gradient and the same layer split into thin layers of constant velocity.
 
 ----

@@ -540,11 +540,14 @@ LayTracer/
 │   └── _explorer.py         # HTML, CSS and JavaScript of the ray explorer
 ├── examples/                # Sphinx-Gallery example scripts
 │   ├── 01_basic_raytracing.py
-│   ├── 02_paper_examples.py
-│   ├── 03_reflection_transmission.py
-│   ├── 04_amplitude_analysis.py
-│   ├── 05_homogeneous_equivalence.py
-│   ├── 06_visualizing_sensitivities.py
+│   ├── 02_direct_waves.py
+│   ├── 03_reflected_waves.py
+│   ├── 04_reflection_transmission.py
+│   ├── 05_head_waves_first_arrivals.py
+│   ├── 06_gradient_layers.py
+│   ├── 07_amplitude_analysis.py
+│   ├── 08_homogeneous_equivalence.py
+│   ├── 09_visualizing_sensitivities.py
 │   └── README.txt
 ├── branding/                # Branding assets and logo source
 │   └── logo/                # Logo generator, vendored Poppins font, and usage docs

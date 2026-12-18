@@ -13,7 +13,7 @@ returns the earliest of the direct wave and all head waves (see
 Setup
 -----
 
-- **Model:** the four layers of the gallery examples 01 and 07.  Their P
+- **Model:** the four layers of the gallery examples 01 and 05.  Their P
   velocities are 3000, 4500, 5500 and 6500 m/s, and the interfaces are at
   1000, 2000 and 3500 m.
 - **Source:** at the surface, at offset 0.

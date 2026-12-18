@@ -1,6 +1,6 @@
 """Head waves and first arrivals: exact times, LayTracer and grid eikonal solvers.
 
-The model is the four-layer model of the gallery examples 01 and 07, with the
+The model is the four-layer model of the gallery examples 01 and 05, with the
 source at the surface. The script computes the first-arrival time of the P
 wave at 3780 points of a vertical section:
 

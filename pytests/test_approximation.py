@@ -264,7 +264,7 @@ def test_prediction_reports_missing_topology_and_invalid_sensitivity():
 
 
 def test_three_layer_source_grid_reduces_exact_ray_count_with_bounded_error():
-    """A small vertical-well table reproduces the Example 06 use case."""
+    """A small vertical-well table reproduces the Example 09 use case."""
     model = _model()
     source_x = np.arange(0.0, 1000.0 + 100.0, 100.0)
     source_z = np.arange(50.0, 1200.0, 100.0)

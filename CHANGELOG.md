@@ -15,7 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - head waves, as the interaction kind ``Interaction(depth, "head", phase)``, and the first-arrival mode ``trace_rays(..., first_arrival=True)``, which returns the earliest of the direct wave and all head waves, with the new output ``branches`` (#24)
 - a Comparisons section in the documentation, whose pages compare LayTracer with exact solutions and other codes from results stored by the scripts in ``comparisons/``; the first page compares the first-arrival mode with three grid eikonal solvers (#25)
 - ``doffset_dray_parameter``, ``endpoint_cosines`` and ``wavefront_curvatures``, opt-in outputs of ``trace_rays`` and ``solve`` with dX/dp, the cosines of the ray at both endpoints and the principal curvatures of the wavefront there (#26)
-- layers with a linear velocity gradient, set by the optional ``dVp_dz`` and ``dVs_dz`` columns: their legs are closed-form arcs, which can turn between two endpoints in one layer, with derivatives with respect to the gradients, the opt-in output ``endpoint_directions``, ``SolveDiagnostics.failure_reason`` for itineraries without a ray, plots, and the gallery example 08 (#28)
+- layers with a linear velocity gradient, set by the optional ``dVp_dz`` and ``dVs_dz`` columns: their legs are closed-form arcs, which can turn between two endpoints in one layer, with derivatives with respect to the gradients, the opt-in output ``endpoint_directions``, ``SolveDiagnostics.failure_reason`` for itineraries without a ray, plots, and the gallery example 06 (#28)
 - ``plot.ray_explorer``, an interactive HTML app that steps through the rays of a receiver line and shows the outputs of up to four waves at each receiver; it works in Jupyter, in the gallery examples and, with ``RayExplorer.save``, as a standalone page (#30)
 - support for Python 3.15, which the tests now cover
 
@@ -24,7 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - the package source is plain ASCII, which a test enforces; plot labels and the rendered documentation look as before (#22)
 - the reference list at the end of the PDF documentation is titled References, as on the HTML pages
 - the documentation requires Sphinx 9.1.1 or later, whose PDF tables work with the June 2026 LaTeX release, in place of the workaround in ``conf.py`` ([sphinx-doc/sphinx#14465](https://github.com/sphinx-doc/sphinx/issues/14465))
-- example 02 reproduces Figure 9 of Fang & Chen (2019) with exact gradient layers in place of thin layers (#28)
+- example 02 is split into 02 Direct waves and 03 Reflected waves, which reproduce Figures 3, 4, 8, 9, 10, 15c and 16b of Fang & Chen (2019) with the models, source depths, axes and labels of the paper; the examples on wave types come first, so examples 03 to 06 become 04, 07, 08 and 09, and examples 02, 03, 05 and 06 start with a ray explorer (#28, #31)
 
 ### Removed
 
