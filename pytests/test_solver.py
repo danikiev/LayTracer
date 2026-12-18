@@ -38,6 +38,7 @@ def test_solve_additive_arguments_follow_the_legacy_positional_contract():
         "need_doffset_dray_parameter",
         "need_endpoint_cosines",
         "need_wavefront_curvatures",
+        "need_endpoint_directions",
     ]
 
 

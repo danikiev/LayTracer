@@ -20,7 +20,8 @@ satisfies **Snell's law** at every interface:
    p = \frac{\sin \theta_k}{v_k} = \text{const}
 
 where :math:`p` is the **horizontal slowness** (ray parameter) and :math:`\theta_k`
-is the ray angle from vertical in layer :math:`k`.
+is the ray angle from vertical in layer :math:`k`.  A layer can also have a
+velocity that changes linearly with depth; see :ref:`gradient-layers`.
 
 ----
 
@@ -68,7 +69,9 @@ Head waves and first arrivals
 =============================
 
 A ray cannot turn inside a flat layer of constant velocity.  The first arrival
-between two points is therefore the direct wave or a head wave.  A head wave
+between two points is therefore the direct wave or a head wave.  In a layer
+with a velocity gradient a ray can turn, and ``first_arrival=True`` is not
+available for such a model (see :ref:`gradient-layers`).  A head wave
 runs along an interface at depth :math:`d` in the layer beyond it: in the layer
 below :math:`d` if both endpoints are above :math:`d`, and in the layer above
 :math:`d` if both endpoints are below it.  Let :math:`v_n` be the velocity of
@@ -117,7 +120,7 @@ eikonal solver computes on a grid of Vp or Vs, but LayTracer computes it
 from rays, without a grid.
 A velocity gradient split into thin layers of constant velocity gives a chain
 of head waves.  As the layers get thinner, their first arrival approaches that
-of the diving wave.
+of the diving wave, as :ref:`sphx_glr_examples_08_gradient_layers.py` shows.
 
 .. _head-wave-amplitude:
 
@@ -317,7 +320,8 @@ the root cancels.  Each leg is therefore evaluated from :math:`q`, with
 The horizontal step of the leg, :math:`h_k\lambda_k q/\sqrt{1 + (1-\lambda_k^2)\,q^2}`,
 is the corresponding term of :math:`X(q)`, so the ray path ends at the solved
 offset.  The same cosines are used for :math:`t^*`, the geometrical spreading,
-the interface coefficients and the sensitivities below.
+the interface coefficients and the sensitivities below.  Legs in a layer with
+a velocity gradient have the forms of :ref:`gradient-layers`.
 
 ----
 
@@ -392,7 +396,8 @@ derivatives.  Endpoint derivatives are returned for source and receiver
 ``x``, ``y``, and ``z`` coordinates, together with derivatives of the physical
 ray parameter :math:`p`.  Calculating the derivatives in :math:`p` avoids
 introducing an artificial discontinuity when the identity of the fastest
-traversed leg changes.
+traversed leg changes.  :ref:`gradient-layers` gives the derivatives for
+layers with a velocity gradient, and with respect to the gradients.
 
 These are deliberately **local** derivatives of the solved ray.  They are
 valid only while the endpoint layer membership, prescribed phase itinerary,
@@ -427,6 +432,7 @@ This is the default first-order interpolation of one selected arrival, not a
 new ray solve.  The velocity model and any explicit
 :class:`~laytracer.RayItinerary` are fixed for the lifetime of a
 :class:`~laytracer.TravelTimeApproximator`. Changing either requires refitting.
+The approximator does not accept a model with velocity gradients.
 
 Second-order endpoint prediction is available with ``predict(order=2)``.  Let
 :math:`R` be the anchor's horizontal offset, :math:`p` its physical ray
@@ -576,7 +582,7 @@ endpoint moves horizontally in the ray plane,
    \frac{\partial^2 T}{\partial X^2} = \frac{\mathrm{d}p}{\mathrm{d}X}
    = \frac{1}{X_p}.
 
-Near the endpoint the velocity is constant and the rays are straight.  The
+In a layer of constant velocity, the rays near the endpoint are straight.  The
 second derivative of :math:`T` is then :math:`\kappa / v_e` along the front,
 where :math:`\kappa` is the curvature of the front, and zero along the ray.
 A horizontal step in the ray plane has the component :math:`c_e` along the
@@ -617,7 +623,9 @@ For every ray except a head wave, each leg adds
 positive, :math:`\kappa_{\mathrm{in}}` is positive and finite, and no
 caustic occurs.  As for the spreading, :math:`X_p` and the cosines are
 evaluated from :math:`q`, so they keep full precision near grazing
-incidence.
+incidence.  At an endpoint in a layer with a velocity gradient,
+:math:`\kappa_{\mathrm{in}}` has one more term, and a ray that turns has a
+negative :math:`X_p` (see :ref:`gradient-layers`).
 
 ----
 
@@ -832,6 +840,211 @@ LayTracer provides the function :func:`~laytracer.amplitude.find_brewster_angles
 which numerically detects these minima in the computed coefficient curves by
 searching for local minima of :math:`|C(\theta)|` whose value falls below a
 user-specified threshold.
+
+----
+
+.. _gradient-layers:
+
+Layers with a velocity gradient
+===============================
+
+With the optional columns ``dVp_dz`` and ``dVs_dz`` (1/s), the velocity in
+layer :math:`k` changes linearly with depth:
+
+.. math::
+   v(z) = V_k + g_k\,(z - D_k),
+
+where :math:`V_k` is the ``Vp`` or ``Vs`` value, :math:`D_k` the ``Depth`` of
+the layer and :math:`g_k` its gradient.  The first layer continues the same
+line above its top.  ``Rho``, ``Qp`` and ``Qs`` stay constant in each layer.
+A missing gradient column, or zero gradients only, gives the results of
+constant layers unchanged.  The velocity must stay positive on the path of
+every ray; otherwise the trace raises a ``ValueError``.
+
+Snell's law, :math:`p = \sin\theta(z)/v(z)`, holds at every depth.  In a
+layer with a gradient, the ray is an arc of a circle with the radius
+:math:`1/(p\,|g_k|)`.  :cite:t:`FangChen2019` treat layers of constant
+velocity and layers with a linear velocity with the same parameter
+:math:`q`.
+
+Legs without a turning point
+----------------------------
+
+A leg of thickness :math:`h` runs from the velocity :math:`v_a` and the
+cosine :math:`c_a = \sqrt{1 - p^2 v_a^2}` at its top to :math:`v_b` and
+:math:`c_b` at its bottom.  Its offset, time and intercept time
+:math:`\tau = T - pX` are
+
+.. math::
+   X = \frac{p\,h\,(v_a + v_b)}{c_a + c_b}, \qquad
+   T = K\,\bigl(1 + d^2\varphi(d)\bigr), \qquad
+   \tau = K\,\bigl(c_a c_b + d^2\varphi(d)\bigr),
+
+with
+
+.. math::
+   K = \frac{h\,(v_a + v_b)}{v_a^2 c_b + v_b^2 c_a}, \qquad
+   d = g\,K, \qquad
+   \varphi(d) = \frac{\operatorname{atanh} d - d}{d^3}.
+
+The time equals :math:`\operatorname{atanh}(d)/g`.  This is Equation (A2) of
+:cite:t:`FangChen2019`, written without the division by :math:`g`.  For
+:math:`g = 0` the forms give the constant-velocity leg,
+:math:`T = h/(v c)` and :math:`\tau = h c/v`.  For :math:`|d| < 0.1`, a
+series evaluates :math:`\varphi` without cancellation, so a small gradient
+keeps full precision.  With :math:`\lambda = v/v_{\max}`,
+:math:`s = 1 - \lambda^2` and :math:`R = \sqrt{1 + s\,q^2}` at both ends of
+each leg, the offset is
+
+.. math::
+   X(q) = \sum_k \frac{q\,h_k\,(\lambda_{a,k} + \lambda_{b,k})}{R_{a,k} + R_{b,k}},
+
+which reduces to the `Offset equation`_ of constant layers.  Here
+:math:`v_{\max}` is the largest velocity at the ends of the legs.
+
+Largest offset without a turning point
+--------------------------------------
+
+As :math:`q \to \infty`, the ray becomes horizontal where the velocity is
+:math:`v_{\max}`.  In a constant layer with this velocity, the ray can run
+horizontally, and the offset has no limit.  A leg with a gradient reaches
+:math:`v_{\max}` only at one end, where the ray would turn.  Unless a
+constant layer has the velocity :math:`v_{\max}`, the offset is therefore
+smaller than
+
+.. math::
+   X_\infty = \sum_k \frac{h_k\,(\lambda_{a,k} + \lambda_{b,k})}
+                         {\sqrt{s_{a,k}} + \sqrt{s_{b,k}}}.
+
+For :math:`X \ge X_\infty`, the itinerary has no ray without a turning
+point.  LayTracer then returns NaN outputs and an empty ray path, and the
+diagnostics give the reason in ``failure_reason``.  Near :math:`X_\infty`,
+the offset follows the asymptote :math:`X \approx X_\infty - C/q`, where
+:math:`C = \sum_k h_k(\lambda_{o,k} + 1)/s_{o,k}` runs over the legs that
+reach :math:`v_{\max}` at one end, and :math:`o` is their other end.  The
+asymptote gives the initial estimate :math:`q_0 = C/(X_\infty - X)`.  The
+`Quadratic Newton iteration`_ and its safeguards then work as for constant
+layers.
+
+Two endpoints in one layer
+--------------------------
+
+If both endpoints lie in one layer with a gradient, and the itinerary has no
+interactions, the ray is one arc.  LayTracer solves it in closed form, and
+the diagnostics report ``method="arc"``.  With :math:`\Delta z = z_2 - z_1`,
+:math:`r = \sqrt{X^2 + \Delta z^2}` and
+:math:`W = \sqrt{v_1 v_2 + g^2 r^2/4}`,
+
+.. math::
+   p = \frac{X}{r\,W}, \qquad
+   T = \frac{r}{\sqrt{v_1 v_2}}\,\frac{\operatorname{asinh} s}{s}, \quad
+   s = \frac{|g|\,r}{2\sqrt{v_1 v_2}}, \qquad
+   L = r\,W.
+
+The cosines of the ray at the endpoints, with a sign that is positive
+downward, are
+
+.. math::
+   c_1 = \frac{g\,r^2 + 2 v_1 \Delta z}{2 r W}, \qquad
+   c_2 = \frac{2 v_2 \Delta z - g\,r^2}{2 r W}.
+
+If they have opposite signs, the arc turns between the endpoints, where the
+velocity is :math:`1/p`.  The arc must stay in its layer: if this turning
+point is outside the layer, there is no ray.  For an arc that turns,
+:math:`X_p = r W/(c_1 c_2)` is negative, because a larger :math:`p` turns
+the arc earlier and gives a smaller offset.  The spreading uses
+:math:`|X_p|`.  In a linear velocity, the wavefronts from a point are
+spheres, so both principal curvatures equal :math:`p\,v_e/X` at each
+endpoint.
+
+Outputs
+-------
+
+- **Travel time and** :math:`t^*`: the sums of the leg times :math:`T_k`
+  and of :math:`T_k/Q_k`.
+- **Spreading and wavefront**: the formulas of `Geometrical spreading`_ and
+  `Wavefront at the endpoints`_ hold with
+
+  .. math::
+     X_p = \sum_k \frac{h_k\,(v_{a,k} + v_{b,k})}
+                       {c_{a,k}\,c_{b,k}\,(c_{a,k} + c_{b,k})}.
+
+  Near an endpoint in a layer with a gradient, the rays are not straight,
+  and the curvature in the ray plane has one more term:
+
+  .. math::
+     \kappa_{\mathrm{in}} = \frac{v_e}{c_e^2 X_p}
+                          - \sigma_e\,\frac{p^2 v_e\,g_e}{c_e},
+
+  with :math:`\sigma_e = 1` for a wave that arrives at the endpoint moving
+  downward and :math:`-1` for one that arrives moving upward.  LayTracer
+  evaluates it in a rearranged form that does not divide by :math:`c_e`.
+- **Interface coefficients**: on each side of an interface, the velocity is
+  the velocity at the interface depth: the bottom of the layer above, and
+  the top of the layer below.  An interface with the same velocities and
+  density on both sides transmits the full amplitude.
+- **Ray path**: the points of an arc are at most 1° of ray angle apart.
+  One more point at :math:`10^{-4}` rad from each endpoint makes the first
+  and the last segment of the path follow the ray at the endpoints within
+  :math:`10^{-4}` rad.
+- **Endpoint directions**: ``endpoint_directions`` gives the vertical
+  direction of the ray at each endpoint, +1 downward and -1 upward, in the
+  direction from the source to the receiver.  ``endpoint_cosines`` has no
+  sign, and a ray that turns leaves a deep source downward.
+- **Head waves**: a head wave along a layer of constant velocity can have
+  legs in layers with a gradient.  At :math:`p = 1/v_n`, its time is
+  :math:`T = X/v_n + \sum_k \tau_k`, with the intercept times above.
+
+Sensitivities
+-------------
+
+For a leg with a gradient, the derivatives at fixed :math:`p` come from four
+integrals over the depth :math:`w` below the top of the leg:
+
+.. math::
+   J_0 = \int \frac{\mathrm{d}w}{v^2 c}, \quad
+   M_0 = \int \frac{p\,\mathrm{d}w}{c^3}, \quad
+   J_1 = \int \frac{w\,\mathrm{d}w}{v^2 c}, \quad
+   M_1 = \int \frac{w\,\mathrm{d}w}{c^3}.
+
+All four have closed forms without the division by :math:`g`.  A change
+:math:`\delta V_k` moves the velocity line of layer :math:`k`.  Each leg in
+the layer then changes :math:`\tau` by :math:`-J_0\,\delta V_k` and
+:math:`X` by :math:`M_0\,\delta V_k`.  A change :math:`\delta g_k` of the
+gradient changes the velocity by :math:`\delta g_k\,(z - D_k)`.  A leg with
+its top at :math:`z_t` then changes :math:`\tau` by
+:math:`-\bigl((z_t - D_k)J_0 + J_1\bigr)\,\delta g_k` and :math:`X` by
+:math:`\bigl((z_t - D_k)M_0 + p\,M_1\bigr)\,\delta g_k`.  As in
+`Fixed-topology analytic sensitivities`_, the ray parameter changes by
+:math:`-\delta X/X_p`, and the time between fixed endpoints by
+:math:`\delta\tau`.  A move of the top :math:`D_k` of a layer with a
+gradient also moves its velocity line.  This adds :math:`g_k J_0` to the
+time and :math:`-g_k M_0` to the offset of each leg in the layer, besides
+the change of the leg lengths.  The arc of `Two endpoints in one layer`_ has
+closed-form derivatives.
+
+:class:`~laytracer.RaySensitivity` gives the derivatives with respect to the
+gradients in ``dtravel_time_dvp_gradient`` and
+``dray_parameter_dvp_gradient``, and the same for ``dVs_dz``.  For a layer
+of constant velocity, they give the effect of a small gradient.  Each leg
+then contributes :math:`(z_m - D_k)` times its derivative with respect to
+:math:`V_k`, where :math:`z_m` is the depth of the middle of the leg.
+
+Restrictions
+------------
+
+- A ray that turns is traced only between two endpoints in one layer with a
+  gradient, without interactions.  Other itineraries whose ray would have
+  to turn give NaN outputs and a ``failure_reason``.
+- ``first_arrival=True`` raises a ``ValueError`` for a model with
+  gradients.
+- A head wave cannot run along a layer with a gradient.  Such an itinerary
+  raises a ``ValueError``.
+- :meth:`~laytracer.TravelTimeApproximator.fit` raises a ``ValueError`` for
+  a model with gradients.
+
+:ref:`sphx_glr_examples_08_gradient_layers.py` compares a layer with a
+gradient and the same layer split into thin layers of constant velocity.
 
 ----
 

@@ -55,6 +55,15 @@ class LayerStack:
         P-wave quality factors, shape ``(N,)``, or *None*.
     qs : numpy.ndarray or None
         S-wave quality factors, shape ``(N,)``, or *None*.
+    vp_bottom, vs_bottom : numpy.ndarray or None
+        P- and S-wave velocities (m/s) at the bottom of each layer of the
+        stack, shape ``(N,)``.  *None* if the model has no velocity
+        gradients; ``vp`` and ``vs`` then hold the velocity of each layer,
+        and otherwise its velocity at the top.
+    gp, gs : numpy.ndarray or None
+        Gradients :math:`\mathrm{d}V_P/\mathrm{d}z` and
+        :math:`\mathrm{d}V_S/\mathrm{d}z` (1/s) of each layer of the stack,
+        shape ``(N,)``, or *None* if the model has no velocity gradients.
     """
 
     h: np.ndarray
@@ -63,6 +72,10 @@ class LayerStack:
     rho: np.ndarray | None = None
     qp: np.ndarray | None = None
     qs: np.ndarray | None = None
+    vp_bottom: np.ndarray | None = None
+    vs_bottom: np.ndarray | None = None
+    gp: np.ndarray | None = None
+    gs: np.ndarray | None = None
 
     @property
     def n_layers(self) -> int:
@@ -100,7 +113,7 @@ class LayerStack:
 
 @dataclass
 class ModelArrays:
-    """Pre-extracted numpy arrays from a velocity DataFrame.
+    r"""Pre-extracted numpy arrays from a velocity DataFrame.
 
     Use :meth:`from_dataframe` to construct once and pass to
     :func:`build_layer_stack` to avoid repeated DataFrame
@@ -119,6 +132,15 @@ class ModelArrays:
     qp, qs : numpy.ndarray or None
         P- and S-wave quality factors, shape ``(L,)``, or *None* if the
         model has no ``Qp`` or ``Qs`` column.
+    gp, gs : numpy.ndarray or None
+        Velocity gradients :math:`\mathrm{d}V_P/\mathrm{d}z` and
+        :math:`\mathrm{d}V_S/\mathrm{d}z` (1/s), shape ``(L,)``, from the
+        optional ``dVp_dz`` and ``dVs_dz`` columns.  *None* if the column is
+        missing or holds zeros only.  In layer :math:`k` the velocity is
+        :math:`v(z) = V_k + g_k\,(z - D_k)`, where :math:`V_k` is the
+        velocity in the ``Vp`` or ``Vs`` column and :math:`D_k` the
+        ``Depth`` of the layer.  The first layer continues the same line
+        above its top.
     """
 
     depths: np.ndarray
@@ -127,6 +149,8 @@ class ModelArrays:
     rho: np.ndarray | None = None
     qp: np.ndarray | None = None
     qs: np.ndarray | None = None
+    gp: np.ndarray | None = None
+    gs: np.ndarray | None = None
 
     @classmethod
     def from_dataframe(cls, vel_df: pd.DataFrame) -> "ModelArrays":
@@ -138,7 +162,28 @@ class ModelArrays:
             rho=vel_df["Rho"].values.astype(np.float64) if "Rho" in vel_df.columns else None,
             qp=vel_df["Qp"].values.astype(np.float64) if "Qp" in vel_df.columns else None,
             qs=vel_df["Qs"].values.astype(np.float64) if "Qs" in vel_df.columns else None,
+            gp=_gradient_column(vel_df, "dVp_dz"),
+            gs=_gradient_column(vel_df, "dVs_dz"),
         )
+
+    @property
+    def has_gradients(self) -> bool:
+        """Whether a velocity of the model varies with depth within a layer."""
+        return self.gp is not None or self.gs is not None
+
+    def gradient(self, phase: str) -> np.ndarray | None:
+        """Return the velocity gradients of *phase*, or *None* if they are all zero."""
+        return self.gp if normalize_phase(phase) == "P" else self.gs
+
+
+def _gradient_column(vel_df: pd.DataFrame, name: str) -> np.ndarray | None:
+    """Return a gradient column as floats, or *None* if it is missing or all zero."""
+    if name not in vel_df.columns:
+        return None
+    values = vel_df[name].values.astype(np.float64)
+    if not np.all(np.isfinite(values)):
+        raise ValueError(f"The {name} column must hold finite values.")
+    return values if np.any(values != 0.0) else None
 
 
 def _layer_index(depth: float, boundaries: np.ndarray) -> int:
@@ -166,20 +211,11 @@ def _layer_index(depth: float, boundaries: np.ndarray) -> int:
 
 def _extract_arrays(
     vel_model: Union[pd.DataFrame, ModelArrays],
-) -> tuple[np.ndarray, np.ndarray, np.ndarray,
-           np.ndarray | None, np.ndarray | None, np.ndarray | None]:
-    """Return ``(depths, vp, vs, rho, qp, qs)`` from either input type."""
+) -> ModelArrays:
+    """Return the model arrays of either input type."""
     if isinstance(vel_model, ModelArrays):
-        return (vel_model.depths, vel_model.vp, vel_model.vs,
-                vel_model.rho, vel_model.qp, vel_model.qs)
-    # pd.DataFrame path
-    depths = vel_model["Depth"].values.astype(np.float64)
-    vp = vel_model["Vp"].values.astype(np.float64)
-    vs = vel_model["Vs"].values.astype(np.float64)
-    rho = vel_model["Rho"].values.astype(np.float64) if "Rho" in vel_model.columns else None
-    qp = vel_model["Qp"].values.astype(np.float64) if "Qp" in vel_model.columns else None
-    qs = vel_model["Qs"].values.astype(np.float64) if "Qs" in vel_model.columns else None
-    return depths, vp, vs, rho, qp, qs
+        return vel_model
+    return ModelArrays.from_dataframe(vel_model)
 
 
 def build_layer_stack(
@@ -199,9 +235,9 @@ def build_layer_stack(
     ----------
     vel_model : pandas.DataFrame or ModelArrays
         Velocity model.  A DataFrame must have columns ``Depth``,
-        ``Vp``, ``Vs`` (optional: ``Rho``, ``Qp``, ``Qs``).
-        A :class:`ModelArrays` instance avoids repeated column
-        extraction when tracing many rays.
+        ``Vp``, ``Vs`` (optional: ``Rho``, ``Qp``, ``Qs``, ``dVp_dz``,
+        ``dVs_dz``).  A :class:`ModelArrays` instance avoids repeated
+        column extraction when tracing many rays.
     z_src : float
         Source depth (positive downward, m).
     z_rcv : float
@@ -210,8 +246,13 @@ def build_layer_stack(
     Returns
     -------
     LayerStack
+        In a model with velocity gradients, ``vp`` and ``vs`` are the
+        velocities at the top of each layer of the stack, and ``vp_bottom``
+        and ``vs_bottom`` those at its bottom.
     """
-    depths, vp_all, vs_all, rho_all, qp_all, qs_all = _extract_arrays(vel_model)
+    model = _extract_arrays(vel_model)
+    depths, vp_all, vs_all = model.depths, model.vp, model.vs
+    rho_all, qp_all, qs_all = model.rho, model.qp, model.qs
 
     has_rho = rho_all is not None
     has_qp = qp_all is not None
@@ -227,7 +268,7 @@ def build_layer_stack(
     if i_top == i_bot:
         h_arr = np.array([z_bot - z_top])
         slc = slice(i_top, i_top + 1)
-        return LayerStack(
+        stack = LayerStack(
             h=h_arr,
             vp=vp_all[slc].copy(),
             vs=vs_all[slc].copy(),
@@ -235,6 +276,9 @@ def build_layer_stack(
             qp=qp_all[slc].copy() if has_qp else None,
             qs=qs_all[slc].copy() if has_qs else None,
         )
+        if model.has_gradients:
+            _add_gradients(stack, model, slc, np.array([z_top]), np.array([z_bot]))
+        return stack
 
     # -- Multi-layer case --
     n = i_bot - i_top + 1
@@ -258,7 +302,7 @@ def build_layer_stack(
     h_arr[n - 1] = z_bot - depths[i_bot]
 
     slc = slice(i_top, i_bot + 1)
-    return LayerStack(
+    stack = LayerStack(
         h=h_arr,
         vp=vp_all[slc].copy(),
         vs=vs_all[slc].copy(),
@@ -266,6 +310,34 @@ def build_layer_stack(
         qp=qp_all[slc].copy() if has_qp else None,
         qs=qs_all[slc].copy() if has_qs else None,
     )
+    if model.has_gradients:
+        tops = np.concatenate(([z_top], depths[i_top + 1:i_bot + 1]))
+        bottoms = np.concatenate((depths[i_top + 1:i_bot + 1], [z_bot]))
+        _add_gradients(stack, model, slc, tops, bottoms)
+    return stack
+
+
+def _add_gradients(
+    stack: LayerStack,
+    model: ModelArrays,
+    slc: slice,
+    tops: np.ndarray,
+    bottoms: np.ndarray,
+) -> None:
+    """Set the velocities at the top and bottom of each layer of *stack*.
+
+    *tops* and *bottoms* are the depths of the top and bottom of each layer
+    of the stack.  The velocity is :math:`v(z) = V_k + g_k (z - D_k)`.
+    """
+    depths = model.depths[slc]
+    for name, velocities, gradients in (
+        ("p", model.vp[slc], model.gp),
+        ("s", model.vs[slc], model.gs),
+    ):
+        g = np.zeros(len(depths)) if gradients is None else gradients[slc].copy()
+        setattr(stack, f"v{name}", velocities + g * (tops - depths))
+        setattr(stack, f"v{name}_bottom", velocities + g * (bottoms - depths))
+        setattr(stack, f"g{name}", g)
 
 
 # Backward-compatible alias
@@ -280,6 +352,10 @@ def discretize_gradient_layer(
 ) -> pd.DataFrame:
     """
     Discretize a gradient layer into thin constant-velocity layers.
+
+    Each thin layer has the velocity at its middle depth.  The ``dVp_dz``
+    and ``dVs_dz`` columns of a velocity model describe a linear gradient
+    exactly; thin layers approximate it, for example to compare with it.
 
     Parameters
     ----------

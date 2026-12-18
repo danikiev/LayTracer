@@ -11,7 +11,7 @@
 
 **Fast two-point seismic ray tracing in layered media.**
 
-LayTracer is an open-source Python package for computing ray paths, travel times, and amplitude attributes in horizontally layered (1D) velocity models with constant layer velocities.
+LayTracer is an open-source Python package for computing ray paths, travel times, and amplitude attributes in horizontally layered (1D) velocity models whose layers have a constant velocity or a velocity that changes linearly with depth.
 It also computes sparse fixed-topology derivatives of traveltime and ray parameter with respect to layer velocities, interface depths, and source/receiver coordinates for sensitivity analysis and inversion.
 The ray tracing core algorithm is based on the dimensionless ray parameter method of [Fang & Chen (2019)](https://doi.org/10.1111/1365-2478.12799), achieving rapid convergence.
 
@@ -25,8 +25,9 @@ Documentation: [https://danikiev.github.io/LayTracer](https://danikiev.github.io
 | :------- | :--------- |
 | **Ray tracing** | Second-order dimensionless-*q* iteration with a checked bracketed fallback and independently verified endpoint residual |
 | **Phase itineraries** | Explicit prescribed direct, reflected, transmitted, converted, and multiple P–SV/SH paths |
+| **Gradient layers** | Layers with a linear velocity gradient: closed-form circular legs, and rays that turn between two endpoints in one layer |
 | **Diagnostics** | Opt-in solve route, iterations, residual, conditioning, and criticality margin for every ray |
-| **Sensitivities** | Sparse fixed-topology derivatives of traveltime and physical ray parameter with respect to layer velocities, interface depths, and endpoints |
+| **Sensitivities** | Sparse fixed-topology derivatives of traveltime and physical ray parameter with respect to layer velocities, velocity gradients, interface depths, and endpoints |
 | **Travel time** | Layer-by-layer travel time summation from the solved ray parameter |
 | **Attenuation** | Intrinsic absorption operator *t\** from quality factors *Q* |
 | **Relative amplitude attributes** | Geometrical spreading, attenuation, and angle-dependent P-SV/SH coefficient products; these are not complete synthetic amplitudes |
@@ -232,6 +233,36 @@ that an eikonal solver computes on a grid; LayTracer computes it from rays,
 without a grid. ``branches`` is -1 for the direct wave, or the row of the
 head-wave interface in the ``Depth`` column.
 
+### Trace rays in layers with a velocity gradient
+
+```python
+grad_df = pd.DataFrame({
+    "Depth":  [0.0, 2000.0],
+    "Vp":     [1800.0, 4500.0],
+    "Vs":     [950.0, 2600.0],
+    "dVp_dz": [0.9, 0.0],  # Vp = 1800 + 0.9 z in the first layer
+    "dVs_dz": [0.45, 0.0],
+})
+arc = laytracer.trace_rays(
+    np.array([0.0, 0.0, 1500.0]),
+    np.array([[2000.0, 0.0, 0.0], [4000.0, 0.0, 0.0], [6000.0, 0.0, 0.0]]),
+    grad_df,
+    requested={"travel_times", "rays", "endpoint_directions", "diagnostics"},
+)
+print(arc.travel_times)                 # NaN at 6 km
+print(arc.endpoint_directions[:, 0])    # +1: the ray leaves the source downward
+print(arc.diagnostics[2].failure_reason)
+```
+
+``Vp`` and ``Vs`` are the velocities at the top of each layer, and the optional
+``dVp_dz`` and ``dVs_dz`` columns give their gradients (1/s). Each leg in a
+gradient layer is an arc of a circle with a closed-form offset, time and
+derivatives. Between two endpoints in one gradient layer, the arc can turn: the
+ray to 4 km leaves the source downward. Other rays that would have to turn give
+NaN outputs and a ``failure_reason`` in their diagnostics. First arrivals, head
+waves along a gradient layer and the traveltime approximator are not available
+for models with gradients.
+
 ### Approximate a dense traveltime table from exact anchors
 
 ```python
@@ -340,7 +371,7 @@ fig.show()
 | `trace_rays(sources, receivers, velocity_df, ...)` | Trace all source–receiver pairs with optional parallelism; multi-phase input returns a phase-keyed result dictionary; `first_arrival=True` returns the earliest of the direct wave and the head waves |
 | `Interaction` / `RayItinerary` | Ordered, fixed-topology reflection, transmission/mode-conversion and head-wave description |
 | `TraceResult` | Container: source phase, travel times, ray paths, ray parameters, optional attributes, diagnostics, sensitivities, and branches |
-| `RaySensitivity` | Sparse fixed-topology derivatives with respect to layer velocities, interface depths, and endpoint coordinates |
+| `RaySensitivity` | Sparse fixed-topology derivatives with respect to layer velocities, velocity gradients, interface depths, and endpoint coordinates |
 
 ### Approximation
 
@@ -355,7 +386,7 @@ fig.show()
 
 | Function | Description |
 | --- | --- |
-| `velocity_profile(vel_df, ...)` | 1-D velocity–depth step profile (matplotlib) |
+| `velocity_profile(vel_df, ...)` | 1-D velocity–depth profile, linear within gradient layers (matplotlib) |
 | `rays_2d(vel_df, rays, ...)` | 2-D ray paths over layered velocity cross-section (matplotlib) |
 | `rays_3d(vel_df, rays, ...)` | Interactive 3-D ray visualisation (Plotly) |
 

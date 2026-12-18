@@ -265,6 +265,9 @@ def velocity_profile(
 ):
     r"""Plot a 1-D model parameter-depth step profile.
 
+    With a ``dVp_dz`` or ``dVs_dz`` column, the velocity changes linearly
+    within each layer.
+
     Parameters
     ----------
     vel_df : pandas.DataFrame
@@ -293,6 +296,8 @@ def velocity_profile(
 
     depths = vel_df["Depth"].values
     vals = vel_df[param].values
+    gradient_column = f"d{param}_dz"
+    grads = vel_df[gradient_column].values if gradient_column in vel_df.columns else None
     n = len(depths)
     
     scale = 1000.0 if unit.lower() == "km" else 1.0
@@ -318,7 +323,10 @@ def velocity_profile(
                 z_bot = z_def
 
         z_plot.extend([z_top, z_bot])
-        v_plot.extend([vals[i], vals[i]])
+        if grads is None:
+            v_plot.extend([vals[i], vals[i]])
+        else:
+            v_plot.extend([vals[i], vals[i] + grads[i] * (z_bot - z_top) * scale])
 
     ax.plot(v_plot, z_plot, color=color, label=label, **kwargs)
     
@@ -350,6 +358,10 @@ def velocity_profile(
     title_str = "Velocity profile" if param in ("Vp", "Vs") else f"{param} profile"
     ax.set_title(title_str)
     return ax
+
+
+# Number of colour bands of a layer with a velocity gradient in rays_2d().
+_GRADIENT_BANDS = 32
 
 
 def rays_2d(
@@ -404,7 +416,9 @@ def rays_2d(
         model. Only applies if *plot_model* is True.
     discrete_colorbar : bool
         If *True* (default *False*), quantize the colormap to the
-        unique velocity values in the model.
+        unique velocity values in the model.  No effect for a model with
+        a ``dVp_dz`` or ``dVs_dz`` column: its layers are drawn as thin
+        bands on a continuous colour scale.
     layer_colors : sequence of str, optional
         Custom colors for the velocity model layers. If omitted,
         ``viridis`` is used.
@@ -429,6 +443,10 @@ def rays_2d(
 
     depths = vel_df["Depth"].values
     vels = vel_df[vel_type].values
+    gradient_column = f"d{vel_type}_dz"
+    grads = vel_df[gradient_column].values if gradient_column in vel_df.columns else None
+    if grads is not None and not np.any(grads != 0.0):
+        grads = None
     n = len(depths)
     
     scale = 1000.0 if unit.lower() == "km" else 1.0
@@ -448,8 +466,57 @@ def rays_2d(
             x_lo = min(x_lo, min(xlim))
             x_hi = max(x_hi, max(xlim))
 
+        # Determine the deepest point across all rays, sources, and receivers
+        # so the half-space layer rectangle always covers the visible area.
+        z_max_data = 0.0
+        if rays:
+            all_z = np.concatenate(
+                [(r[:, -1] if r.shape[1] == 2 else r[:, 2]) / scale for r in rays]
+            )
+            z_max_data = max(z_max_data, float(all_z.max()))
+        if sources is not None:
+            z_max_data = max(z_max_data, float(np.atleast_2d(sources)[:, -1].max() / scale))
+        if receivers is not None:
+            z_max_data = max(z_max_data, float(np.atleast_2d(receivers)[:, -1].max() / scale))
+
+        layer_bounds = [depths[0] / scale]
+        for i in range(n):
+            z_top = depths[i] / scale
+            
+            
+            if i + 1 < n:
+                z_bot = depths[i + 1] / scale
+            else:
+                # Last layer (half-space) extension
+                span = (depths[-1] - depths[0]) / scale
+                if span == 0:
+                    span = 1000.0 / scale
+                
+                z_def = z_top + span * 0.3
+                # Extend to cover the deepest data point (with 10 % padding)
+                z_def = max(z_def, z_max_data * 1.1)
+                if ylim:
+                    z_bot = max(z_def, float(max(ylim)))
+                else:
+                    z_bot = z_def
+            layer_bounds.append(z_bot)
+
+        cell_vels = np.asarray(vels)
+        if grads is not None:
+            # A layer with a gradient is drawn as thin bands, each coloured by
+            # the velocity at its mid-depth.
+            bounds, cell_list = [layer_bounds[0]], []
+            for i in range(n):
+                n_bands = _GRADIENT_BANDS if grads[i] != 0.0 else 1
+                edges = np.linspace(layer_bounds[i], layer_bounds[i + 1], n_bands + 1)
+                mids = 0.5 * (edges[:-1] + edges[1:])
+                cell_list.extend(vels[i] + grads[i] * (mids * scale - depths[i]))
+                bounds.extend(edges[1:])
+            layer_bounds, cell_vels = bounds, np.asarray(cell_list)
+            discrete_colorbar = False
+
         # Layer rectangles
-        unique_vels = np.sort(np.unique(vels))
+        unique_vels = np.sort(np.unique(cell_vels))
         vmin, vmax = unique_vels[0], unique_vels[-1]
         layer_cmap = None
         if layer_colors is not None:
@@ -484,44 +551,8 @@ def rays_2d(
             else:
                 norm = Normalize(vmin=vmin, vmax=vmax)
 
-        # Determine the deepest point across all rays, sources, and receivers
-        # so the half-space layer rectangle always covers the visible area.
-        z_max_data = 0.0
-        if rays:
-            all_z = np.concatenate(
-                [(r[:, -1] if r.shape[1] == 2 else r[:, 2]) / scale for r in rays]
-            )
-            z_max_data = max(z_max_data, float(all_z.max()))
-        if sources is not None:
-            z_max_data = max(z_max_data, float(np.atleast_2d(sources)[:, -1].max() / scale))
-        if receivers is not None:
-            z_max_data = max(z_max_data, float(np.atleast_2d(receivers)[:, -1].max() / scale))
-
-        colors_list = []
-        layer_bounds = [depths[0] / scale]
-        for i in range(n):
-            z_top = depths[i] / scale
-            
-            
-            if i + 1 < n:
-                z_bot = depths[i + 1] / scale
-            else:
-                # Last layer (half-space) extension
-                span = (depths[-1] - depths[0]) / scale
-                if span == 0:
-                    span = 1000.0 / scale
-                
-                z_def = z_top + span * 0.3
-                # Extend to cover the deepest data point (with 10 % padding)
-                z_def = max(z_def, z_max_data * 1.1)
-                if ylim:
-                    z_bot = max(z_def, float(max(ylim)))
-                else:
-                    z_bot = z_def
-            
-            # Use the norm to map velocity to color
-            colors_list.append(cmap(norm(vels[i])))
-            layer_bounds.append(z_bot)
+        # Use the norm to map velocity to color
+        colors_list = [cmap(norm(value)) for value in cell_vels]
 
         # Use a QuadMesh so the layered background remains a collection for
         # callers that inspect it, while avoiding PatchCollection's native
@@ -530,17 +561,19 @@ def rays_2d(
         pc = ax.pcolormesh(
             [x_lo, x_hi],
             layer_bounds,
-            np.asarray(vels).reshape(-1, 1),
+            cell_vels.reshape(-1, 1),
             cmap=cmap,
             norm=norm,
             alpha=model_alpha,
-            edgecolors="grey",
+            edgecolors="grey" if grads is None else "none",
             linewidth=0.5,
             shading="flat",
         )
         # Resolve colors immediately: this preserves the established
         # ``get_facecolors`` behavior for custom layer colors before drawing.
         pc.set_facecolor(colors_list)
+        if grads is not None:
+            ax.hlines(depths / scale, x_lo, x_hi, colors="grey", linewidth=0.5)
         
         if add_colorbar:
             from mpl_toolkits.axes_grid1 import make_axes_locatable

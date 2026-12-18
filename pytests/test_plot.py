@@ -230,3 +230,41 @@ def test_rays_2d_uses_ray_extent_without_x_padding():
     assert ax.get_xlim() == (0.0, 1000.0)
 
     plt.close(fig)
+
+
+def test_velocity_profile_draws_the_gradient_of_each_layer():
+    vel_df = pd.DataFrame({
+        "Depth": [0.0, 1000.0],
+        "Vp": [2000.0, 3000.0],
+        "dVp_dz": [0.5, 0.0],
+    })
+
+    fig, ax = plt.subplots()
+    laytracer.plot.velocity_profile(vel_df, param="Vp", ax=ax)
+
+    velocities, depths = ax.lines[0].get_data()
+    np.testing.assert_allclose(depths[:2], [0.0, 1000.0])
+    np.testing.assert_allclose(velocities[:4], [2000.0, 2500.0, 3000.0, 3000.0])
+
+    plt.close(fig)
+
+
+def test_rays_2d_draws_gradient_layers_as_bands():
+    vel_df = pd.DataFrame({
+        "Depth": [0.0, 1000.0],
+        "Vp": [2000.0, 3000.0],
+        "dVp_dz": [0.5, 0.0],
+    })
+    ray = np.array([[0.0, 0.0], [1000.0, 1000.0]])
+
+    fig, ax = plt.subplots()
+    laytracer.plot.rays_2d(vel_df, rays=[ray], ax=ax, ylim=(1200.0, 0.0), add_colorbar=True)
+
+    mesh = ax.collections[0]
+    velocities = np.asarray(mesh.get_array()).ravel()
+    assert velocities.size == laytracer.plot._GRADIENT_BANDS + 1
+    assert np.all(np.diff(velocities[:-1]) > 0.0)
+    assert 2000.0 < velocities[0] < velocities[-2] < 2500.0
+    assert velocities[-1] == 3000.0
+
+    plt.close(fig)

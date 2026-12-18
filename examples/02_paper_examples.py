@@ -36,49 +36,40 @@ import matplotlib.pyplot as plt
 # *   Layer 5 (400-500m): Gradient velocity :math:`v = 1.5z + 2250`
 #
 # The figure demonstrates the method's capability to handle complex models with both constant and gradient layers.
-# It shows rays with reflection angles of 1°, 30°, 50°, and (in the paper) 89° at the bottom interface (500m depth).
+# It shows rays with reflection angles of 1°, 30°, 50°, 85° and 89° at the bottom interface (500m depth).
+# The ``dVp_dz`` and ``dVs_dz`` columns give the gradients, and ``Vp`` and ``Vs`` are the velocities
+# at the top of each layer. Each leg in a gradient layer is an arc of a circle (see :ref:`gradient-layers`).
 
 print("Reproducing Figure 9...")
 
-layers = []
-# Layer 1 (Gradient)
-layers.append(lt.model.discretize_gradient_layer(0, 100, lambda z: 4*z + 1800))
-# Layer 2 (Constant)
-layers.append(pd.DataFrame({"Depth": [100.0], "Vp": [2400.0], "Vs": [2400.0/1.732], "Rho": [2500.0]}))
-# Layer 3 (Gradient)
-layers.append(lt.model.discretize_gradient_layer(200, 300, lambda z: z + 2400))
-# Layer 4 (Constant)
-layers.append(pd.DataFrame({"Depth": [300.0], "Vp": [2700.0], "Vs": [2700.0/1.732], "Rho": [2500.0]}))
-# Layer 5 (Gradient) - We need this to go down to 500m
-layers.append(lt.model.discretize_gradient_layer(400, 500, lambda z: 1.5*z + 2250))
-
-# Add dummy half-space at 500m so it's a valid interface
-layers.append(pd.DataFrame({"Depth": [500.0], "Vp": [2000.0], "Vs": [2000.0/1.732], "Rho": [2500.0]}))
-
-vel_df = pd.concat(layers, ignore_index=True)
+vp_top = np.array([1800.0, 2400.0, 2600.0, 2700.0, 2850.0, 2000.0])
+vp_gradient = np.array([4.0, 0.0, 1.0, 0.0, 1.5, 0.0])
+vel_df = pd.DataFrame({
+    "Depth": [0.0, 100.0, 200.0, 300.0, 400.0, 500.0],
+    "Vp": vp_top,
+    "Vs": vp_top / 1.732,
+    "Rho": 2500.0,
+    "dVp_dz": vp_gradient,
+    "dVs_dz": vp_gradient / 1.732,
+})
+# The half-space below 500 m makes the bottom of layer 5 a reflector.
 
 src = np.array([0.0, 0.0, 0.0])
 
-# Target reflection angles at bottom (500m)
-# Reduced set to avoid numerical instability with grazing rays in discretized model
+# Target reflection angles at the bottom (500 m), where the velocity is 3000 m/s
 angles_deg = np.array([1, 30, 50, 85, 89])
 
-v_ref = 3000.0 
+v_ref = 3000.0
 p_targets = np.sin(np.deg2rad(angles_deg)) / v_ref
 
-# Calculate target offsets
+# Calculate target offsets: each leg adds p h (v_top + v_bottom) / (c_top + c_bottom)
 stack = lt.build_layer_stack(vel_df, 0.0, 500.0)
-h = stack.h
-v = stack.vp
-vmax = np.max(v)
-lmd = v / vmax
-q_vals = lt.solver.q_from_p(p_targets, vmax)
-
 offsets_half = []
-for q in q_vals:
-    x = lt.solver.offset(q, h, lmd)
-    offsets_half.append(x)
-    
+for p in p_targets:
+    c_top = np.sqrt(1.0 - (p * stack.vp) ** 2)
+    c_bottom = np.sqrt(1.0 - (p * stack.vp_bottom) ** 2)
+    offsets_half.append(np.sum(p * stack.h * (stack.vp + stack.vp_bottom) / (c_top + c_bottom)))
+
 offsets_total = np.array(offsets_half) * 2.0
 
 receivers = np.zeros((len(offsets_total), 3))
@@ -94,6 +85,8 @@ try:
         reflection=[(500.0, "P")]
     )
     print("Figure 9 Tracing complete.")
+    print(f"Largest difference to the target ray parameters: "
+          f"{np.max(np.abs(results.ray_parameters - p_targets)):.1e} s/m")
 except Exception as e:
     print(f"Error tracing rays in Fig 9: {e}")
     raise e    
@@ -114,7 +107,7 @@ for i, x in enumerate(offsets_total):
     ax.text(x, 0, f"{offsets_total[i]:.0f}", ha='center', va='bottom')
     ax.text(x/2, 510, f"{angles_deg[i]}°", ha='center', va='top')
     
-ax.set_title("Reproduction of Figure 9.\nRay paths for the reflected waves with different reflection angles (approximated gradient layers)")
+ax.set_title("Reproduction of Figure 9.\nRay paths for the reflected waves with different reflection angles")
 ax.set_xlabel("Offset (m)")
 ax.set_ylabel("Depth (m)")
 fig.tight_layout()
