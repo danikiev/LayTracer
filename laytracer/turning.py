@@ -1,0 +1,613 @@
+r"""
+Turning rays of the direct wave in layers with velocity gradients.
+
+A ray of the direct wave with the ray parameter :math:`p` turns where the
+velocity reaches :math:`u = 1/p`.  It can turn below the deeper endpoint, in a
+layer with a positive gradient, or above the shallower endpoint, in a layer
+with a negative gradient.  Each such layer gives one *branch* of rays.  The arc
+of :func:`~laytracer.solver.solve` covers the rays that turn in the layer of
+both endpoints, so that layer gives no branch.
+
+On a branch, the turning point lies at the distance :math:`w \ge 0` from its
+position at the start of the branch, and :math:`u = u_0 + |g|\,w`, where
+:math:`g` is the gradient of the turning layer.  The branch variable is
+:math:`s = \sqrt{w}`: the offset is a smooth function of :math:`s` at the start
+of the branch.  Each vertical slowness :math:`\sqrt{(u - v)(u + v)}/u` is
+evaluated from :math:`u - v = |g|\,w + (u_0 - v)`, which keeps full precision
+there.
+
+With the legs between the endpoints, crossed once, the legs between the nearer
+endpoint and the edge :math:`z_e` of the turning layer, crossed twice, and the
+cosine :math:`c_e = \sqrt{1 - v(z_e)^2/u^2}` at the edge,
+
+.. math::
+
+   X = \sum_k m_k X_k(p) + \frac{2 u c_e}{|g|}, \qquad
+   T = \sum_k m_k T_k(p) + \frac{2 \operatorname{atanh} c_e}{|g|},
+
+where :math:`m_k` is 1 or 2 and :math:`X_k, T_k` are the legs of
+:func:`~laytracer.solver.solve`.  The last terms are the two halves of the leg
+in the turning layer, whose lower end moves with :math:`p`.
+"""
+
+from __future__ import annotations
+
+import math
+
+import numpy as np
+import scipy.optimize as opt
+
+from .model import ModelArrays, _layer_index, _segment_between, normalize_phase, velocity_key
+from .solver import (
+    RayResult,
+    SolveDiagnostics,
+    _Needs,
+    _arc_points,
+    _gradient_coefficients,
+    _gradient_leg_times,
+    _normalize_transcoef_method,
+    _tstar_factors,
+    _validate_dynamic_inputs,
+)
+
+_FLOAT_EPS = np.finfo(float).eps
+
+# Samples of a branch in s / s_end: geometric near the start of the branch,
+# where the offset changes fastest, and uniform elsewhere.
+_SAMPLES = np.unique(np.concatenate((
+    np.geomspace(1e-9, 1e-2, 64), np.linspace(0.0, 1.0, 513)[1:],
+)))
+
+_LEG_KEYS = ("h", "v", "v_bottom", "g", "vp", "vs", "vp_bottom", "vs_bottom", "rho", "qp", "qs")
+
+
+class TurningBranch:
+    """Rays of the direct wave that turn in one layer with a velocity gradient.
+
+    Built by :func:`direct_branches`.  See the module docstring for the branch
+    variable *s*.
+
+    Attributes
+    ----------
+    layer : int
+        Row of the turning layer in the model.
+    below : bool
+        True for rays that turn below the deeper endpoint, in a layer with a
+        positive gradient, and False for rays that turn above the shallower
+        endpoint, in a layer with a negative gradient.
+    z_start : float
+        Turning depth at the start of the branch (m).
+    s_end : float
+        End of the sampled range of *s*.  A bounded branch ends there, where
+        its turning point reaches the far boundary of the layer.  Beyond the
+        end of an unbounded branch, the offset increases monotonically.
+    bounded : bool
+        Whether the branch ends at *s_end*.
+    """
+
+    def __init__(self, ma, phase, layer, below, once, twice, far, z_edge, z_end):
+        p_wave = velocity_key(phase) == "Vp"
+        top = float(ma.depths[layer])
+        bottom = float(ma.depths[layer + 1]) if layer + 1 < len(ma.depths) else math.inf
+        velocity = float((ma.vp if p_wave else ma.vs)[layer])
+        self.layer = layer
+        self.below = below
+        self.phase = phase
+        self.g_signed = float(ma.gradient(phase)[layer])
+        self.g = abs(self.g_signed)
+        self.z_edge = z_edge
+        self.v_edge = velocity + self.g_signed * (z_edge - top)
+        self.twice = twice
+        self.far = far
+        # The leg in the turning layer that is adjacent to the edge in the
+        # segment to the farther endpoint, if the edge lies inside the layer.
+        self.edge_inside = z_edge > top if below else z_edge < bottom
+        self._layer_values = {
+            "depth": top,
+            "vp": float(ma.vp[layer]),
+            "vs": float(ma.vs[layer]),
+            "gp": float(ma.gp[layer]) if ma.gp is not None else 0.0,
+            "gs": float(ma.gs[layer]) if ma.gs is not None else 0.0,
+            "rho": None if ma.rho is None else float(ma.rho[layer]),
+            "qp": None if ma.qp is None else float(ma.qp[layer]),
+            "qs": None if ma.qs is None else float(ma.qs[layer]),
+        }
+
+        parts = [(seg, mult) for seg, mult in ((once, 1.0), (twice, 2.0)) if seg is not None]
+
+        def _stack(key):
+            return np.concatenate([np.asarray(seg[key], dtype=np.float64) for seg, _ in parts]
+                                  + [np.zeros(0)])
+
+        self.h, self.va, self.vb, self.gl = (_stack(key) for key in ("h", "v", "v_bottom", "g"))
+        self.mult = np.concatenate([np.full(len(seg["h"]), mult) for seg, mult in parts]
+                                   + [np.zeros(0)])
+        ends = np.concatenate((self.va, self.vb, [self.v_edge]))
+        if np.any(ends <= 0.0):
+            raise ValueError(
+                "A velocity gradient makes the velocity zero or negative on the path of the ray."
+            )
+        v_max = float(np.max(ends))
+        if v_max > self.v_edge:
+            self.u0, self.d_edge = v_max, v_max - self.v_edge
+            self.z_start = z_edge + self.d_edge / self.g_signed
+        else:
+            self.u0, self.d_edge, self.z_start = self.v_edge, 0.0, z_edge
+        self.da, self.db = self.u0 - self.va, self.u0 - self.vb
+        self._lam = self.mult * self.h * (self.va + self.vb)
+        w_end = z_end - self.z_start if below else self.z_start - z_end
+        self.bounded = math.isfinite(w_end)
+        self.empty = not w_end > 0.0
+        if self.empty:
+            self.s_end = 0.0
+        else:
+            self.s_end = math.sqrt(w_end) if self.bounded else self._tail_start()
+        self._pieces = None
+
+    # -- Offset and time along the branch ------------------------------------
+
+    def _legs(self, s):
+        """Turning velocity, leg radicands and edge radicand at *s*."""
+        s = np.asarray(s, dtype=np.float64)
+        gw = self.g * s * s
+        u = self.u0 + gw
+        ra = np.sqrt((self.da + gw[..., None]) * (u[..., None] + self.va))
+        rb = np.sqrt((self.db + gw[..., None]) * (u[..., None] + self.vb))
+        r_edge = np.sqrt((self.d_edge + gw) * (u + self.v_edge))
+        return s, u, ra, rb, r_edge
+
+    def offset(self, s):
+        """Offset X(s) (m), vectorized over *s*."""
+        _, _, ra, rb, r_edge = self._legs(s)
+        with np.errstate(divide="ignore"):
+            legs = np.sum(self._lam / (ra + rb), axis=-1)
+        return legs + 2.0 * r_edge / self.g
+
+    def slope(self, s):
+        r"""Derivative :math:`\mathrm{d}X/\mathrm{d}s` (m), vectorized over *s* > 0.
+
+        With :math:`u\,c_e = R_e` and :math:`u\,c_k = R_k`,
+        :math:`\mathrm{d}X/\mathrm{d}w = u\,(2/R_e - |g| \sum_k m_k h_k (v_a + v_b)
+        / (R_a R_b (R_a + R_b)))`.
+        """
+        s, u, ra, rb, r_edge = self._legs(s)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            legs = np.sum(self._lam / (ra * rb * (ra + rb)), axis=-1)
+            return 2.0 * s * u * (2.0 / r_edge - self.g * legs)
+
+    def time(self, s: float) -> float:
+        """Travel time T(s) (s) of the ray at *s*."""
+        _, u, ra, rb, r_edge = self._legs(s)
+        dt, _ = _gradient_leg_times(self.h, self.va, self.vb, self.gl, ra / u, rb / u)
+        turn = math.log1p((self.d_edge + self.g * s * s + float(r_edge)) / self.v_edge)
+        return float(np.sum(self.mult * dt)) + 2.0 * turn / self.g
+
+    def _tail_start(self) -> float:
+        r"""Value of *s* beyond which the offset of an unbounded branch increases.
+
+        :math:`\mathrm{d}X/\mathrm{d}w = u\,(2/R_e - |g| L)`, where
+        :math:`2u/R_e > 2` and :math:`u L` decreases as :math:`u` grows.  Once
+        :math:`|g|\,u L < 2`, the offset therefore increases for all larger
+        :math:`u`.
+        """
+        w = 1.0
+        for _ in range(1100):
+            u = self.u0 + self.g * w
+            ra = np.sqrt((self.da + self.g * w) * (u + self.va))
+            rb = np.sqrt((self.db + self.g * w) * (u + self.vb))
+            if self.g * u * float(np.sum(self._lam / (ra * rb * (ra + rb)))) < 2.0:
+                return math.sqrt(w)
+            w *= 2.0
+        raise RuntimeError("Could not bound the turning branch.")
+
+    def pieces(self) -> list[tuple[float, float, float, float]]:
+        """Pieces ``(s_a, s_b, X_a, X_b)`` of the branch on which X is monotonic.
+
+        The folds between the pieces are the zeros of dX/ds.  They are found
+        between samples of dX/ds where its sign changes, and where a local
+        minimum of its magnitude hides two close zeros.  The last piece of an
+        unbounded branch has ``s_b = X_b = inf``.
+        """
+        if self._pieces is not None:
+            return self._pieces
+        if self.empty:
+            self._pieces = []
+            return self._pieces
+        s = self.s_end * _SAMPLES
+        slope = self.slope(s)
+        sign = np.where(slope >= 0.0, 1.0, -1.0)
+        xtol = 4.0 * _FLOAT_EPS * self.s_end
+
+        def _slope(x):
+            return float(self.slope(x))
+
+        folds = [
+            opt.brentq(_slope, s[i], s[i + 1], xtol=xtol, rtol=4.0 * _FLOAT_EPS)
+            for i in np.flatnonzero(sign[:-1] != sign[1:])
+        ]
+        magnitude = np.abs(slope)
+        dips = np.flatnonzero(
+            (magnitude[1:-1] < magnitude[:-2]) & (magnitude[1:-1] < magnitude[2:])
+            & (sign[:-2] == sign[1:-1]) & (sign[1:-1] == sign[2:])
+        ) + 1
+        for i in dips:
+            direction = sign[i]
+            dip = opt.minimize_scalar(
+                lambda x: direction * _slope(x), bounds=(s[i - 1], s[i + 1]),
+                method="bounded", options={"xatol": xtol},
+            )
+            if dip.fun < 0.0:
+                folds.append(opt.brentq(_slope, s[i - 1], dip.x, xtol=xtol, rtol=4.0 * _FLOAT_EPS))
+                folds.append(opt.brentq(_slope, dip.x, s[i + 1], xtol=xtol, rtol=4.0 * _FLOAT_EPS))
+        bounds = [0.0, *sorted(folds), self.s_end]
+        offsets = [float(self.offset(b)) for b in bounds]
+        pieces = [
+            (bounds[k], bounds[k + 1], offsets[k], offsets[k + 1])
+            for k in range(len(bounds) - 1)
+            if bounds[k + 1] > bounds[k]
+        ]
+        if not self.bounded:
+            pieces.append((self.s_end, math.inf, offsets[-1], math.inf))
+        self._pieces = pieces
+        return pieces
+
+    def roots(self, X: float) -> list[tuple[float, int, float]]:
+        """Rays of the branch that reach the offset *X*.
+
+        Returns ``(s, iterations, initial s)`` for each ray.
+        """
+        found = []
+        for s_a, s_b, x_a, x_b in self.pieces():
+            if x_a == x_b or not min(x_a, x_b) <= X <= max(x_a, x_b):
+                continue
+            root = self._solve(s_a, s_b, x_a, x_b, X)
+            if all(abs(root[0] - other[0]) > 1e-12 * self.s_end for other in found):
+                found.append(root)
+        return found
+
+    def _offset_and_slope(self, s: float) -> tuple[float, float]:
+        with np.errstate(divide="ignore", invalid="ignore"):
+            return float(self.offset(s)), float(self.slope(s))
+
+    def _solve(self, s_a, s_b, x_a, x_b, X):
+        """Safeguarded Newton solve of X(s) = *X* on a monotonic piece."""
+        if math.isinf(s_b):
+            s_b = 2.0 * max(s_a, 1.0)
+            x_b = float(self.offset(s_b))
+            while x_b < X:
+                s_a, x_a = s_b, x_b
+                s_b *= 2.0
+                x_b = float(self.offset(s_b))
+        increasing = x_b > x_a
+        lo, hi = s_a, s_b
+        if math.isfinite(x_a) and math.isfinite(x_b):
+            s = s_a + (s_b - s_a) * (X - x_a) / (x_b - x_a)
+            s = min(max(s, lo), hi)
+        else:
+            s = 0.5 * (lo + hi)
+        s_initial = s
+        tol = 16.0 * _FLOAT_EPS * max(X, 1.0)
+        step = step_old = hi - lo
+        for iteration in range(1, 201):
+            x, slope = self._offset_and_slope(s)
+            f = x - X
+            if abs(f) <= tol:
+                return s, iteration, s_initial
+            if (f > 0.0) == increasing:
+                hi = s
+            else:
+                lo = s
+            if hi - lo <= 4.0 * _FLOAT_EPS * hi:
+                return s, iteration, s_initial
+            newton = s - f / slope if math.isfinite(slope) and slope != 0.0 else math.nan
+            step_old, step = step, None
+            if lo < newton < hi and abs(2.0 * f) <= abs(step_old * slope):
+                step = abs(s - newton)
+                s = newton
+            else:
+                step = 0.5 * (hi - lo)
+                s = lo + step
+        raise RuntimeError(f"The turning-ray solve did not converge at the offset {X:.9g} m.")
+
+    # -- Outputs of one ray ----------------------------------------------------
+
+    def _turning_leg(self, z_t: float, u: float) -> dict:
+        """The leg between the edge of the turning layer and the turning point."""
+        z_top, z_bot = (self.z_edge, z_t) if self.below else (z_t, self.z_edge)
+        values = self._layer_values
+
+        def _at(name, z):
+            return values[f"v{name}"] + values[f"g{name}"] * (z - values["depth"])
+
+        def _one(value):
+            return None if value is None else np.array([value])
+
+        return {
+            "h": np.array([z_bot - z_top]),
+            "v": np.array([self.v_edge if self.below else u]),
+            "v_bottom": np.array([u if self.below else self.v_edge]),
+            "g": np.array([self.g_signed]),
+            "vp": np.array([_at("p", z_top)]),
+            "vs": np.array([_at("s", z_top)]),
+            "vp_bottom": np.array([_at("p", z_bot)]),
+            "vs_bottom": np.array([_at("s", z_bot)]),
+            "rho": _one(values["rho"]),
+            "qp": _one(values["qp"]),
+            "qs": _one(values["qs"]),
+        }
+
+    def ray(
+        self,
+        s: float,
+        X: float,
+        z_src: float,
+        z_rcv: float,
+        needs: _Needs,
+        transcoef_method: str,
+        iterations: int = 0,
+        s_initial: float | None = None,
+    ) -> RayResult:
+        """All outputs of the ray of the branch at *s*, which reaches the offset *X*.
+
+        The ray is stored as two segments that meet at the turning point, from
+        the source to the turning point and from there to the receiver.  The
+        leg of the turning layer ends there with a cosine of zero; its offset,
+        time and the derivative of the offset are those of the two halves
+        together (see the module docstring).
+        """
+        w = s * s
+        gw = self.g * w
+        u = self.u0 + gw
+        p = 1.0 / u
+        z_t = self.z_start + w if self.below else self.z_start - w
+        r_edge = math.sqrt((self.d_edge + gw) * (u + self.v_edge))
+        c_edge = r_edge / u
+        turn = self._turning_leg(z_t, u)
+        near = [self.twice, turn] if self.below else [turn, self.twice]
+        far = [self.far, turn] if self.below else [turn, self.far]
+        src_near = z_src >= z_rcv if self.below else z_src <= z_rcv
+        segments, turning = zip(
+            _join(near if src_near else far, turn, self.phase, z_src, z_t),
+            _join(far if src_near else near, turn, self.phase, z_t, z_rcv),
+        )
+        segments = list(segments)
+        is_turn = np.concatenate(turning)
+        if needs.tstar or needs.trans_product or needs.complex_product:
+            _validate_dynamic_inputs(
+                segments, [], need_tstar=needs.tstar,
+                need_coefficients=needs.trans_product or needs.complex_product,
+            )
+
+        def _cat(key):
+            return np.concatenate([seg[key] for seg in segments])
+
+        h, v_top, v_bot, g = _cat("h"), _cat("v"), _cat("v_bottom"), _cat("g")
+        with np.errstate(divide="ignore", invalid="ignore"):
+            ca = np.sqrt((self.u0 - v_top + gw) * (u + v_top)) / u
+            cb = np.sqrt((self.u0 - v_bot + gw) * (u + v_bot)) / u
+            if self.below:
+                ca[is_turn], cb[is_turn] = c_edge, 0.0
+            else:
+                ca[is_turn], cb[is_turn] = 0.0, c_edge
+            dx = p * h * (v_top + v_bot) / (ca + cb)
+            dt, _ = _gradient_leg_times(h, v_top, v_bot, g, ca, cb)
+            xp_legs = h * (v_top + v_bot) / (ca * cb * (ca + cb))
+        dx[is_turn] = r_edge / self.g
+        dt[is_turn] = math.log1p((self.d_edge + gw + r_edge) / self.v_edge) / self.g
+        xp_legs[is_turn] = 0.0
+        xp = float(np.sum(xp_legs)) - 2.0 * u * u / (self.g * c_edge)
+        tt = float(np.sum(dt))
+
+        sizes = [len(seg["h"]) for seg in segments]
+        first_down = segments[0]["end_z"] >= segments[0]["start_z"]
+        last_down = segments[1]["end_z"] >= segments[1]["start_z"]
+        i_src = 0 if first_down else sizes[0] - 1
+        i_rcv = len(h) - 1 if last_down else len(h) - sizes[-1]
+        v_src = v_top[i_src] if first_down else v_bot[i_src]
+        v_rcv = v_bot[i_rcv] if last_down else v_top[i_rcv]
+        c_src = ca[i_src] if first_down else cb[i_src]
+        c_rcv = cb[i_rcv] if last_down else ca[i_rcv]
+
+        pts = None
+        if needs.ray_path:
+            pts_list = [[0.0, z_src]]
+            x_cum, k0 = 0.0, 0
+            for seg in segments:
+                n_lay = len(seg["h"])
+                going_down = seg["end_z"] >= seg["start_z"]
+                sign = 1.0 if going_down else -1.0
+                z_cum = seg["start_z"]
+                for k in (range(n_lay) if going_down else range(n_lay - 1, -1, -1)):
+                    i = k0 + k
+                    if g[i] != 0.0:
+                        c_in, v_in = (ca[i], v_top[i]) if going_down else (cb[i], v_bot[i])
+                        c_out, v_out = (cb[i], v_bot[i]) if going_down else (ca[i], v_top[i])
+                        pts_list.extend(_arc_points(
+                            x_cum, z_cum,
+                            math.atan2(p * v_in, sign * c_in), math.atan2(p * v_out, sign * c_out),
+                            p, g[i], at_start=i == i_src, at_end=i == i_rcv,
+                        ))
+                    x_cum += dx[i]
+                    z_cum += sign * h[i]
+                    pts_list.append([x_cum, z_cum])
+                k0 += n_lay
+            pts_list[-1] = [X, z_rcv]
+            pts = np.array(pts_list)
+
+        tstar_val = float(np.sum(dt / _tstar_factors(segments))) if needs.tstar else None
+        if needs.trans_product or needs.complex_product:
+            transcoef_method = _normalize_transcoef_method(transcoef_method)
+        trans_val, complex_val = _gradient_coefficients(
+            p, segments, [], transcoef_method, needs, None, None
+        )
+        spreading_val = (
+            float(np.sqrt(X * abs(xp) * c_src * c_rcv / p)) if needs.spreading else None
+        )
+
+        curvatures_val = None
+        if needs.curvatures:
+            rows = []
+            for i, at_top, v_e in ((i_src, first_down, v_src), (i_rcv, not last_down, v_rcv)):
+                if is_turn[i]:
+                    in_plane = self._edge_curvature(
+                        u, p, c_edge, xp_legs, ca, cb, is_turn, sizes, src_near
+                    )
+                else:
+                    v_f, c_f, c_e = (v_bot[i], cb[i], ca[i]) if at_top else (v_top[i], ca[i], cb[i])
+                    slope = (v_e - v_f) / h[i]
+                    rest = xp - xp_legs[i]
+                    in_plane = (
+                        v_e * (c_f + c_e) * (1.0 - p * p * slope * rest * c_f)
+                        / (h[i] * (v_f + v_e) + rest * c_f * c_e * (c_f + c_e))
+                    )
+                rows.append([in_plane, p * v_e / X])
+            curvatures_val = np.array(rows, dtype=np.float64)
+
+        residual = float(np.sum(dx)) - X
+        diagnostics = SolveDiagnostics(
+            converged=True,
+            method="turning",
+            iterations=iterations,
+            initial_q=math.inf,
+            final_q=math.inf,
+            initial_ray_parameter=(
+                p if s_initial is None else 1.0 / (self.u0 + self.g * s_initial * s_initial)
+            ),
+            ray_parameter=p,
+            signed_offset_residual=residual,
+            absolute_offset_residual=abs(residual),
+            conditioning=0.0,
+            criticality_margin=0.0,
+        ) if needs.diagnostics else None
+        return RayResult(
+            travel_time=tt,
+            ray_path=pts,
+            ray_parameter=p if needs.ray_parameter else None,
+            tstar=tstar_val,
+            spreading=spreading_val,
+            trans_product=trans_val,
+            complex_coefficient_product=complex_val,
+            diagnostics=diagnostics,
+            q=math.inf,
+            doffset_dray_parameter=xp if needs.doffset else None,
+            endpoint_cosines=np.array([c_src, c_rcv]) if needs.cosines else None,
+            wavefront_curvatures=curvatures_val,
+            endpoint_directions=(
+                np.array([1.0 if first_down else -1.0, 1.0 if last_down else -1.0])
+                if needs.directions else None
+            ),
+            turning_depth=z_t,
+        )
+
+    def _edge_curvature(self, u, p, c_e, xp_legs, ca, cb, is_turn, sizes, src_near):
+        r"""In-plane curvature at an endpoint that the wave reaches from the turning point.
+
+        Such an endpoint lies at the edge :math:`z_e` of the turning layer,
+        with the cosine :math:`c_e`.  With the sum :math:`R_0` of
+        :math:`X_p` over all legs except the two halves in the turning layer
+        and the leg *a* of the turning layer next to the endpoint, whose far
+        end has the cosine :math:`c_f`,
+
+        .. math::
+
+           \kappa_{\mathrm{in}} = v_e\,\frac{p^2 g^2 c_f R_0 - |g|}
+           {|g|\,c_e c_f R_0 - u^2 (c_f + c_e)}.
+
+        This is :math:`v_e/(c_e^2 X_p) + p^2 v_e |g|/c_e` without the
+        cancellation of its two terms as :math:`c_e \to 0`.  Without a leg
+        *a*, :math:`c_f = c_e` and :math:`R_0` includes all legs.  Only the
+        nearer endpoint can be such an endpoint, so leg *a* lies in the
+        segment to the farther endpoint.
+        """
+        r_0, c_f = float(np.sum(xp_legs)), c_e
+        if self.edge_inside:
+            start = sizes[0] if src_near else 0
+            stop = start + (sizes[1] if src_near else sizes[0])
+            turn_index = start + int(np.flatnonzero(is_turn[start:stop])[0])
+            a = turn_index - 1 if self.below else turn_index + 1
+            c_f = float(ca[a] if self.below else cb[a])
+            r_0 -= float(xp_legs[a])
+        v_e = self.v_edge
+        g = self.g
+        return v_e * (p * p * g * g * c_f * r_0 - g) / (g * c_e * c_f * r_0 - u * u * (c_f + c_e))
+
+
+def _join(parts, turn, phase, start_z, end_z):
+    """Join leg dicts into one solver segment; also return the mask of the turning leg."""
+    parts = [part for part in parts if part is not None]
+    seg = {"phase": phase, "start_z": start_z, "end_z": end_z}
+    for key in _LEG_KEYS:
+        values = [part[key] for part in parts]
+        seg[key] = None if any(value is None for value in values) else np.concatenate(values)
+    mask = np.concatenate([np.full(len(part["h"]), part is turn) for part in parts])
+    return seg, mask
+
+
+def direct_branches(
+    ma: ModelArrays,
+    z_src: float,
+    z_rcv: float,
+    phase: str,
+) -> list[TurningBranch]:
+    """Branches of the turning rays of the direct wave between two depths.
+
+    Empty for a phase without velocity gradients.  The branches of each pair
+    of depths and phase are cached on *ma*.
+    """
+    gradients = ma.gradient(phase)
+    if gradients is None:
+        return []
+    phase = normalize_phase(phase)
+    z_s, z_d = (float(z_src), float(z_rcv)) if z_src <= z_rcv else (float(z_rcv), float(z_src))
+    cache = ma.__dict__.setdefault("_turning_branches", {})
+    key = (z_s, z_d, phase)
+    if key not in cache:
+        cache[key] = _build_branches(ma, z_s, z_d, phase, gradients)
+    return cache[key]
+
+
+def _build_branches(ma, z_s, z_d, phase, gradients):
+    depths = ma.depths
+    n = len(depths)
+    l_s, l_d = _layer_index(z_s, depths), _layer_index(z_d, depths)
+    once = _segment_between(ma, z_s, z_d, phase)
+    branches = []
+    for m in range(l_d, n):
+        if gradients[m] > 0.0 and not m == l_s == l_d:
+            z_edge = max(float(depths[m]), z_d)
+            z_end = float(depths[m + 1]) if m + 1 < n else math.inf
+            branches.append(TurningBranch(
+                ma, phase, m, True, once,
+                _segment_between(ma, z_d, z_edge, phase),
+                _segment_between(ma, z_s, z_edge, phase),
+                z_edge, z_end,
+            ))
+    for m in range(l_s, -1, -1):
+        if gradients[m] < 0.0 and not m == l_s == l_d:
+            z_end = float(depths[m]) if m > 0 else -math.inf
+            z_edge = min(float(depths[m + 1]) if m + 1 < n else math.inf, z_s)
+            branches.append(TurningBranch(
+                ma, phase, m, False, once,
+                _segment_between(ma, z_edge, z_s, phase),
+                _segment_between(ma, z_edge, z_d, phase),
+                z_edge, z_end,
+            ))
+    return [branch for branch in branches if not branch.empty]
+
+
+def direct_turning_rays(
+    ma: ModelArrays,
+    z_src: float,
+    z_rcv: float,
+    phase: str,
+    X: float,
+) -> list[tuple[float, TurningBranch, float, int, float]]:
+    """Turning rays of the direct wave that reach the offset *X*.
+
+    Returns ``(travel time, branch, s, iterations, initial s)`` for each ray.
+    """
+    rays = []
+    for branch in direct_branches(ma, z_src, z_rcv, phase):
+        for s, iterations, s_initial in branch.roots(X):
+            rays.append((branch.time(s), branch, s, iterations, s_initial))
+    return rays

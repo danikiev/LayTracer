@@ -449,13 +449,17 @@ class SolveDiagnostics:
         the safeguarded bracketed fallback, ``"head_wave"`` for the
         closed-form head wave, which has ``q`` infinite, ``"arc"`` for the
         closed-form arc between two endpoints in one layer with a velocity
-        gradient, or ``"none"`` where no ray exists.
+        gradient, ``"turning"`` for a ray of the direct wave that turns in
+        another layer, or ``"none"`` where no ray exists.
     iterations : int
         Number of quadratic Newton updates attempted.
     fallback_iterations : int
         Number of bracketed iterations, or zero when no fallback was used.
     initial_q, final_q : float
-        Initial and accepted dimensionless ray parameters.
+        Initial and accepted dimensionless ray parameters.  Both are
+        infinite for a ray that turns in another layer
+        (``method="turning"``), whose largest velocity is :math:`1/p`
+        itself; its ``conditioning`` and ``criticality_margin`` are zero.
     initial_ray_parameter, ray_parameter : float
         Initial and accepted physical horizontal slownesses (s/m).
     signed_offset_residual, absolute_offset_residual : float
@@ -474,6 +478,12 @@ class SolveDiagnostics:
         where the arc between two endpoints in one layer leaves the layer.
         The numerical fields are then NaN.  Failed solves of an existing ray
         raise instead.
+    n_rays : int
+        Number of rays of the itinerary between the two endpoints.  More than
+        one exists only for the direct wave in a model with velocity
+        gradients, where rays that turn in different layers, or on different
+        pieces of one branch, can connect the same endpoints.  The returned
+        ray is the earliest.  Zero where no ray exists.
     """
 
     converged: bool
@@ -489,6 +499,7 @@ class SolveDiagnostics:
     criticality_margin: float
     fallback_iterations: int = 0
     failure_reason: str | None = None
+    n_rays: int = 1
 
 
 @dataclass
@@ -519,7 +530,8 @@ class RayResult:
         Transformed ray parameter
         :math:`q = p\,v_{\max}/\sqrt{1 - p^2 v_{\max}^2}` of the solved ray.
         Leg cosines evaluated from *q* keep full precision near grazing
-        incidence, where :math:`p\,v_{\max} \to 1`.
+        incidence, where :math:`p\,v_{\max} \to 1`.  Infinite for a ray
+        that turns in another layer.
     doffset_dray_parameter : float or None
         Derivative :math:`X_p = \partial X/\partial p` of the offset with
         respect to the ray parameter (m^2/s), if requested.
@@ -539,6 +551,9 @@ class RayResult:
     failure_reason : str or None
         Why no ray exists, or *None* for a ray.  Where no ray exists, the
         outputs are NaN and the ray path is empty.
+    turning_depth : float or None
+        Depth where the ray turns (m), or *None* for a ray without a turning
+        point.
     """
 
     travel_time: float
@@ -555,6 +570,7 @@ class RayResult:
     wavefront_curvatures: np.ndarray | None = None
     endpoint_directions: np.ndarray | None = None
     failure_reason: str | None = None
+    turning_depth: float | None = None
 
 
 def _segment_direction(segment: dict) -> float:
@@ -1436,6 +1452,7 @@ def _no_ray(reason: str, needs: _Needs) -> RayResult:
         conditioning=np.nan,
         criticality_margin=np.nan,
         failure_reason=reason,
+        n_rays=0,
     ) if needs.diagnostics else None
     return RayResult(
         travel_time=np.nan,
@@ -1821,6 +1838,7 @@ def _solve_arc(
         wavefront_curvatures=np.array([[p * v1 / X] * 2, [p * v2 / X] * 2])
         if needs.curvatures else None,
         endpoint_directions=np.sign([c1, c2]) if needs.directions else None,
+        turning_depth=z_src + (1.0 / p - v1) / g if turns else None,
     )
 
 

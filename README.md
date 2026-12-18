@@ -25,7 +25,7 @@ Documentation: [https://danikiev.github.io/LayTracer](https://danikiev.github.io
 | :------- | :--------- |
 | **Ray tracing** | Second-order dimensionless-*q* iteration with a checked bracketed fallback and independently verified endpoint residual |
 | **Phase itineraries** | Explicit prescribed direct, reflected, transmitted, converted, and multiple P–SV/SH paths |
-| **Gradient layers** | Layers with a linear velocity gradient: closed-form circular legs, and rays that turn between two endpoints in one layer |
+| **Gradient layers** | Layers with a linear velocity gradient: closed-form circular legs, and direct waves that turn in any layer, with all rays of a triplication |
 | **Diagnostics** | Opt-in solve route, iterations, residual, conditioning, and criticality margin for every ray |
 | **Sensitivities** | Sparse fixed-topology derivatives of traveltime and physical ray parameter with respect to layer velocities, velocity gradients, interface depths, and endpoints |
 | **Travel time** | Layer-by-layer travel time summation from the solved ray parameter |
@@ -258,10 +258,13 @@ print(arc.diagnostics[2].failure_reason)
 ``dVp_dz`` and ``dVs_dz`` columns give their gradients (1/s). Each leg in a
 gradient layer is an arc of a circle with a closed-form offset, time and
 derivatives. Between two endpoints in one gradient layer, the arc can turn: the
-ray to 4 km leaves the source downward. Other rays that would have to turn give
-NaN outputs and a ``failure_reason`` in their diagnostics. First arrivals, head
-waves along a gradient layer and the traveltime approximator are not available
-for models with gradients.
+ray to 4 km leaves the source downward. The direct wave also finds rays that
+turn in another layer with a gradient, and returns the earliest; the
+``turning_layers`` output names the layer. At 6 km, the ray would have to turn
+in the basement, which has no gradient, so the outputs are NaN and the
+diagnostics give a ``failure_reason``. First arrivals, head waves along a
+gradient layer and the traveltime approximator are not available for models
+with gradients.
 
 ### Approximate a dense traveltime table from exact anchors
 

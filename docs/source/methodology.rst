@@ -919,8 +919,10 @@ smaller than
                          {\sqrt{s_{a,k}} + \sqrt{s_{b,k}}}.
 
 For :math:`X \ge X_\infty`, the itinerary has no ray without a turning
-point.  LayTracer then returns NaN outputs and an empty ray path, and the
-diagnostics give the reason in ``failure_reason``.  Near :math:`X_\infty`,
+point.  The direct wave can then reach the receiver along a ray that turns
+(see `Rays that turn in another layer`_).  Otherwise, LayTracer returns NaN
+outputs and an empty ray path, and the diagnostics give the reason in
+``failure_reason``.  Near :math:`X_\infty`,
 the offset follows the asymptote :math:`X \approx X_\infty - C/q`, where
 :math:`C = \sum_k h_k(\lambda_{o,k} + 1)/s_{o,k}` runs over the legs that
 reach :math:`v_{\max}` at one end, and :math:`o` is their other end.  The
@@ -958,6 +960,66 @@ the arc earlier and gives a smaller offset.  The spreading uses
 :math:`|X_p|`.  In a linear velocity, the wavefronts from a point are
 spheres, so both principal curvatures equal :math:`p\,v_e/X` at each
 endpoint.
+
+Rays that turn in another layer
+-------------------------------
+
+The direct wave can also reach the receiver along a ray that turns in
+another layer: below the deeper endpoint in a layer with :math:`g > 0`, or
+above the shallower endpoint in a layer with :math:`g < 0`.  The ray crosses
+each layer between the endpoints once, and each layer between them and its
+turning point twice.  At the turning point, the ray is horizontal and the
+velocity is :math:`u = 1/p`.  With the legs of
+`Legs without a turning point`_ at :math:`p = 1/u`, each counted
+:math:`n_k = 1` or 2 times, a ray that turns in layer :math:`m` has
+
+.. math::
+   X(u) = \sum_k n_k X_k + \frac{2}{|g_m|}\sqrt{u^2 - v_e^2}, \qquad
+   T(u) = \sum_k n_k T_k + \frac{2}{|g_m|}\operatorname{acosh}\frac{u}{v_e},
+
+where :math:`v_e` is the velocity where the ray enters layer :math:`m`: at
+its edge, or at the endpoint if the endpoint lies in layer :math:`m`.  The
+last terms are the arc from there to the turning point and back.
+
+The rays that turn in one layer form a branch.  At the start of the
+branch, :math:`u = u_0`, the largest velocity of the legs and at the entry
+point, and the ray is horizontal where it meets :math:`u_0`, for example
+along an interface.  The branch ends where the turning point reaches the
+far edge of the layer.  In the first and the last layer, which continue
+without an edge, it has no end.  If :math:`u_0` is the velocity at an
+endpoint in layer :math:`m`, the branch continues the ray without a turning
+point at :math:`X_\infty`, without a jump in :math:`T`, :math:`p` or the
+spreading.
+
+Along a branch, :math:`X` usually grows as the turning point moves away
+from the endpoints.  Where it decreases, the branch folds back, and up to
+three rays of the branch reach the same offset: a triplication.  The
+branches of different layers can also overlap.  LayTracer samples
+:math:`dX/du` on each branch to find the folds, solves :math:`X(u) = X` on
+each monotonic piece with a safeguarded Newton iteration, and returns the
+earliest of all rays, the ray without a turning point included.  ``n_rays``
+in the diagnostics counts the rays, ``turning_layers`` gives the layer in
+which the returned ray turns, and the diagnostics report
+``method="turning"``.  Where no ray exists, for example in a shadow zone
+between two branches, the outputs are NaN.
+
+Near the start of a branch, :math:`u` is close to :math:`u_0`, and the
+cosines :math:`\sqrt{1 - v^2/u^2}` lose digits if they are computed from
+:math:`u`.  This is the problem that :math:`q` solves for rays without a
+turning point.  On a branch, LayTracer uses the variable :math:`\sqrt{w}`,
+where :math:`w` is the distance of the turning point from the start of the
+branch, and evaluates :math:`u - v = |g_m|\,w + (u_0 - v)` at the end of
+each leg.  A ray that turns 1 mm from the start of a branch keeps a
+relative precision of about :math:`10^{-12}`.
+
+The outputs below hold for a turning ray, with each leg counted once or
+twice and the turning arc added.  The arc adds the term
+:math:`-2u^2/(|g_m|\,c_e)` to :math:`X_p`, with the cosine :math:`c_e` where
+the ray enters layer :math:`m`.  :math:`X_p` is negative on most of a
+branch and positive on a piece that folds back.  The interface coefficients
+include every interface that the ray crosses, once downward and once upward
+where it crosses twice.  The ray leaves the deeper endpoint downward or the
+shallower endpoint upward, and ``endpoint_directions`` shows this.
 
 Outputs
 -------
@@ -1035,9 +1097,12 @@ then contributes :math:`(z_m - D_k)` times its derivative with respect to
 Restrictions
 ------------
 
-- A ray that turns is traced only between two endpoints in one layer with a
-  gradient, without interactions.  Other itineraries whose ray would have
-  to turn give NaN outputs and a ``failure_reason``.
+- A ray that turns is traced only for the direct wave, with one turning
+  point.  Other itineraries whose ray would have to turn give NaN outputs
+  and a ``failure_reason``.  A ray with more than one turning point, in a
+  low-velocity channel, is not traced.
+- The sensitivities of a ray that turns in another layer are not available.
+  Its sensitivity record is invalid and gives the reason.
 - ``first_arrival=True`` raises a ``ValueError`` for a model with
   gradients.
 - A head wave cannot run along a layer with a gradient.  Such an itinerary

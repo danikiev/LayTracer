@@ -257,14 +257,15 @@ def _thin(path: np.ndarray, tolerance: float, stretch: float = 1.0) -> np.ndarra
 
 
 def _turning_point(path: np.ndarray, interfaces: np.ndarray, tolerance: float):
-    """Deepest point of a path when it lies inside a layer, else None."""
-    deepest = int(np.argmax(path[:, 1]))
-    if deepest == 0 or deepest == len(path) - 1:
-        return None
-    depth = path[deepest, 1]
-    if np.any(np.abs(interfaces - depth) <= tolerance):
-        return None
-    return [_r(path[deepest, 0]), _r(depth)]
+    """Deepest or shallowest point of a path when it lies inside a layer, else None."""
+    for index in (int(np.argmax(path[:, 1])), int(np.argmin(path[:, 1]))):
+        if index == 0 or index == len(path) - 1:
+            continue
+        depth = path[index, 1]
+        if np.any(np.abs(interfaces - depth) <= tolerance):
+            continue
+        return [_r(path[index, 0]), _r(depth)]
+    return None
 
 
 def _layers(vel_df: pd.DataFrame, vel_type: str, z_bottom: float) -> list:
@@ -322,9 +323,13 @@ def _fields(result, order: np.ndarray) -> dict:
                 None if not np.all(np.isfinite(values[k])) else [_r(v) for v in values[k]]
                 for k in order
             ]
+    if getattr(result, "turning_layers", None) is not None:
+        fields["layer"] = [int(result.turning_layers[k]) for k in order]
     if result.diagnostics is not None:
         diagnostics = [result.diagnostics[k] for k in order]
-        q = [None if d is None else _r(d.final_q) for d in diagnostics]
+        # A turning ray has q = inf: its largest velocity is 1/p itself.
+        q = [None if d is None else "inf" if d.final_q == np.inf else _r(d.final_q)
+             for d in diagnostics]
         if any(value is not None for value in q):
             fields["q"] = q
         fields["method"] = [None if d is None else d.method for d in diagnostics]
@@ -454,8 +459,9 @@ var depthsVary=D.receivers.some(function(r){return Math.abs(r[1]-D.receivers[0][
 var ROWS=[
  ["T","travel_times (s)",function(v){return fix(v,4);}],
  ["p","ray_parameters (s/m)",function(v){return sci(v,4);}],
- ["q","diagnostics.final_q",function(v){return sci(v,4);}],
+ ["q","diagnostics.final_q",function(v){return v==="inf"?"\u221e":sci(v,4);}],
  ["dirs","endpoint_directions",function(v){return v?dsign(v[0])+", "+dsign(v[1]):"NaN";}],
+ ["layer","turning_layers",function(v){return fin(v)?(v<0?MINUS+"1":String(v)):"NaN";}],
  ["cos","endpoint_cosines",function(v){return v?fix(v[0],4)+", "+fix(v[1],4):"NaN";}],
  ["xp","doffset_dray_parameter (m\u00b2/s)",function(v){return sci(v,4);}],
  ["L","spreading",function(v){return sci(v,4);}],

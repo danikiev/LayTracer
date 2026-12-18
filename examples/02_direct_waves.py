@@ -65,12 +65,11 @@ def paper_axes(ax, xticks, yticks):
 #
 # The farther the receiver, the more horizontally the ray leaves the source.
 # At the offset :math:`X_\infty`, the ray is horizontal at the source. Beyond
-# :math:`X_\infty`, the ray would have to leave the source downward, turn
-# below it and then cross the layers above. LayTracer traces a ray that turns
-# only when both endpoints are in the layer where it turns (see
-# :ref:`gradient-layers`), so the explorer gives the reason instead.
-# :math:`X_\infty` is the sum of the offsets of the legs with :math:`p = 1/v`
-# at the source.
+# :math:`X_\infty`, the ray leaves the source downward, turns a little below
+# it and then crosses the layers above (see :ref:`gradient-layers`). The
+# table then gives the row of the layer in which the ray turns in
+# ``turning_layers``. :math:`X_\infty` is the sum of the offsets of the legs
+# with :math:`p = 1/v` at the source.
 #
 # .. only:: latex
 #
@@ -105,7 +104,7 @@ line = lt.trace_rays(
     deep_source, surface(x_line), gradient_df, verbose=False,
     requested=["travel_times", "rays", "ray_parameters", "diagnostics",
                "endpoint_directions", "endpoint_cosines", "doffset_dray_parameter",
-               "spreading"],
+               "spreading", "turning_layers"],
 )
 lt.plot.ray_explorer(gradient_df, deep_source, surface(x_line), {"Direct wave": line},
                      markers={"X\u221e": x_limit}, presets=offsets_16,

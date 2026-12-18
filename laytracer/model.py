@@ -340,6 +340,51 @@ def _add_gradients(
         setattr(stack, f"g{name}", g)
 
 
+def _gradient_keys(stack: LayerStack, valid, phase: str) -> dict:
+    """Velocity-gradient keys of a solver segment; none for a model without gradients.
+
+    'v_bottom' and 'g' are the velocity at the bottom of each layer and the
+    gradient of *phase*; 'vp_bottom' and 'vs_bottom' serve the interface
+    coefficients.
+    """
+    if stack.gp is None:
+        return {}
+    p_wave = velocity_key(phase) == "Vp"
+    return {
+        "v_bottom": (stack.vp_bottom if p_wave else stack.vs_bottom)[valid],
+        "g": (stack.gp if p_wave else stack.gs)[valid],
+        "vp_bottom": stack.vp_bottom[valid],
+        "vs_bottom": stack.vs_bottom[valid],
+    }
+
+
+def _segment_between(
+    ma: ModelArrays,
+    start_z: float,
+    end_z: float,
+    phase: str,
+) -> dict | None:
+    """Build one monotonic solver segment."""
+    stack = build_layer_stack(ma, start_z, end_z)
+    valid = stack.h > 1e-9
+    if not np.any(valid):
+        return None
+    velocity = stack.v(velocity_key(phase))
+    return {
+        "h": stack.h[valid],
+        "v": velocity[valid],
+        "vp": stack.vp[valid],
+        "vs": stack.vs[valid],
+        "rho": stack.rho[valid] if stack.rho is not None else None,
+        "qp": stack.qp[valid] if stack.qp is not None else None,
+        "qs": stack.qs[valid] if stack.qs is not None else None,
+        "phase": phase,
+        "start_z": start_z,
+        "end_z": end_z,
+        **_gradient_keys(stack, valid, phase),
+    }
+
+
 # Backward-compatible alias
 build_layer_stack_fast = build_layer_stack
 

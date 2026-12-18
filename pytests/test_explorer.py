@@ -99,6 +99,35 @@ def test_ray_explorer_gives_the_reason_where_a_wave_has_no_ray():
     assert wave["fields"]["dirs"][1] == [1.0, -1.0]
 
 
+def test_ray_explorer_marks_a_ray_that_turns_above_its_endpoints():
+    # The velocity decreases with depth down to 1000 m, so a ray between two
+    # deeper endpoints can turn above them, in the first layer.
+    model = pd.DataFrame(
+        {
+            "Depth": [0.0, 1000.0],
+            "Vp": [4000.0, 2000.0],
+            "Vs": [2300.0, 1150.0],
+            "Rho": [2200.0, 2300.0],
+            "dVp_dz": [-2.0, 0.0],
+            "dVs_dz": [-1.15, 0.0],
+        }
+    )
+    source = np.array([0.0, 0.0, 1500.0])
+    receivers = np.column_stack([[500.0, 3000.0], [0.0, 0.0], [1200.0, 1200.0]])
+    result = lt.trace_rays(source, receivers, model, requested=REQUESTED + ["turning_layers"],
+                           verbose=False)
+    assert result.turning_layers.tolist() == [-1, 0]
+
+    wave = lt.plot.ray_explorer(model, source, receivers, result).data["waves"][0]
+
+    assert wave["fields"]["layer"] == [-1, 0]
+    assert wave["turn"][0] is None
+    assert 0.0 < wave["turn"][1][1] < 1000.0
+    assert wave["fields"]["dirs"][1] == [-1.0, 1.0]
+    assert wave["fields"]["method"] == ["q_newton", "turning"]
+    assert wave["fields"]["q"][1] == "inf"
+
+
 def test_ray_explorer_shows_up_to_four_waves():
     model = _two_layers()
     source = np.array([0.0, 0.0, 600.0])

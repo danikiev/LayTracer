@@ -280,12 +280,14 @@ def test_continuous_interfaces_transmit_fully():
 # -- No ray -------------------------------------------------------------------
 
 def test_itineraries_without_a_ray_give_nan_and_a_reason():
-    split = _linear_model([0.0, 1500.0, 2600.0])
+    # Fang and Chen's model has gaps between the branches of the direct wave,
+    # where no ray of the direct wave exists, also no turning ray (#29).
     cases = [
-        # Beyond the largest offset of the ray without a turning point.
-        (split, [0.0, 0.0, 2000.0], [4000.0, 0.0, 0.0], {}, "largest offset"),
-        # An arc that would turn below its layer.
-        (split, [0.0, 0.0, 2500.0], [5000.0, 0.0, 1600.0], {}, "turns outside"),
+        # Beyond the largest offset of the ray without a turning point, and
+        # beyond the end of the branch that turns in the layer 400-500 m.
+        (_fang_chen_figure9(), [0.0, 0.0, 450.0], [2000.0, 0.0, 0.0], {}, "largest offset"),
+        # An arc that would turn below its layer, in the gap 617.7-715.5 m.
+        (_fang_chen_figure9(), [0.0, 0.0, 10.0], [650.0, 0.0, 0.0], {}, "turns outside"),
         # The reflection at 500 m of Fang and Chen's model exists up to 2479.2 m.
         (_fang_chen_figure9(), [0.0, 0.0, 10.0], [2479.3, 0.0, 0.0],
          {"reflection": [(500.0, "P")]}, "2479.165"),
@@ -475,7 +477,9 @@ SENSITIVITY_MODEL = pd.DataFrame({
             laytracer.Interaction(400.0, "transmit", "SV"),
             laytracer.Interaction(1000.0, "reflect", "SV")))}),
         ([0.0, 0.0, 450.0], [300.0, 100.0, 650.0], {}),
-        ([0.0, 0.0, 640.0], [1300.0, 0.0, 600.0], {}),
+        # At 700 m the arc that turns in its layer arrives first; at larger
+        # offsets a ray that turns below 700 m arrives earlier (#29).
+        ([0.0, 0.0, 640.0], [700.0, 0.0, 600.0], {}),
         ([0.0, 0.0, 500.0], [800.0, 0.0, 500.0], {}),
         ([5.0, 5.0, 420.0], [5.0, 5.0, 690.0], {}),
     ],
