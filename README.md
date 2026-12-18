@@ -519,6 +519,7 @@ Test modules:
 - `test_sensitivity.py` — analytic traveltime and ray-parameter derivatives
 - `test_generalized.py` — generalized layered-media validation cases
 - `test_homogeneous_equivalence.py` — homogeneous-medium equivalence checks
+- `test_gradient_layers.py` — layers with a velocity gradient against closed forms: arcs, rays without a solution, outputs and sensitivities
 - `test_plot.py` — plotting helpers and visualisation options
 - `test_explorer.py` — interactive ray explorer: its data, missing rays and HTML page
 - `test_symmetry.py` — reciprocity and physical consistency checks
@@ -558,6 +559,7 @@ LayTracer/
 │   ├── test_sensitivity.py
 │   ├── test_generalized.py
 │   ├── test_homogeneous_equivalence.py
+│   ├── test_gradient_layers.py
 │   ├── test_plot.py
 │   ├── test_explorer.py
 │   └── test_symmetry.py
