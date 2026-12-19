@@ -541,7 +541,7 @@ Test modules:
 - `test_generalized.py` — generalized layered-media validation cases
 - `test_homogeneous_equivalence.py` — homogeneous-medium equivalence checks
 - `test_gradient_layers.py` — layers with a velocity gradient against closed forms: arcs, rays without a solution, outputs and sensitivities
-- `test_turning_rays.py` — rays of the direct wave that turn in gradient layers: branches, triplications, all rays of a pair, KMAH indices and edges
+- `test_turning_rays.py` — rays of the direct wave that turn in gradient layers: branches, triplications, all rays of a pair, KMAH indices, edges and sensitivities
 - `test_interface_waves.py` — waves along interfaces, first arrivals and low-velocity channels in gradient models
 - `test_plot.py` — plotting helpers and visualisation options
 - `test_explorer.py` — interactive ray explorer: its data, missing rays and HTML page

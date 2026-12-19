@@ -1,5 +1,6 @@
 """Turning rays of the direct wave in layers with velocity gradients (#29)."""
 
+import dataclasses
 import math
 from decimal import Decimal, getcontext
 
@@ -639,3 +640,238 @@ def test_kmah_and_edges_match_a_dense_scan():
                     assert abs(result.diagnostics[k].branch_edge_distance - expected) < 1e-3
                     checked += 1
     assert checked > 100
+
+
+# -- Sensitivities -----------------------------------------------------------
+
+# One branch with two folds: three rays reach the offsets between them.
+TRIPLICATION = _model([0, 1000, 2000], [2000, 2300, 5500], [0.0, 3.0, 0.0])
+# The velocity decreases with depth: the rays turn above the endpoints.
+INVERTED = _model([0, 400, 900, 1300], [3600, 3400, 2600, 2900], [0.0, -1.2, -0.4, 0.0])
+
+
+@pytest.mark.parametrize("model, source, receiver, phase, layers", [
+    (FANG_CHEN, [0.0, 0.0, 10.0], [1800.0, 0.0, 0.0], "P", [2, 4]),
+    (FANG_CHEN, [20.0, -30.0, 10.0], [1700.0, 600.0, 0.0], "SV", [2, 4]),
+    (FANG_CHEN, [0.0, 0.0, 450.0], [1500.0, 0.0, 0.0], "P", [4]),
+    (FANG_CHEN, [0.0, 0.0, 0.0], [1200.0, 900.0, 450.0], "P", [4]),
+    (TRANSITION, [0.0, 0.0, 100.0], [5000.0, 0.0, 0.0], "P", [1, 2]),
+    (WAVEGUIDE, [0.0, 0.0, 100.0], [3500.0, 0.0, 0.0], "P", [2]),
+    (TRIPLICATION, [0.0, 0.0, 0.0], [3560.0, 0.0, 0.0], "P", [1, 1, 1]),
+    (INVERTED, [0.0, 0.0, 1100.0], [1500.0, 0.0, 1250.0], "P", [1]),
+    (INVERTED, [0.0, 0.0, 700.0], [1600.0, 1200.0, 1200.0], "SH", [1]),
+    (INVERTED, [0.0, 0.0, 1350.0], [3000.0, 0.0, 1000.0], "P", [1, 1]),
+], ids=["two_branches", "S", "source_inside", "receiver_inside", "backward", "waveguide",
+        "folds", "above", "above_inside", "above_folds"])
+def test_sensitivities_match_differences(model, source, receiver, phase, layers):
+    """Every derivative of every turning ray of the pair, against 5-point differences."""
+    base = _all_rays(source, receiver, model, source_phase=phase,
+                     requested=ALL_OUTPUTS + ["sensitivities"])
+    speed, slope = ("Vp", "dVp_dz") if phase == "P" else ("Vs", "dVs_dz")
+    tops = model["Depth"].to_numpy()
+    bottoms = np.append(tops[1:], np.inf)
+    turning = [k for k, d in enumerate(base.diagnostics) if d.method == "turning"]
+    assert sorted(base.turning_layers[turning]) == layers
+    for k in turning:
+        record, layer, p0 = base.sensitivities[k], base.turning_layers[k], base.ray_parameters[k]
+        assert record.valid and record.ray_parameter == p0
+        assert record.doffset_dray_parameter == pytest.approx(base.doffset_dray_parameter[k],
+                                                              rel=1e-12)
+
+        def trace(frame, ends):
+            """The same ray in a changed problem: the one with the closest ray parameter."""
+            result = _all_rays(*ends, frame, source_phase=phase,
+                               requested=["travel_times", "ray_parameters", "turning_layers"])
+            same = np.flatnonzero(result.turning_layers == layer)
+            near = same[np.argmin(np.abs(result.ray_parameters[same] - p0))]
+            return np.array([result.travel_times[near], result.ray_parameters[near]])
+
+        def check(dtime, dparameter, changed, step, label):
+            one, two = changed(step) - changed(-step), changed(2.0 * step) - changed(-2.0 * step)
+            numeric = (8.0 * one - two) / (12.0 * step)
+            assert dtime == pytest.approx(numeric[0], rel=1e-6, abs=1e-12), label
+            assert dparameter == pytest.approx(numeric[1], rel=1e-6, abs=1e-16), label
+
+        def model_change(column, row):
+            def changed(step):
+                frame = model.copy()
+                frame.loc[row, column] += step
+                return trace(frame, (source, receiver))
+            return changed
+
+        def endpoint_change(end, axis):
+            def changed(step):
+                ends = np.array([source, receiver])
+                ends[end, axis] += step
+                return trace(model, ends)
+            return changed
+
+        name = speed.lower()
+        z_turn = tops[layer] + (1.0 / p0 - model[speed][layer]) / model[slope][layer]
+        span = [min(source[2], receiver[2], z_turn), max(source[2], receiver[2], z_turn)]
+        for j, row in enumerate(getattr(record, f"{name}_layer_indices")):
+            check(getattr(record, f"dtravel_time_d{name}")[j],
+                  getattr(record, f"dray_parameter_d{name}")[j],
+                  model_change(speed, row), 0.01, (speed, row))
+            # The step of the gradient changes the velocity on the ray by 0.01 m/s.
+            reach = np.max(np.clip(span, tops[row], bottoms[row]) - tops[row])
+            check(getattr(record, f"dtravel_time_d{name}_gradient")[j],
+                  getattr(record, f"dray_parameter_d{name}_gradient")[j],
+                  model_change(slope, row), 0.01 / reach, (slope, row))
+        for j, row in enumerate(record.interface_indices):
+            check(record.dtravel_time_dinterface_depths[j],
+                  record.dray_parameter_dinterface_depths[j],
+                  model_change("Depth", row), 0.01, ("Depth", row))
+        for end, name in enumerate(("source", "receiver")):
+            for axis in range(3):
+                check(getattr(record, f"dtravel_time_d{name}")[axis],
+                      getattr(record, f"dray_parameter_d{name}")[axis],
+                      endpoint_change(end, axis), 0.01, (name, axis))
+    # trace_rays returns the record of the earliest ray.
+    first = _trace(source, receiver, model, source_phase=phase,
+                   requested=["travel_times", "sensitivities"]).sensitivities[0]
+    for field in dataclasses.fields(first):
+        np.testing.assert_array_equal(getattr(first, field.name),
+                                      getattr(base.sensitivities[0], field.name))
+
+
+def test_sensitivities_satisfy_the_scaling_laws():
+    """Three exact identities for all rays of random models, also at the interfaces they miss.
+
+    The time T and the ray parameter p do not change if the whole problem
+    moves down.  If all lengths grow by a factor, T grows by it and p does
+    not change; the gradients fall by it.  If all velocities grow by a
+    factor, T and p fall by it.
+    """
+    rng = np.random.default_rng(41)
+    turning = 0
+    for _ in range(8):
+        model = _random_model(rng)
+        depths, v, g = (model[c].to_numpy() for c in ("Depth", "Vp", "dVp_dz"))
+        for z1, z2 in (rng.uniform(0.0, depths[1], 2), rng.uniform(0.0, depths[-1], 2)):
+            for X in rng.uniform(100.0, 9000.0, 20):
+                source, receiver = np.array([40.0, 30.0, z1]), np.array([40.0 + X, 30.0, z2])
+                result = _all_rays(source, receiver, model, requested=[
+                    "travel_times", "ray_parameters", "diagnostics", "sensitivities"])
+                for k, record in enumerate(result.sensitivities):
+                    assert record.valid
+                    turning += result.diagnostics[k].method == "turning"
+                    for name, value, power in (("travel_time", result.travel_times[k], 1.0),
+                                               ("ray_parameter", result.ray_parameters[k], 0.0)):
+                        dv, dg, dz = np.zeros((3, len(model)))
+                        dv[record.vp_layer_indices] = getattr(record, f"d{name}_dvp")
+                        dg[record.vp_layer_indices] = getattr(record, f"d{name}_dvp_gradient")
+                        dz[record.interface_indices] = getattr(record, f"d{name}_dinterface_depths")
+                        # The first row moves the velocity line of the first layer.
+                        dz[0] = -g[0] * dv[0]
+                        d_src, d_rcv = (getattr(record, f"d{name}_d{end}")
+                                        for end in ("source", "receiver"))
+                        for terms in (
+                            [*dz, d_src[2], d_rcv[2]],
+                            [*(depths * dz), *(-g * dg), *(source * d_src), *(receiver * d_rcv),
+                             -power * value],
+                            [*(v * dv), *(g * dg), value],
+                        ):
+                            assert abs(math.fsum(terms)) <= 1e-11 * np.max(np.abs(terms))
+    assert turning > 100
+
+
+@pytest.mark.parametrize("tops", [[0.0, 2000.0], [0.0, 1000.0, 2000.0],
+                                  [0.0, 700.0, 1400.0, 2100.0]])
+@pytest.mark.parametrize("z1, z2", [(0.0, 0.0), (1800.0, 300.0), (300.0, 1800.0), (1200.0, 1150.0)])
+def test_split_medium_sensitivities_equal_those_of_the_arc(tops, z1, z2):
+    """v = v0 + g z in one layer and split into layers, also where a ray turns at an interface.
+
+    The same change of all velocity lines is a change of v0, and the same
+    change of all gradients is a change of g.  Moving an interface along the
+    common velocity line has no effect.
+    """
+    v0, g = 1500.0, 0.5
+
+    def record(depths, X):
+        depths = np.array(depths)
+        model = pd.DataFrame({"Depth": depths, "Vp": v0 + g * depths, "Vs": 1000.0, "Rho": 2500.0,
+                              "dVp_dz": g, "dVs_dz": 0.0})
+        result = _all_rays([0.0, 0.0, z1], [X, 0.0, z2], model,
+                           requested=["travel_times", "sensitivities"])
+        assert len(result.travel_times) == 1 and result.sensitivities[0].valid
+        return result.sensitivities[0]
+
+    # Offsets of the rays that turn at the interfaces and at the deeper endpoint.
+    ends = v0 + g * np.array([z1, z2])
+    special = [np.sum(np.sqrt(np.maximum((v0 + g * z) ** 2 - ends ** 2, 0.0))) / g
+               for z in [*tops, z1, z2] if z >= max(z1, z2)]
+    offsets = [*np.linspace(100.0, 11000.0, 8),
+               *(X * (1.0 + d) for X in special for d in (0.0, 1e-13, -1e-9, 1e-9) if X > 0.0)]
+    tops = np.array(tops)
+    for X in offsets:
+        arc, split = record([0.0], X), record(tops, X)
+        for name in ("travel_time", "ray_parameter"):
+            dv, dg, dz = np.zeros((3, len(tops)))
+            dv[split.vp_layer_indices] = getattr(split, f"d{name}_dvp")
+            dg[split.vp_layer_indices] = getattr(split, f"d{name}_dvp_gradient")
+            dz[split.interface_indices] = getattr(split, f"d{name}_dinterface_depths")
+            scale = np.sum(np.abs(dv))
+            assert abs(np.sum(dv) - getattr(arc, f"d{name}_dvp")[0]) < 1e-10 * scale
+            assert (abs(np.sum(dg + tops * dv) - getattr(arc, f"d{name}_dvp_gradient")[0])
+                    < 1e-10 * np.sum(np.abs(dg) + tops * np.abs(dv)))
+            assert np.max(np.abs(dz + g * dv)[1:]) < 1e-12 * scale
+            for end in ("source", "receiver"):
+                np.testing.assert_allclose(getattr(split, f"d{name}_d{end}"),
+                                           getattr(arc, f"d{name}_d{end}"), rtol=1e-10,
+                                           atol=1e-10 * g * scale)
+
+
+def test_sensitivities_continue_across_the_junction():
+    """The derivatives before, at and after X_inf, where dX/dp changes its sign at infinity.
+
+    There, the ray is horizontal at the source, and p = 1/v depends only on
+    the velocity v = V + g (z - D) at the source, 50 m below the layer top.
+    """
+    branch = direct_branches(ModelArrays.from_dataframe(FANG_CHEN), 450.0, 0.0, "P")[0]
+    x_inf = branch.pieces()[0][2]
+    before, at, after = (
+        _trace([0.0, 0.0, 450.0], [X, 0.0, 0.0], FANG_CHEN,
+               requested=["travel_times", "sensitivities"]).sensitivities[0]
+        for X in (x_inf * (1.0 - 1e-9), x_inf, x_inf * (1.0 + 1e-9)))
+    assert before.doffset_dray_parameter > 0.0 > after.doffset_dray_parameter
+    dp_dv = -1.0 / (2850.0 + 1.5 * 50.0) ** 2
+    for record in (before, at, after):
+        np.testing.assert_array_equal(record.vp_layer_indices, [0, 1, 2, 3, 4])
+        np.testing.assert_array_equal(record.interface_indices, [1, 2, 3, 4])
+        for name, value in (
+            ("dvp", [0.0, 0.0, 0.0, 0.0, dp_dv]),
+            ("dvp_gradient", [0.0, 0.0, 0.0, 0.0, 50.0 * dp_dv]),
+            ("dinterface_depths", [0.0, 0.0, 0.0, -1.5 * dp_dv]),
+            ("dsource", [0.0, 0.0, 1.5 * dp_dv]), ("dreceiver", [0.0, 0.0, 0.0]),
+        ):
+            np.testing.assert_allclose(getattr(record, f"dray_parameter_{name}"), value,
+                                       rtol=1e-7, atol=-1e-7 * dp_dv)
+            np.testing.assert_allclose(getattr(record, f"dtravel_time_{name}"),
+                                       getattr(at, f"dtravel_time_{name}"), rtol=1e-7, atol=1e-12)
+
+
+def test_sensitivities_at_a_fold():
+    """At a fold, dX/dp is zero and the record is invalid; 1 mm from it, the record is accurate."""
+    branch = direct_branches(ModelArrays.from_dataframe(TRIPLICATION), 0.0, 0.0, "P")[0]
+    (_, _, _, x_far), (_, _, _, x_near), _ = branch.pieces()
+    for x_fold, inside in ((x_far, -1e-3), (x_near, 1e-3)):
+        at_fold = _all_rays([0.0, 0.0, 0.0], [x_fold, 0.0, 0.0], TRIPLICATION,
+                            requested=["travel_times", "sensitivities"])
+        invalid = [record for record in at_fold.sensitivities if not record.valid]
+        assert len(invalid) == 1 and "fold" in invalid[0].reason
+        near_fold = _all_rays([0.0, 0.0, 0.0], [x_fold + inside, 0.0, 0.0], TRIPLICATION,
+                              requested=["ray_parameters", "travel_times", "diagnostics",
+                                         "sensitivities"])
+        pair = [k for k, d in enumerate(near_fold.diagnostics)
+                if abs(d.branch_edge_distance - 1e-3) < 1e-6]
+        assert len(pair) == 2
+        for k in pair:
+            # The ray goes down through 1000 m at 2000 m/s, turns, and comes up.
+            p, record = near_fold.ray_parameters[k], near_fold.sensitivities[k]
+            c, c_e = math.sqrt(1.0 - (2000.0 * p) ** 2), math.sqrt(1.0 - (2300.0 * p) ** 2)
+            x_p = 2.0 * 1000.0 * 2000.0 / c ** 3 - 2.0 / (3.0 * p ** 2 * c_e)
+            assert record.valid
+            assert record.dtravel_time_dvp[0] == pytest.approx(-1.0 / (2000.0 * c), rel=1e-12)
+            assert record.dray_parameter_dvp[0] == pytest.approx(-2000.0 * p / (c ** 3 * x_p),
+                                                                 rel=1e-9)

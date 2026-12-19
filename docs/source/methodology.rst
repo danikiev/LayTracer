@@ -412,7 +412,9 @@ arrival, or reaches critical incidence is outside this linearization, and
 the derivatives themselves do not detect it.  A sensitivity record is marked
 invalid, with a reason, only when the solved ray cannot be differentiated:
 its ray parameter is not finite, a leg is at or beyond critical incidence,
-or :math:`X_p` is not positive and finite.  Near-critical rays, whose
+or :math:`X_p` is not positive and finite.  A ray that turns in a layer with a
+velocity gradient can have a negative :math:`X_p`, and only :math:`X_p = 0`
+makes its record invalid.  Near-critical rays, whose
 linearization holds only for small perturbations, can be identified with the
 ``criticality_margin`` and ``conditioning`` fields of
 :class:`~laytracer.SolveDiagnostics`.
@@ -1204,6 +1206,33 @@ time and :math:`-g_k M_0` to the offset of each leg in the layer, besides
 the change of the leg lengths.  The arc of `Two endpoints in one layer`_ has
 closed-form derivatives.
 
+A ray that turns in another layer has one more leg: the arc from the depth
+where it enters layer :math:`m` to the turning point and back.  The turning
+point moves with the velocity, and :math:`M_0` has no finite value up to it.
+The derivatives of the offset :math:`X_a` and the intercept time
+:math:`\tau_a = T_a - p X_a` of the arc replace the four integrals.  With the
+last terms of `Rays that turn in another layer`_,
+
+.. math::
+   X_a = \frac{2 u c_e}{|g_m|}, \qquad
+   \tau_a = \frac{2\,(\operatorname{atanh} c_e - c_e)}{|g_m|},
+
+they are
+
+.. math::
+   J_0 = \frac{2 c_e}{|g_m|\,v_e}, \quad
+   M_0 = -\frac{2 p v_e}{|g_m|\,c_e}, \quad
+   J_1 = \frac{\tau_a}{g_m}, \quad
+   M_1 = -\frac{X_a}{g_m\,p}.
+
+The rules above then hold, with the depth where the ray enters layer
+:math:`m` as :math:`z_t`.  The derivatives are valid while the turning point
+stays in its layer.  At a fold, :math:`X_p = 0`: the ray parameter has no
+derivatives, and the record is invalid.  Towards a fold, the derivatives of
+:math:`p` grow without limit, and those of the time stay finite.  Near it, the
+linear prediction of :math:`p` holds only for changes that shift the offset at
+fixed :math:`p` by much less than ``branch_edge_distance``.
+
 :class:`~laytracer.RaySensitivity` gives the derivatives with respect to the
 gradients in ``dtravel_time_dvp_gradient`` and
 ``dray_parameter_dvp_gradient``, and the same for ``dVs_dz``.  For a layer
@@ -1219,8 +1248,6 @@ Restrictions
   and a ``failure_reason``.  A ray that turns between two interactions,
   such as a free-surface multiple of a diving wave, is not traced.  Nor is
   a ray with more than one turning point (see `Channels`_).
-- The sensitivities of a ray that turns in another layer are not available.
-  Its sensitivity record is invalid and gives the reason.
 - A wave along an interface where the velocity on the side with
   :math:`v_i` increases away from the interface raises a ``ValueError``.
 - :meth:`~laytracer.TravelTimeApproximator.fit` raises a ``ValueError`` for

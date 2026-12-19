@@ -34,6 +34,7 @@ from .sensitivity import (
     _empty_sensitivity,
     compute_head_wave_sensitivity,
     compute_ray_sensitivity,
+    compute_turning_ray_sensitivity,
 )
 from .solver import (
     SolveDiagnostics,
@@ -834,7 +835,7 @@ def _direct_rays(
             if res.diagnostics is not None else None
         )
         sensitivity = (
-            _empty_sensitivity(False, "Sensitivities of turning rays are not available yet.")
+            compute_turning_ray_sensitivity(ma, src, rcv, branch, s)
             if need_sensitivities else None
         )
         rays.append(((
@@ -1870,8 +1871,7 @@ def trace_rays(
     diagnostics counts these rays, ``turning_layers`` gives the layer in
     which the returned ray turns, and :func:`trace_all_direct_rays` returns
     all of them. Where no ray exists, for example in a shadow zone, the
-    outputs are NaN. The sensitivities of a turning ray are not available
-    yet: its sensitivity record is invalid and gives the reason.
+    outputs are NaN.
 
     Where the rays of a branch fold back, they touch a caustic. A ray that
     turns in another layer has touched one if :math:`X_p > 0`, and its
@@ -1886,7 +1886,9 @@ def trace_rays(
     caustic and where a ray grazes an interface. ``branch_edge_distance``
     in the diagnostics gives the offset distance from the ray to the nearest
     such edge of its family of rays; the junction where a turning ray
-    continues the ray without a turning point is not an edge.
+    continues the ray without a turning point is not an edge. At a fold,
+    :math:`X_p = 0` and the sensitivity record is invalid; towards it, the
+    derivatives of the ray parameter grow without limit.
 
     In a model with gradients, a wave runs along an interface on the side
     with the larger velocity :math:`v_i` at the interface, or on the side
