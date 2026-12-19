@@ -44,14 +44,15 @@ def surface(x):
 # at 10 m depth, and the receivers are at the surface.
 #
 # The explorer below shows the direct wave and the waves along the interfaces
-# at 100, 300 and 500 m. The direct wave is the earliest ray that does not run
-# along an interface, and ``turning_layers`` gives the row of the layer in
-# which it turns. Move the slider or press *Play*: with growing offset, the
-# ray turns in layer 1, then in layer 3 and then in layer 5, and in each layer
-# it turns deeper and deeper. Between 618 and 715 m, and beyond 2479 m, no
-# branch reaches the receiver, and only waves along interfaces arrive. The last
-# three buttons go to the rays of Figure 14 of :cite:t:`FangChen2019`. The
-# function ``offset`` gives their offsets, and the next section explains it.
+# at 100, 300 and 500 m. The direct wave is the earliest ray that neither
+# reflects nor runs along an interface, and ``turning_layers`` gives the row of
+# the layer in which it turns. Move the slider or press *Play*: with growing
+# offset, the ray turns in layer 1, then in layer 3 and then in layer 5, and in
+# each layer it turns deeper and deeper. Between 618 and 715 m, and beyond
+# 2479 m, the direct wave has no ray, and the table shows NaN. The text after
+# the explorer explains why. The last three buttons go to the rays of Figure 14
+# of :cite:t:`FangChen2019`. The function ``offset`` gives their offsets, and
+# the next section explains it.
 #
 # .. only:: latex
 #
@@ -107,6 +108,35 @@ for z in (100.0, 300.0, 500.0):
         requested=shown, verbose=False)
 lt.plot.ray_explorer(vel_df, source, surface(x_line), waves,
                      presets=[300.0, 1000.0, *x_turns], start=x_turns[1])
+
+###############################################################################
+# At some offsets, the direct wave has no ray, and its outputs are NaN. Direct
+# rays reach only these offsets:
+#
+# =======================  ==============
+# Direct ray               Offsets
+# =======================  ==============
+# Goes up without turning  0 to 95 m
+# Turns in layer 1         95 to 618 m
+# Turns in layer 3         715 to 2059 m
+# Turns in layer 5         1604 to 2479 m
+# =======================  ==============
+#
+# The two ranges without a direct ray are shadow zones, with different causes:
+#
+# * **618 to 715 m**: the velocity jumps from 2200 to 2400 m/s at 100 m, is
+#   constant in layer 2, and jumps to 2600 m/s at 200 m. A ray can only turn
+#   where the velocity increases gradually, so no ray turns at a velocity
+#   between 2200 and 2600 m/s. The rays that would do so reflect at 100 or
+#   200 m instead.
+# * **Beyond 2479 m**: rays that go deeper than 500 m do not return from the
+#   half-space. If layer 5 continued downward, this shadow zone would not
+#   exist.
+#
+# Other waves still reach these receivers. The first arrival runs along 100 m
+# in the first shadow zone and along 500 m in the second one, so
+# ``first_arrival=True`` gives a travel time at every receiver. Reflections
+# arrive there too, but the explorer does not show them.
 
 ###############################################################################
 # Rays that turn in the fifth layer
@@ -343,11 +373,12 @@ plt.show()
 # rays to nearer receivers go up without a turning point.
 #
 # The explorer below shows the rays that turn above, in and below the zone. Up
-# to 3678 m, one ray reaches each receiver. There, two more rays appear: one
-# turns at the bottom of the zone, and the other just below it. With growing
-# offset, the ray in the zone turns at smaller and smaller depths. At 7390 m, it
-# meets the ray that turns above the zone, and both disappear. These two offsets
-# are the *edges* of the triplication: there, two branches end. They follow from
+# to 3678 m, one ray reaches each receiver, and the table shows NaN for the
+# other two. At 3678 m, two more rays appear: one turns at the bottom of the
+# zone, and the other just below it. With growing offset, the ray in the zone
+# turns at smaller and smaller depths. At 7390 m, it meets the ray that turns
+# above the zone, and both disappear. These two offsets are the *edges* of the
+# triplication: there, two branches end. They follow from
 # ``branch_edge_distance`` in the diagnostics, the offset distance from a ray to
 # the nearest edge of its branch.
 #
