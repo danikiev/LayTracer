@@ -310,12 +310,11 @@ def test_itineraries_without_a_ray_give_nan_and_a_reason():
     assert np.isfinite(exists.travel_times[0])
 
 
-def test_modes_that_need_turning_rays_raise_value_error():
+def test_restricted_modes_raise_value_error():
     model = _fang_chen_figure9()
     source, receiver = np.array([0.0, 0.0, 10.0]), np.array([1000.0, 0.0, 0.0])
-    with pytest.raises(ValueError, match="first_arrival"):
-        _trace(source, receiver, model, first_arrival=True)
-    with pytest.raises(ValueError, match="head wave"):
+    # Below 400 m the velocity increases away from the interface (#29).
+    with pytest.raises(ValueError, match="increases away"):
         _trace(source, receiver, model,
                itinerary=laytracer.RayItinerary("P", (laytracer.Interaction(400.0, "head", "P"),)))
     with pytest.raises(ValueError, match="gradients"):

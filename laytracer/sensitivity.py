@@ -711,6 +711,8 @@ def compute_head_wave_sensitivity(
     source_phase: str,
     interface_index: int,
     glide_layer: int,
+    glide_velocity: float | None = None,
+    above: bool | None = None,
 ) -> RaySensitivity:
     r"""Differentiate one head wave at fixed horizontal offset.
 
@@ -733,18 +735,32 @@ def compute_head_wave_sensitivity(
     endpoint on the interface takes its depth derivative from the layer on
     the side of the endpoints, where the head wave exists.  Legs in layers
     with a velocity gradient use the integrals of :func:`_leg_integrals`
-    at :math:`p = 1/v_n`; the layer that carries the head wave has a
-    constant velocity.
+    at :math:`p = 1/v_n`.
+
+    In a model with velocity gradients, *glide_velocity* is the velocity
+    :math:`v_n` of the wave at the interface and *above* whether the
+    endpoints lie above it (see :func:`~laytracer.turning.interface_waves`);
+    by default, the wave runs beyond the interface at the velocity of
+    *glide_layer*.  :math:`v_n` is the velocity line of *glide_layer* at the
+    interface, so its derivatives follow from those of that line.  A layer
+    on the side of the endpoints can carry the wave, at the largest velocity
+    of its legs; its legs and the wave then share its derivatives.  At an
+    interface without a velocity jump, the wave runs in the layer beyond
+    it, and the derivatives with respect to the two velocity lines at the
+    interface are one-sided.
     """
     source = np.asarray(source, dtype=np.float64)
     receiver = np.asarray(receiver, dtype=np.float64)
     phase = normalize_phase(source_phase)
     velocities = model.vp if phase == "P" else model.vs
-    v_n = float(velocities[glide_layer])
+    v_n = float(velocities[glide_layer]) if glide_velocity is None else float(glide_velocity)
     p = 1.0 / v_n
     depth = float(model.depths[interface_index])
     # +1 if the endpoints are above the interface, -1 if they are below it.
-    side = 1.0 if glide_layer == interface_index else -1.0
+    if above is None:
+        side = 1.0 if glide_layer == interface_index else -1.0
+    else:
+        side = 1.0 if above else -1.0
     endpoint_layer = interface_index - 1 if side > 0.0 else interface_index
 
     def _legs(z_start, z_end):
@@ -770,12 +786,14 @@ def compute_head_wave_sensitivity(
     if model.has_gradients:
         g = np.array([leg.gradient for leg in legs], dtype=np.float64)
         va, vb, z_top = _leg_tops(legs)
-        ca = np.sqrt((v_n - va) * (v_n + va)) / v_n
-        cb = np.sqrt((v_n - vb) * (v_n + vb)) / v_n
+        # A leg in the layer that carries the wave reaches v_n at the interface.
+        ca = np.sqrt(np.maximum((v_n - va) * (v_n + va), 0.0)) / v_n
+        cb = np.sqrt(np.maximum((v_n - vb) * (v_n + vb), 0.0)) / v_n
         glide_length = max(
             horizontal - float(np.sum(h * (va + vb) / (v_n * (ca + cb)))), 0.0
         )
-        J0, _, J1, _ = _leg_integrals(h, va, vb, g, p, ca, cb)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            J0, _, J1, _ = _leg_integrals(h, va, vb, g, p, ca, cb)
         dtime_dvelocity = np.append(-J0, -glide_length / v_n**2)
         dparameter_dvelocity = np.append(np.zeros(len(legs)), -1.0 / v_n**2)
         dtime_dgradient = np.append(
@@ -810,7 +828,7 @@ def compute_head_wave_sensitivity(
             v_end += float(endpoint_gradients[endpoint_layer]) * (
                 depth - float(model.depths[endpoint_layer])
             )
-    eta_end = float(np.sqrt((v_n - v_end) * (v_n + v_end))) / (v_n * v_end)
+    eta_end = float(np.sqrt(max((v_n - v_end) * (v_n + v_end), 0.0))) / (v_n * v_end)
     interface_indices: list[int] = []
     dtime_interfaces: list[float] = []
     if model.has_gradients:
@@ -825,12 +843,26 @@ def compute_head_wave_sensitivity(
                 interface_indices.append(row)
                 dtime_interfaces.append(dtime_row)
         # The head interface: both legs reach it, and it moves the velocity
-        # line of the layer below it.
+        # line of the layer below it.  A wave in the layer above it runs at
+        # the velocity of that layer at the interface: v_n grows with the
+        # depth of the interface and falls with the depth of the layer top.
+        glide_gradients = model.gradient(phase)
+        glide_gradient = 0.0
+        if glide_layer == interface_index - 1 and glide_gradients is not None:
+            glide_gradient = float(glide_gradients[glide_layer])
         position = int(np.searchsorted(interface_indices, interface_index))
         interface_indices.insert(position, interface_index)
         dtime_interfaces.insert(
-            position, 2.0 * side * eta_end + float(np.sum(np.where(moved, g * J0, 0.0)))
+            position,
+            2.0 * side * eta_end + float(np.sum(np.where(moved, g * J0, 0.0)))
+            - glide_length * glide_gradient / v_n**2,
         )
+        dparameter_interfaces = [0.0] * len(interface_indices)
+        dparameter_interfaces[position] = -glide_gradient / v_n**2
+        if glide_gradient != 0.0 and glide_layer in interface_indices:
+            top = interface_indices.index(glide_layer)
+            dtime_interfaces[top] += glide_length * glide_gradient / v_n**2
+            dparameter_interfaces[top] = glide_gradient / v_n**2
         source_eta = eta_start[0] if source_legs else eta_end
         receiver_eta = eta_end_legs[-1] if receiver_legs else eta_end
     else:
@@ -851,6 +883,7 @@ def compute_head_wave_sensitivity(
                 dtime_interfaces.append(float(np.sum(thickness_coeff * c / v)))
         source_eta = c[0] / v[0] if source_legs else eta_end
         receiver_eta = c[-1] / v[-1] if receiver_legs else eta_end
+        dparameter_interfaces = [0.0] * len(interface_indices)
 
     if horizontal > 1e-12:
         ux, uy = delta[0] / horizontal, delta[1] / horizontal
@@ -866,7 +899,7 @@ def compute_head_wave_sensitivity(
         dray_parameter_dvs=dparameter_dvs,
         interface_indices=np.asarray(interface_indices, dtype=np.int64),
         dtravel_time_dinterface_depths=np.asarray(dtime_interfaces, dtype=np.float64),
-        dray_parameter_dinterface_depths=np.zeros(len(interface_indices)),
+        dray_parameter_dinterface_depths=np.asarray(dparameter_interfaces, dtype=np.float64),
         dtravel_time_dsource=np.array([-p * ux, -p * uy, -side * source_eta]),
         dtravel_time_dreceiver=np.array([p * ux, p * uy, -side * receiver_eta]),
         dray_parameter_dsource=np.zeros(3),

@@ -213,12 +213,12 @@ plt.show()
 # source. Their first arrival approaches the arrival of the turning ray as
 # the layers get thinner.
 #
-# In a model with gradient layers, ``first_arrival=True`` raises a
-# ``ValueError``. Here, the first arrival of the gradient model is the earlier
-# of the direct wave and the head wave along the basement top. The head wave
-# can have legs in gradient layers, and it arrives first beyond 3.6 km. The
-# legs of the reflection from the basement top also cross the gradient layer.
-# Like the direct wave, the reflection exists only up to 5.4 km.
+# In the gradient model, ``first_arrival=True`` returns the earliest of the
+# direct wave and the waves along interfaces. Here, this is the head wave
+# along the basement top, whose legs cross the gradient layer. It arrives
+# first beyond 3.6 km. The legs of the reflection from the basement top also
+# cross the gradient layer. Like the direct wave, the reflection exists only
+# up to 5.4 km.
 #
 # The plot shows the reduced time :math:`T - X/(4500` m/s), so the head wave
 # along the basement top is a horizontal line, and small time differences
@@ -228,15 +228,15 @@ head = lt.trace_rays(source, receivers, vel_df, verbose=False,
                      itinerary=lt.RayItinerary("P", [lt.Interaction(2000.0, "head", "P")]))
 reflection = lt.trace_rays(source, receivers, vel_df, reflection=[(2000.0, "P")],
                            requested=["travel_times", "diagnostics"], verbose=False)
-first = np.fmin(direct.travel_times, head.travel_times)
-print(f"The head wave arrives first from "
-      f"{offsets[head.travel_times < direct.travel_times][0]:.0f} m")
+first = lt.trace_rays(source, receivers, vel_df, first_arrival=True, verbose=False,
+                      requested=["travel_times", "branches"])
+print(f"The head wave arrives first from {offsets[first.branches == 1][0]:.0f} m")
 reflected = np.isfinite(reflection.travel_times)
 print(f"Reflection up to {offsets[reflected][-1]:.0f} m. Next offset: "
       f"{reflection.diagnostics[np.flatnonzero(~reflected)[0]].failure_reason}")
 for dz in steps:
     print(f"dz = {dz:5.2f} m: largest first-arrival difference "
-          f"{1e3 * np.max(np.abs(thin_first[dz].travel_times - first)):.3f} ms")
+          f"{1e3 * np.max(np.abs(thin_first[dz].travel_times - first.travel_times)):.3f} ms")
 
 fig, ax = plt.subplots(figsize=(9, 5))
 reduced = offsets / 4500.0

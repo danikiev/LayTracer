@@ -37,11 +37,18 @@ between the pieces and the ends of the branches where the ray grazes an
 interface.  Two branches that meet at an interface without a jump in the
 velocity or its gradient continue each other, as does a branch that starts
 at the endpoint where the ray without a turning point is horizontal.
+
+Between the branches and beyond them, the first arrival can run along an
+interface (:func:`interface_waves`): as a head wave, along an interface without
+a velocity jump, or along the largest velocity of a gradient layer next to a
+slower layer.  A ray with more than one turning point exists only in a
+low-velocity channel (:func:`direct_channel`); it is not traced.
 """
 
 from __future__ import annotations
 
 import math
+from typing import NamedTuple
 
 import numpy as np
 import scipy.optimize as opt
@@ -762,3 +769,210 @@ def direct_turning_rays(
         for s, iterations, s_initial, piece in branch.roots(X):
             rays.append((branch.time(s), branch, s, iterations, s_initial, piece))
     return rays
+
+
+# -- Waves along interfaces and channels -------------------------------------
+
+_DEPTH_TOL = 1e-9
+
+
+class InterfaceWave(NamedTuple):
+    """A wave along an interface of a model with velocity gradients.
+
+    Attributes
+    ----------
+    time : float
+        Travel time (s).
+    row : int
+        Row of the interface in the model.
+    glide_layer : int
+        Row of the layer that carries the wave along the interface.
+    velocity : float
+        Velocity :math:`v_i` of the wave along the interface (m/s).
+    above : bool
+        Whether the endpoints lie above the interface.
+    """
+
+    time: float
+    row: int
+    glide_layer: int
+    velocity: float
+    above: bool
+
+
+def _velocity_line(ma: ModelArrays, phase: str) -> tuple[np.ndarray, np.ndarray]:
+    """Velocities at the layer tops and gradients of *phase*; zero gradients if it has none."""
+    velocity = ma.vp if velocity_key(phase) == "Vp" else ma.vs
+    gradient = ma.gradient(phase)
+    return velocity, np.zeros(len(velocity)) if gradient is None else gradient
+
+
+def interface_glide(ma: ModelArrays, phase: str, row: int, above: bool) -> tuple[int, float] | None:
+    r"""Layer and velocity of the wave along the interface in *row*.
+
+    Let :math:`v_i` be the larger of the two velocities of *phase* at the
+    interface.  The wave runs on the side that has :math:`v_i`: in the layer
+    beyond the interface, as seen from the endpoints (above it if *above*),
+    or in the layer on the side of the endpoints, which then reaches its
+    largest velocity at the interface.  Without a velocity jump (relative
+    tolerance 1e-12), it runs in the layer beyond the interface.  Returns
+    ``(layer, v_i)``, or *None* if the velocity on that side increases away
+    from the interface: rays that turn there arrive earlier at every offset.
+    """
+    velocity, gradient = _velocity_line(ma, phase)
+    depth = ma.depths[row]
+    near, far, sign = (row - 1, row, 1.0) if above else (row, row - 1, -1.0)
+    v_near = float(velocity[near] + gradient[near] * (depth - ma.depths[near]))
+    v_far = float(velocity[far] + gradient[far] * (depth - ma.depths[far]))
+    v_i = max(v_near, v_far)
+    if v_far > v_near or abs(v_far - v_near) <= 1e-12 * v_i:
+        return (far, v_i) if sign * gradient[far] <= 0.0 else None
+    return (near, v_i) if sign * gradient[near] >= 0.0 else None
+
+
+def _leg_pieces(velocity, gradient, depths, z, above):
+    """Layers between depth *z* and the interfaces below it (*above*) or above it.
+
+    Returns the layer rows, thicknesses, velocities at the top and the bottom
+    and the gradients of the pieces that the legs from *z* can cross.
+    """
+    n = len(depths)
+    layer = _layer_index(z, depths)
+    if above:
+        k = np.arange(layer, n - 1)
+        top, bottom = np.maximum(z, depths[k]), depths[k + 1]
+    else:
+        k = np.arange(1, layer + 1)
+        top, bottom = depths[k], np.minimum(z, np.append(depths, np.inf)[k + 1])
+    keep = bottom - top > _DEPTH_TOL
+    k, top, bottom = k[keep], top[keep], bottom[keep]
+    g = gradient[k]
+    return (k, bottom - top, velocity[k] + g * (top - depths[k]),
+            velocity[k] + g * (bottom - depths[k]), g)
+
+
+def interface_waves(
+    ma: ModelArrays,
+    z_src: float,
+    z_rcv: float,
+    phase: str,
+    X: float,
+    row: int | None = None,
+) -> list[InterfaceWave]:
+    r"""Waves along the interfaces of a model with velocity gradients.
+
+    A wave runs along an interface on the side and at the velocity
+    :math:`v_i` of :func:`interface_glide`, if both endpoints lie on one
+    side of the interface.  The legs from the endpoints to the interface
+    must stay slower than :math:`v_i`, and they can reach :math:`v_i` only
+    at the interface.  With the legs of
+    :func:`~laytracer.solver._gradient_leg_times` at :math:`p = 1/v_i`,
+
+    .. math::
+
+       T = \frac{X}{v_i} + \sum_k \left(T_k - \frac{X_k}{v_i}\right),
+       \qquad X \ge X_{\mathrm{crit}} = \sum_k X_k.
+
+    This covers the head wave in a layer of constant velocity or with a
+    velocity that decreases away from the interface, the wave along an
+    interface without a velocity jump, and the wave along the largest
+    velocity of a gradient layer next to a slower layer.  Returns the waves
+    that exist for the endpoints, for every interface or only for *row*,
+    sorted by row.  An endpoint on an interface can see it from both sides;
+    the earlier wave is kept.
+    """
+    velocity, gradient = _velocity_line(ma, phase)
+    depths = ma.depths
+    ends = (float(z_src), float(z_rcv))
+    rows = range(1, len(depths)) if row is None else (row,)
+    roundoff = 64.0 * _FLOAT_EPS * max(X, 1.0)
+    waves: dict[int, InterfaceWave] = {}
+    for above in (True, False):
+        legs = [_leg_pieces(velocity, gradient, depths, z, above) for z in ends]
+        for j in rows:
+            depth = depths[j]
+            if (max(ends) > depth + _DEPTH_TOL) if above else (min(ends) < depth - _DEPTH_TOL):
+                continue
+            glide = interface_glide(ma, phase, j, above)
+            if glide is None:
+                continue
+            layer, v_i = glide
+            near = j - 1 if above else j
+            x_crit = tau = 0.0
+            for k, h, va, vb, g in legs:
+                on_leg = k < j if above else k >= j
+                if not np.any(on_leg):
+                    continue
+                k, h, va, vb, g = k[on_leg], h[on_leg], va[on_leg], vb[on_leg], g[on_leg]
+                # Only the end of the near layer at the interface can reach v_i.
+                at_interface = k == near
+                slower = (va < v_i) & (vb < v_i)
+                slower |= at_interface & ((va < v_i) if above else (vb < v_i)) & (
+                    (vb <= v_i) if above else (va <= v_i))
+                if not np.all(slower):
+                    break
+                ca = np.sqrt(np.maximum((v_i - va) * (v_i + va), 0.0)) / v_i
+                cb = np.sqrt(np.maximum((v_i - vb) * (v_i + vb), 0.0)) / v_i
+                x_crit += float(np.sum(h * (va + vb) / (v_i * (ca + cb))))
+                tau += float(np.sum(_gradient_leg_times(h, va, vb, g, ca, cb)[1]))
+            else:
+                if X >= x_crit - roundoff:
+                    wave = InterfaceWave(X / v_i + tau, j, layer, v_i, above)
+                    if j not in waves or wave.time < waves[j].time:
+                        waves[j] = wave
+    return [waves[j] for j in sorted(waves)]
+
+
+def direct_channel(ma: ModelArrays, z_src: float, z_rcv: float, phase: str) -> bool:
+    r"""Whether the direct wave between two depths lies in a low-velocity channel.
+
+    A ray with the turning velocity :math:`u = 1/p` turns below the deeper
+    endpoint in a layer with a positive gradient, and above the shallower
+    endpoint in a layer with a negative gradient, if the velocity between
+    the turning point and the endpoints stays below :math:`u`.  Where one
+    :math:`u` turns a ray both above and below, a ray with more than one
+    turning point connects the endpoints at some offsets.  The result is
+    cached on *ma*.
+    """
+    gradient = ma.gradient(phase)
+    if gradient is None or not (np.any(gradient < 0.0) and np.any(gradient > 0.0)):
+        return False
+    z_s, z_d = (float(z_src), float(z_rcv)) if z_src <= z_rcv else (float(z_rcv), float(z_src))
+    cache = ma.__dict__.setdefault("_channels", {})
+    key = (z_s, z_d, normalize_phase(phase))
+    if key not in cache:
+        cache[key] = _channel(ma, z_s, z_d, phase)
+    return cache[key]
+
+
+def _channel(ma, z_s, z_d, phase) -> bool:
+    velocity, gradient = _velocity_line(ma, phase)
+    depths = ma.depths
+    n = len(depths)
+    l_s, l_d = _layer_index(z_s, depths), _layer_index(z_d, depths)
+
+    def v(k, z):
+        return float(velocity[k] + gradient[k] * (z - depths[k]))
+
+    between = max(
+        max(v(k, max(z_s, depths[k])), v(k, min(z_d, depths[k + 1]) if k + 1 < n else z_d))
+        for k in range(l_s, l_d + 1)
+    )
+    # Ranges of the turning velocity below the deeper endpoint ...
+    below, fastest = [], between
+    for m in range(l_d, n):
+        fastest = max(fastest, v(m, max(depths[m], z_d)))
+        bottom = depths[m + 1] if m + 1 < n else math.inf
+        end = v(m, bottom) if math.isfinite(bottom) else math.inf
+        if gradient[m] > 0.0 and fastest < end:
+            below.append((fastest, end))
+        fastest = max(fastest, end)
+    # ... and above the shallower endpoint.
+    above, fastest = [], between
+    for m in range(l_s, -1, -1):
+        fastest = max(fastest, v(m, min(depths[m + 1], z_s) if m + 1 < n else z_s))
+        end = v(m, depths[m]) if m > 0 else math.inf
+        if gradient[m] < 0.0 and fastest < end:
+            above.append((fastest, end))
+        fastest = max(fastest, end)
+    return any(max(a0, b0) < min(a1, b1) for a0, a1 in below for b0, b1 in above)

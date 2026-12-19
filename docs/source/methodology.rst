@@ -70,9 +70,9 @@ Head waves and first arrivals
 
 A ray cannot turn inside a flat layer of constant velocity.  The first arrival
 between two points is therefore the direct wave or a head wave.  In a layer
-with a velocity gradient a ray can turn, and ``first_arrival=True`` is not
-available for such a model (see :ref:`gradient-layers`).  A head wave
-runs along an interface at depth :math:`d` in the layer beyond it: in the layer
+with a velocity gradient, a ray can turn, and a wave can also run along an
+interface where the velocity has no jump (see :ref:`gradient-layers`).  A
+head wave runs along an interface at depth :math:`d` in the layer beyond it: in the layer
 below :math:`d` if both endpoints are above :math:`d`, and in the layer above
 :math:`d` if both endpoints are below it.  Let :math:`v_n` be the velocity of
 that layer, and let :math:`h_k` and :math:`v_k` be the thicknesses and
@@ -112,15 +112,18 @@ The ray parameter does not depend on the geometry.  Therefore
 derivatives are zero.
 
 With ``first_arrival=True``, :func:`~laytracer.trace_rays` traces the direct
-wave, evaluates every head wave that exists, and returns the earliest.  The
-``branches`` output is -1 for the direct wave, or the row of the head-wave
-interface in the ``Depth`` column.  Each phase is traced on its own velocity,
-without mode conversion.  The result is the first-arrival time that an
-eikonal solver computes on a grid of Vp or Vs, but LayTracer computes it
-from rays, without a grid.
+wave, evaluates every head wave that exists, and returns the earliest.  In a
+model with gradients, the direct wave includes its rays that turn, and the
+head waves include all `Waves along interfaces`_.  The ``branches`` output
+is -1 for the direct wave, or the row of the head-wave interface in the
+``Depth`` column.  Each phase is traced on its own velocity, without mode
+conversion.  The result is the first-arrival time that an eikonal solver
+computes on a grid of Vp or Vs, but LayTracer computes it from rays, without
+a grid.
 A velocity gradient split into thin layers of constant velocity gives a chain
 of head waves.  As the layers get thinner, their first arrival approaches that
-of the diving wave, as :ref:`sphx_glr_examples_06_gradient_layers.py` shows.
+of the gradient layer, which the columns ``dVp_dz`` and ``dVs_dz`` describe
+exactly.  :ref:`sphx_glr_examples_06_gradient_layers.py` compares the two.
 
 .. _head-wave-amplitude:
 
@@ -1058,9 +1061,6 @@ Outputs
   direction of the ray at each endpoint, +1 downward and -1 upward, in the
   direction from the source to the receiver.  ``endpoint_cosines`` has no
   sign, and a ray that turns leaves a deep source downward.
-- **Head waves**: a head wave along a layer of constant velocity can have
-  legs in layers with a gradient.  At :math:`p = 1/v_n`, its time is
-  :math:`T = X/v_n + \sum_k \tau_k`, with the intercept times above.
 
 Caustics and edges
 ------------------
@@ -1110,6 +1110,72 @@ infinite in a model without gradients, and NaN where no ray exists.  For
 the other itineraries in a model with gradients, the largest offset
 :math:`X_\infty` counts as an edge.
 
+Waves along interfaces
+----------------------
+
+In constant layers, a head wave runs along an interface in the faster layer
+beyond it (see `Head waves and first arrivals`_).  With gradients, a wave
+also runs along an interface in three more cases.  Let :math:`v_i` be the
+larger of the two velocities at the interface depth.  One rule covers all
+cases:
+
+- **Side**: the wave runs on the side of the interface that has
+  :math:`v_i`.  If the velocity has no jump, it runs in the layer beyond
+  the interface.
+- **Condition**: the velocity on that side does not increase away from the
+  interface.  Where it increases, a ray that turns in that layer arrives
+  earlier at every offset.  The wave along the interface is then the
+  tangent to the branch of that layer at its start, and it is never first.
+- **Legs**: on each leg from an endpoint to the interface, the velocity
+  stays below :math:`v_i`.  It can reach :math:`v_i` only at the interface.
+- **Time**: with the legs of `Legs without a turning point`_ at
+  :math:`p = 1/v_i`,
+
+  .. math::
+     T = \frac{X}{v_i} + \sum_k \tau_k, \qquad
+     X \ge X_{\mathrm{crit}} = \sum_k X_k.
+
+The four cases are:
+
+- **Head wave**: the layer beyond the interface has :math:`v_i` and a
+  constant velocity.
+- **Head wave along a negative gradient**: the layer beyond the interface
+  has :math:`v_i`, and its velocity decreases away from the interface.
+- **No velocity jump**: both layers have :math:`v_i` at the interface.
+- **Velocity maximum**: a gradient layer on the side of the endpoints
+  reaches :math:`v_i` at the interface, next to a slower layer.
+
+The last two cases start where a branch of the direct wave ends, with the
+ray that turns at the interface.  Their :math:`T(X)` continues that branch
+as a straight line.
+
+LayTracer traces these waves as head waves, with
+``Interaction(depth, "head", phase)`` or ``first_arrival=True``.  The
+interaction raises a ``ValueError`` where the velocity on the side with
+:math:`v_i` increases away from the interface.  As for a head wave, the
+spreading and the coefficient products are NaN.  The attenuation operator
+adds :math:`L/(v_i Q)` along the interface, with the :math:`Q` of the layer
+that carries the wave.  The sensitivities are those of a head wave with
+:math:`v_n = v_i`.  If the wave runs in the layer above the interface,
+:math:`v_i` is the velocity of that layer at the interface, so it changes
+with the depths of the interface and of the top of that layer.  Where the
+velocity has no jump, the legs end at the critical angle, and the
+derivatives with respect to the velocities, gradients and top depths of the
+two layers at the interface are one-sided.  They hold for changes that keep
+the wave in the layer beyond the interface.
+
+Channels
+--------
+
+LayTracer traces rays with at most one turning point.  A ray with more
+turning points needs a low-velocity channel: one ray parameter turns a ray
+both above the endpoints, in a layer with a negative gradient, and below
+them, in a layer with a positive gradient.  The ray then bounces between
+the two.  For a pair in such a channel, ``channel`` in the diagnostics is
+True, and ``first_arrival=True`` gives a ``UserWarning``, because a ray with
+more turning points can arrive before the first arrival that LayTracer
+returns.
+
 Sensitivities
 -------------
 
@@ -1150,16 +1216,16 @@ Restrictions
 
 - A ray that turns is traced only for the direct wave, with one turning
   point.  Other itineraries whose ray would have to turn give NaN outputs
-  and a ``failure_reason``.  A ray with more than one turning point, in a
-  low-velocity channel, is not traced.
+  and a ``failure_reason``.  A ray that turns between two interactions,
+  such as a free-surface multiple of a diving wave, is not traced.  Nor is
+  a ray with more than one turning point (see `Channels`_).
 - The sensitivities of a ray that turns in another layer are not available.
   Its sensitivity record is invalid and gives the reason.
-- ``first_arrival=True`` raises a ``ValueError`` for a model with
-  gradients.
-- A head wave cannot run along a layer with a gradient.  Such an itinerary
-  raises a ``ValueError``.
+- A wave along an interface where the velocity on the side with
+  :math:`v_i` increases away from the interface raises a ``ValueError``.
 - :meth:`~laytracer.TravelTimeApproximator.fit` raises a ``ValueError`` for
-  a model with gradients.
+  a model with gradients, because which ray arrives first depends on the
+  offset, not only on the layers of the endpoints.
 
 :ref:`sphx_glr_examples_06_gradient_layers.py` compares a layer with a
 gradient and the same layer split into thin layers of constant velocity.

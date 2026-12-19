@@ -25,7 +25,7 @@ Documentation: [https://danikiev.github.io/LayTracer](https://danikiev.github.io
 | :------- | :--------- |
 | **Ray tracing** | Second-order dimensionless-*q* iteration with a checked bracketed fallback and independently verified endpoint residual |
 | **Phase itineraries** | Explicit prescribed direct, reflected, transmitted, converted, and multiple P–SV/SH paths |
-| **Gradient layers** | Layers with a linear velocity gradient: closed-form circular legs, and direct waves that turn in any layer, with all rays of a triplication |
+| **Gradient layers** | Layers with a linear velocity gradient: closed-form circular legs, direct waves that turn in any layer, with all rays of a triplication, and first arrivals that include waves along interfaces |
 | **Diagnostics** | Opt-in solve route, iterations, residual, conditioning, and criticality margin for every ray |
 | **Sensitivities** | Sparse fixed-topology derivatives of traveltime and physical ray parameter with respect to layer velocities, velocity gradients, interface depths, and endpoints |
 | **Travel time** | Layer-by-layer travel time summation from the solved ray parameter |
@@ -252,6 +252,15 @@ arc = laytracer.trace_rays(
 print(arc.travel_times)                 # NaN at 6 km
 print(arc.endpoint_directions[:, 0])    # +1: the ray leaves the source downward
 print(arc.diagnostics[2].failure_reason)
+
+first = laytracer.trace_rays(
+    np.array([0.0, 0.0, 1500.0]),
+    np.array([[6000.0, 0.0, 0.0]]),
+    grad_df,
+    first_arrival=True,
+    requested={"travel_times", "branches"},
+)
+print(first.branches)                   # [1]: the head wave along the basement top
 ```
 
 ``Vp`` and ``Vs`` are the velocities at the top of each layer, and the optional
@@ -264,9 +273,15 @@ turn in another layer with a gradient, and returns the earliest; the
 all rays of one pair, also the later arrivals of a triplication, and
 ``kmah_indices`` marks the rays that touched a caustic. At 6 km, the ray would
 have to turn in the basement, which has no gradient, so the outputs are NaN and
-the diagnostics give a ``failure_reason``. First arrivals, head waves along a
-gradient layer and the traveltime approximator are not available for models
-with gradients.
+the diagnostics give a ``failure_reason``. There, the first arrival is the head
+wave along the basement top. With gradients, a wave also runs along an
+interface without a velocity jump, or along the largest velocity of a gradient
+layer next to a slower layer, and ``first_arrival=True`` and
+``Interaction(depth, "head", phase)`` include these waves. LayTracer traces rays
+with at most one turning point: for a pair in a low-velocity channel,
+``channel`` in the diagnostics is True, and ``first_arrival=True`` gives a
+warning. The traveltime approximator is not available for models with
+gradients.
 
 ### Approximate a dense traveltime table from exact anchors
 
@@ -526,6 +541,8 @@ Test modules:
 - `test_generalized.py` — generalized layered-media validation cases
 - `test_homogeneous_equivalence.py` — homogeneous-medium equivalence checks
 - `test_gradient_layers.py` — layers with a velocity gradient against closed forms: arcs, rays without a solution, outputs and sensitivities
+- `test_turning_rays.py` — rays of the direct wave that turn in gradient layers: branches, triplications, all rays of a pair, KMAH indices and edges
+- `test_interface_waves.py` — waves along interfaces, first arrivals and low-velocity channels in gradient models
 - `test_plot.py` — plotting helpers and visualisation options
 - `test_explorer.py` — interactive ray explorer: its data, missing rays and HTML page
 - `test_symmetry.py` — reciprocity and physical consistency checks
@@ -566,6 +583,8 @@ LayTracer/
 │   ├── test_generalized.py
 │   ├── test_homogeneous_equivalence.py
 │   ├── test_gradient_layers.py
+│   ├── test_turning_rays.py
+│   ├── test_interface_waves.py
 │   ├── test_plot.py
 │   ├── test_explorer.py
 │   └── test_symmetry.py

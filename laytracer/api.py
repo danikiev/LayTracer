@@ -37,14 +37,20 @@ from .sensitivity import (
 )
 from .solver import (
     SolveDiagnostics,
-    _gradient_leg_times,
     _head_wave_times,
     _Needs,
     _solve_head_wave,
     solve,
     transmission_product,
 )
-from .turning import direct_branches, direct_runs, direct_turning_rays
+from .turning import (
+    direct_branches,
+    direct_channel,
+    direct_runs,
+    direct_turning_rays,
+    interface_glide,
+    interface_waves,
+)
 
 
 TRACE_OUTPUTS = frozenset({
@@ -96,7 +102,10 @@ class Interaction:
         Whether propagation reverses or retains its vertical direction.
         ``"head"`` is a head wave: the ray meets the interface at the
         critical angle, runs along it in the faster layer beyond it, and
-        leaves it at the critical angle on the side of the endpoints.
+        leaves it at the critical angle on the side of the endpoints. In a
+        model with velocity gradients, it is any wave along the interface
+        (see the Notes of :func:`trace_rays`), which can also run on the
+        side of the endpoints.
     outgoing_phase : {"P", "SV", "SH", "S"}
         Phase immediately after the interaction. ``"S"`` is normalized to
         ``"SV"``. A head wave is pure mode: its phase is the source phase.
@@ -488,53 +497,6 @@ def _set_velocity_limit(
             )
 
 
-def _gradient_head_wave_layer(
-    ma: ModelArrays,
-    phase: str,
-    row: int,
-    z_src: float,
-    z_rcv: float,
-    epicentral_dist: float,
-) -> int | None:
-    """Layer that carries the head wave along interface *row* of a gradient model.
-
-    The counterpart of :func:`~laytracer.solver._head_wave_times` for one
-    interface of a model with velocity gradients.  The layer that carries
-    the head wave has a constant velocity :math:`v_n` (see
-    :func:`trace_rays`).  The head wave exists if every leg is slower than
-    :math:`v_n` and the offset is at least the sum of the leg offsets at
-    :math:`p = 1/v_n`.  Returns *None* if no head wave exists.
-    """
-    depth = float(ma.depths[row])
-    velocities = ma.vp if velocity_key(phase) == "Vp" else ma.vs
-    roundoff = 64.0 * np.finfo(float).eps * max(epicentral_dist, 1.0)
-    best, best_time = None, np.inf
-    for layer, side in ((row, max(z_src, z_rcv) <= depth + 1e-9),
-                        (row - 1, min(z_src, z_rcv) >= depth - 1e-9)):
-        v_n = float(velocities[layer])
-        if not side:
-            continue
-        x_crit = intercept = 0.0
-        for z in (z_src, z_rcv):
-            seg = _segment_between(ma, z, depth, phase)
-            if seg is None:
-                continue
-            v_a, v_b = seg["v"], seg.get("v_bottom", seg["v"])
-            if max(np.max(v_a), np.max(v_b)) >= v_n:
-                break
-            c_a = np.sqrt((v_n - v_a) * (v_n + v_a)) / v_n
-            c_b = np.sqrt((v_n - v_b) * (v_n + v_b)) / v_n
-            x_crit += float(np.sum(seg["h"] * (v_a + v_b) / (v_n * (c_a + c_b))))
-            intercept += float(np.sum(_gradient_leg_times(
-                seg["h"], v_a, v_b, seg.get("g", np.zeros(len(v_a))), c_a, c_b
-            )[1]))
-        else:
-            time = epicentral_dist / v_n + intercept
-            if epicentral_dist >= x_crit - roundoff and time < best_time:
-                best, best_time = layer, time
-    return best
-
-
 def _direct_segments_for_phase(
     ma: ModelArrays,
     z_src: float,
@@ -836,6 +798,7 @@ def _direct_rays(
     own = math.isfinite(values[0])
     n_rays = int(own) + len(turning)
     runs = direct_runs(ma, sz, rz, source_phase) if needs.diagnostics else None
+    channel = needs.diagnostics and direct_channel(ma, sz, rz, source_phase)
     candidates = sorted(
         ([(values[0], 0, None)] if own else []) + [(ray[0], 1, ray) for ray in turning],
         key=lambda candidate: candidate[:2],
@@ -851,6 +814,7 @@ def _direct_rays(
                 diagnostics = replace(
                     diagnostics, n_rays=n_rays,
                     branch_edge_distance=runs.own(epic, diagnostics.branch_edge_distance),
+                    channel=channel,
                 )
             layer = _layer_index(sz, ma.depths) if turned else -1
             rays.append((values[:7] + (diagnostics,) + values[8:] + (None, layer, 0), q))
@@ -865,6 +829,7 @@ def _direct_rays(
             replace(
                 res.diagnostics, n_rays=n_rays,
                 branch_edge_distance=runs.turning(branch, piece, epic),
+                channel=channel,
             )
             if res.diagnostics is not None else None
         )
@@ -898,7 +863,7 @@ def _direct_rays(
             reason = None
             if diagnostics is not None:
                 reason = f"{diagnostics.failure_reason} No turning ray reaches it either."
-                diagnostics = replace(diagnostics, failure_reason=reason)
+                diagnostics = replace(diagnostics, failure_reason=reason, channel=channel)
             if sensitivity is not None:
                 sensitivity = _empty_sensitivity(False, reason or sensitivity.reason)
         rays.append((values[:7] + (diagnostics, sensitivity) + values[9:] + (None, -1, 0), q))
@@ -1150,8 +1115,12 @@ def _trace_one(
 
     if ordered_interactions and ordered_interactions[0].kind == "head":
         row = 1 + int(np.argmin(np.abs(ma.depths[1:] - ordered_interactions[0].depth)))
+        glide_velocity = above = None
         if ma.has_gradients:
-            glide_layer = _gradient_head_wave_layer(ma, source_phase, row, sz, rz, epic)
+            waves = interface_waves(ma, sz, rz, source_phase, epic, row=row)
+            glide_layer = waves[0].glide_layer if waves else None
+            if waves:
+                glide_velocity, above = waves[0].velocity, waves[0].above
         else:
             velocities = ma.vp if source_phase == "P" else ma.vs
             times, glide_layers = _head_wave_times(ma.depths, velocities, sz, rz, epic)
@@ -1163,6 +1132,8 @@ def _trace_one(
             source_phase=source_phase,
             interface_index=row,
             glide_layer=glide_layer,
+            glide_velocity=glide_velocity,
+            above=above,
             need_rays=need_rays,
             need_ray_parameters=need_ray_parameters,
             need_tstar=need_tstar,
@@ -1419,12 +1390,18 @@ def _trace_head_wave(
     need_endpoint_cosines: bool = False,
     need_wavefront_curvatures: bool = False,
     need_endpoint_directions: bool = False,
+    glide_velocity: float | None = None,
+    above: bool | None = None,
 ) -> tuple:
     """Trace the head wave along the interface in row *interface_index*.
 
     *glide_layer* is the layer that carries the head wave, or *None* if no
     head wave exists; every output is then NaN and the ray path is empty.
-    The per-ray tuple ends with the branch, *interface_index*.
+    The per-ray tuple ends with the branch, *interface_index*.  In a model
+    with velocity gradients, *glide_velocity* is the velocity of the wave
+    along the interface and *above* whether the endpoints lie above it (see
+    :func:`~laytracer.turning.interface_waves`); by default, the wave runs
+    at the velocity of *glide_layer*, beyond the interface.
     """
     if glide_layer is None:
         return (
@@ -1462,7 +1439,12 @@ def _trace_head_wave(
     q_factors = ma.qp if source_phase == "P" else ma.qs
     # The layer next to the interface on the side of the endpoints, and its
     # velocity at the interface.
-    side_layer = interface_index - 1 if glide_layer == interface_index else interface_index
+    if above is None:
+        side_layer = interface_index - 1 if glide_layer == interface_index else interface_index
+    else:
+        side_layer = interface_index - 1 if above else interface_index
+    if glide_velocity is None:
+        glide_velocity = float(velocities[glide_layer])
     side_velocity = float(velocities[side_layer])
     gradients = ma.gradient(source_phase) if ma.has_gradients else None
     if gradients is not None and side_layer < interface_index:
@@ -1470,7 +1452,7 @@ def _trace_head_wave(
     res = _solve_head_wave(
         segments,
         source_phase,
-        glide_velocity=float(velocities[glide_layer]),
+        glide_velocity=glide_velocity,
         glide_q=None if q_factors is None else float(q_factors[glide_layer]),
         epicentral_dist=epic,
         z_src=sz,
@@ -1491,7 +1473,8 @@ def _trace_head_wave(
     )
     sensitivity = (
         compute_head_wave_sensitivity(
-            ma, src, rcv, source_phase, interface_index, glide_layer
+            ma, src, rcv, source_phase, interface_index, glide_layer,
+            glide_velocity=glide_velocity, above=above,
         )
         if need_sensitivities else None
     )
@@ -1541,7 +1524,10 @@ def _trace_first_arrival(
 
     The per-ray tuple of the earliest branch ends with the branch: -1 for
     the direct wave, or the row of the head-wave interface. The direct wave
-    wins a tie.
+    wins a tie.  For a phase with velocity gradients, the direct wave is the
+    earliest of its rays, and the waves along interfaces of
+    :func:`~laytracer.turning.interface_waves` replace the head waves; their
+    per-ray tuple then has the branch in its usual position.
     """
     flags = dict(
         need_rays=need_rays,
@@ -1571,6 +1557,26 @@ def _trace_first_arrival(
         **flags,
     )
     dx, dy = float(rcv[0]) - float(src[0]), float(rcv[1]) - float(src[1])
+    if ma.gradient(source_phase) is not None:
+        sz, rz = float(src[2]), float(rcv[2])
+        waves = interface_waves(ma, sz, rz, source_phase, np.sqrt(dx * dx + dy * dy))
+        wave = min(waves, key=lambda candidate: candidate.time, default=None)
+        if wave is None or wave.time >= direct[0]:
+            return direct[:13] + (-1,) + direct[14:]
+        head = _trace_head_wave(
+            ma=ma,
+            src=src,
+            rcv=rcv,
+            source_phase=source_phase,
+            interface_index=wave.row,
+            glide_layer=wave.glide_layer,
+            glide_velocity=wave.velocity,
+            above=wave.above,
+            **flags,
+        )
+        if head[7] is not None and direct_channel(ma, sz, rz, source_phase):
+            head = head[:7] + (replace(head[7], channel=True),) + head[8:]
+        return head
     velocities = ma.vp if source_phase == "P" else ma.vs
     times, glide_layers = _head_wave_times(
         ma.depths, velocities, float(src[2]), float(rcv[2]), np.sqrt(dx * dx + dy * dy)
@@ -1697,36 +1703,46 @@ def _check_gradient_restrictions(
     source_depths: np.ndarray,
     receiver_depths: np.ndarray,
 ) -> None:
-    """Reject the modes that do not support velocity gradients yet.
+    """Reject the head waves that cannot be traced, and warn about channels.
 
-    The first arrival can be a turning ray, and a head wave cannot run
-    along a layer with a gradient.  A head wave runs in the layer below its
-    interface for a pair above it, and in the layer above it for a pair
-    below it.
+    A wave along an interface runs on the side that has the larger velocity
+    at the interface (see :func:`~laytracer.turning.interface_glide`).  It
+    is rejected where the velocity on that side increases away from the
+    interface, for the sides of the interface that the pairs use.  With
+    *first_arrival*, a warning is given if a pair lies in a low-velocity
+    channel, where a ray with more than one turning point can arrive first.
     """
-    if first_arrival:
-        raise ValueError(
-            "first_arrival is not available for a model with velocity gradients: "
-            "its first arrival can be a turning ray."
-        )
     tolerance = 1e-9
     for interaction in ordered_interactions or ():
         if interaction.kind != "head":
             continue
         row = 1 + int(np.argmin(np.abs(ma.depths[1:] - interaction.depth)))
         depth = float(ma.depths[row])
-        layers = []
+        sides = []
         if min(source_depths) <= depth + tolerance and min(receiver_depths) <= depth + tolerance:
-            layers.append(row)
+            sides.append(True)
         if max(source_depths) >= depth - tolerance and max(receiver_depths) >= depth - tolerance:
-            layers.append(row - 1)
+            sides.append(False)
         for phase in source_phases:
-            gradients = ma.gradient(phase)
-            if gradients is not None and any(gradients[k] != 0.0 for k in layers):
+            if any(interface_glide(ma, phase, row, above) is None for above in sides):
                 raise ValueError(
-                    f"A head wave along the interface at depth {depth} would run in a "
-                    "layer with a velocity gradient, which is not supported."
+                    f"A wave along the interface at depth {depth} would run where the "
+                    "velocity increases away from the interface. Rays that turn there "
+                    "arrive earlier at every offset."
                 )
+    if first_arrival:
+        pairs = {
+            (min(a, b), max(a, b))
+            for a in np.unique(source_depths) for b in np.unique(receiver_depths)
+        }
+        if any(direct_channel(ma, a, b, phase) for phase in source_phases for a, b in pairs):
+            warnings.warn(
+                "A source-receiver pair lies in a low-velocity channel. A ray with more "
+                "than one turning point, which LayTracer does not trace, can arrive "
+                "before the first arrival it returns.",
+                UserWarning,
+                stacklevel=3,
+            )
 
 
 def trace_rays(
@@ -1818,7 +1834,9 @@ def trace_rays(
         Each phase is traced on its own velocity, without mode conversion.
         It cannot be combined with ``itinerary``, ``reflection`` or
         ``refraction``. The ``branches`` output names the earliest branch.
-        Not available for a model with velocity gradients.
+        In a model with velocity gradients, the direct wave includes the
+        rays that turn, and the head waves include the other waves along
+        interfaces (see Notes).
 
     Returns
     -------
@@ -1838,8 +1856,7 @@ def trace_rays(
     ``failure_reason`` in its diagnostics. ``endpoint_directions`` shows the
     vertical direction of the ray at each endpoint, which
     ``endpoint_cosines`` does not: a ray that turns leaves a deep source
-    downward. A head wave cannot run along a layer with a gradient, but its
-    legs can cross such layers.
+    downward.
 
     The direct wave in a model with gradients is the earliest of its rays.
     These are the ray of the constant-velocity case, which can turn only as
@@ -1870,6 +1887,22 @@ def trace_rays(
     in the diagnostics gives the offset distance from the ray to the nearest
     such edge of its family of rays; the junction where a turning ray
     continues the ray without a turning point is not an edge.
+
+    In a model with gradients, a wave runs along an interface on the side
+    with the larger velocity :math:`v_i` at the interface, or on the side
+    beyond it if the velocity has no jump. This is a head wave, a wave along
+    an interface without a velocity jump, or a wave along the largest
+    velocity of a gradient layer next to a slower layer. Its legs can cross
+    layers with a gradient, but they stay slower than :math:`v_i`.
+    ``Interaction(depth, "head", phase)`` and ``first_arrival=True`` trace
+    these waves as head waves. ``Interaction(depth, "head", phase)`` raises
+    a ``ValueError`` where the velocity on the side with :math:`v_i`
+    increases away from the interface: rays that turn there arrive earlier
+    at every offset. LayTracer traces rays with at most one turning point.
+    For a pair in a low-velocity channel, where one ray parameter turns a
+    ray both above and below the endpoints, ``channel`` in the diagnostics
+    is True, and ``first_arrival=True`` warns that a ray with more turning
+    points can arrive earlier.
 
     A head wave (``Interaction(depth, "head", phase)`` or a first arrival
     with ``branches >= 0``) has a closed-form time, :math:`p = 1/v_n` and

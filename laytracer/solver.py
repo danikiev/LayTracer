@@ -499,6 +499,13 @@ class SolveDiagnostics:
         endpoint.  Infinite where the family has no edge, as in a model
         without velocity gradients, and for head waves.  NaN where no ray
         exists.
+    channel : bool
+        Whether the endpoints of the direct wave lie in a low-velocity
+        channel: one ray parameter turns a ray both above and below them, so
+        that rays with more than one turning point, which are not traced,
+        connect them at some offsets.  Set by :func:`~laytracer.trace_rays`
+        and :func:`~laytracer.trace_all_direct_rays` for the direct wave and
+        for the first arrival.
     """
 
     converged: bool
@@ -516,6 +523,7 @@ class SolveDiagnostics:
     failure_reason: str | None = None
     n_rays: int = 1
     branch_edge_distance: float = math.inf
+    channel: bool = False
 
 
 @dataclass
@@ -2054,9 +2062,14 @@ def _solve_head_wave(
     phase : str
         Canonical phase of the head wave.
     glide_velocity : float
-        Velocity :math:`v_n` of the layer beyond the interface (m/s).
+        Velocity :math:`v_n` of the wave along the interface (m/s): the
+        velocity of the layer beyond the interface, or, in a model with
+        velocity gradients, the larger velocity at the interface (see
+        :func:`~laytracer.turning.interface_waves`).  A leg can reach it
+        only at the interface.
     glide_q : float or None
-        Quality factor :math:`Q_n` of that layer, needed for t*.
+        Quality factor :math:`Q_n` of the layer that carries the wave,
+        needed for t*.
     epicentral_dist : float
         Horizontal source-receiver distance :math:`X` (m).
     z_src, z_rcv : float
