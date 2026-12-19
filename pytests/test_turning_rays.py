@@ -119,18 +119,18 @@ SPLIT = pd.DataFrame({
 })
 
 
-def _arc(z1, z2, X):
-    """Outputs of the circular ray of v = V0 + G z between two points."""
-    v1, v2 = V0 + G * z1, V0 + G * z2
+def _arc(z1, z2, X, v0=V0, g=G):
+    """Outputs of the circular ray of v = v0 + g z between two points."""
+    v1, v2 = v0 + g * z1, v0 + g * z2
     dz = z2 - z1
     r = math.hypot(X, dz)
-    W = math.sqrt(v1 * v2 + 0.25 * (G * r) ** 2)
+    W = math.sqrt(v1 * v2 + 0.25 * (g * r) ** 2)
     p = X / (r * W)
-    c1 = (G * r * r + 2.0 * v1 * dz) / (2.0 * r * W)
-    c2 = (2.0 * v2 * dz - G * r * r) / (2.0 * r * W)
+    c1 = (g * r * r + 2.0 * v1 * dz) / (2.0 * r * W)
+    c2 = (2.0 * v2 * dz - g * r * r) / (2.0 * r * W)
     return {
-        "time": 2.0 * math.asinh(G * r / (2.0 * math.sqrt(v1 * v2))) / G,
-        "p": p, "spreading": r * W, "xp": r * W / (c1 * c2),
+        "time": 2.0 * math.asinh(g * r / (2.0 * math.sqrt(v1 * v2))) / g,
+        "p": p, "spreading": r * W, "xp": r * W / (c1 * c2) if c1 * c2 else math.inf,
         "cosines": np.abs([c1, c2]), "directions": np.sign([c1, c2]),
         "curvature": np.array([p * v1 / X, p * v2 / X]),
     }
@@ -215,6 +215,65 @@ def test_rays_continue_across_the_junction():
     for result, sign in ((before, -1.0), (after, 1.0)):
         X = x_inf * (1.0 + sign * 1e-9)
         assert abs(result.diagnostics[0].branch_edge_distance - (end - X)) < 1e-9
+
+
+# Models whose rays turn exactly at a junction: v = v0 + g z reaches the
+# velocity u at the depth z_u, and v0, u and sqrt(u^2 - v0^2) are integers.
+# The rounding errors of the three models differ, so that a strict comparison
+# with the last offset of a family of rays finds two copies of the ray in the
+# first model and none in the other two.
+@pytest.mark.filterwarnings("error")
+@pytest.mark.parametrize("v0, u, g", [(1500.0, 2500.0, 0.5), (3600.0, 3900.0, 0.4),
+                                      (1875.0, 2125.0, 0.6)])
+@pytest.mark.parametrize("tops, deep", [
+    ([1.0], False),        # the arc of the first layer turns at its bottom
+    ([0.5, 1.0], False),   # the branch of the second layer ends at its bottom
+    ([0.5], True),         # X_inf of an endpoint inside the second layer
+    ([1.0], True),         # X_inf of an endpoint on an interface
+    ([0.5, 1.0], True),
+])
+def test_one_exact_ray_at_a_junction(v0, u, g, tops, deep):
+    z_u = (u - v0) / g
+    depths = np.concatenate([[0.0], np.array(tops) * z_u])
+    split = pd.DataFrame({"Depth": depths, "Vp": v0 + g * depths, "Vs": 1000.0, "Rho": 2500.0,
+                          "Qp": 80.0, "Qs": 40.0, "dVp_dz": g, "dVs_dz": 0.0})
+    # The same medium upside down: its rays turn above the endpoints.
+    bottom = 2.0 * z_u
+    flipped = np.concatenate([[0.0], bottom - depths[:0:-1]])
+    upside_down = split.iloc[:len(flipped)].assign(
+        Depth=flipped, Vp=v0 + g * (bottom - flipped), dVp_dz=-g)
+    z_deep = z_u if deep else 0.0
+    X = (1.0 if deep else 2.0) * math.sqrt((u - v0) * (u + v0)) / g
+    for z1, z2 in ((z_deep, 0.0), (0.0, z_deep)):
+        arc = _arc(z1, z2, X, v0, g)
+        for model, sign, d1, d2 in ((split, 1.0, z1, z2),
+                                    (upside_down, -1.0, bottom - z1, bottom - z2)):
+            result = _all_rays([0.0, 0.0, d1], [X, 0.0, d2], model)
+            assert len(result.travel_times) == 1 and result.diagnostics[0].n_rays == 1
+            assert abs(result.travel_times[0] / arc["time"] - 1.0) < 1e-13
+            assert abs(result.ray_parameters[0] / arc["p"] - 1.0) < 1e-13
+            assert abs(result.spreading[0] / arc["spreading"] - 1.0) < 1e-12
+            np.testing.assert_allclose(result.endpoint_cosines[0], arc["cosines"], atol=1e-13)
+            np.testing.assert_allclose(result.wavefront_curvatures[0],
+                                       np.repeat(arc["curvature"][:, None], 2, axis=1), rtol=1e-12)
+            # The direction is not defined where the ray is horizontal.
+            inclined = arc["cosines"] > 1e-6
+            np.testing.assert_array_equal(result.endpoint_directions[0][inclined],
+                                          sign * arc["directions"][inclined])
+
+
+@pytest.mark.parametrize("deep_source", [True, False])
+def test_spreading_within_micrometres_of_a_junction(deep_source):
+    """The turning point rounds to the depth of the endpoint, whose cosine stays finite."""
+    model = pd.DataFrame({"Depth": [0.0, 2000.0], "Vp": [1500.0, 2500.0], "Vs": 1000.0,
+                          "Rho": 2500.0, "Qp": 80.0, "Qs": 40.0, "dVp_dz": 0.5, "dVs_dz": 0.0})
+    z1, z2 = (2000.0, 0.0) if deep_source else (0.0, 2000.0)
+    for dx in (1e-8, 1e-6, 1e-4):
+        result = _all_rays([0.0, 0.0, z1], [4000.0 + dx, 0.0, z2], model)
+        arc = _arc(z1, z2, 4000.0 + dx, 1500.0, 0.5)
+        assert len(result.travel_times) == 1 and result.turning_layers[0] == 1
+        assert abs(result.spreading[0] / arc["spreading"] - 1.0) < 1e-12
+        np.testing.assert_array_equal(result.endpoint_directions[0], [1.0, -1.0])
 
 
 # -- Symmetry, directions and coefficients ------------------------------------

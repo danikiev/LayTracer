@@ -55,6 +55,7 @@ import scipy.optimize as opt
 
 from .model import ModelArrays, _layer_index, _segment_between, normalize_phase, velocity_key
 from .solver import (
+    _JUNCTION_RTOL,
     RayResult,
     SolveDiagnostics,
     _Needs,
@@ -109,6 +110,10 @@ class TurningBranch:
         of the next layer continues it.
     index : int
         Position of the branch in the list of :func:`direct_branches`.
+    continues : int, str or None
+        The family of rays that ends at the start of the branch without an
+        edge: the index of another branch, or ``"own"`` for the ray without a
+        turning point, or the arc, between the two endpoints.
     """
 
     def __init__(self, ma, phase, layer, below, once, twice, far, z_edge, z_end):
@@ -175,6 +180,7 @@ class TurningBranch:
         )
         self.end_smooth = self.bounded and _smooth_interface(ma, phase, end_row)
         self.index = -1
+        self.continues = None
         self._pieces = None
 
     # -- Offset and time along the branch ------------------------------------
@@ -288,15 +294,27 @@ class TurningBranch:
         """Rays of the branch that reach the offset *X*.
 
         Returns ``(s, iterations, initial s, piece)`` for each ray, where
-        *piece* is the index of its piece in :meth:`pieces`.
+        *piece* is the index of its piece in :meth:`pieces`.  An offset within
+        rounding of a smooth start or end of the branch gives the ray there.
+        The ray at the start of the branch gets a tiny positive *s*, for which
+        the factors of its outputs that are zero or infinite at the start
+        have a finite product.
         """
         found = []
-        for piece, (s_a, s_b, x_a, x_b) in enumerate(self.pieces()):
-            if x_a == x_b or not min(x_a, x_b) <= X <= max(x_a, x_b):
+        pieces = self.pieces()
+        tol = _JUNCTION_RTOL * X
+        for piece, (s_a, s_b, x_a, x_b) in enumerate(pieces):
+            x = X
+            if piece == 0 and self.start_smooth and abs(X - x_a) <= tol:
+                x = x_a
+            elif piece == len(pieces) - 1 and self.end_smooth and abs(X - x_b) <= tol:
+                x = x_b
+            if x_a == x_b or not min(x_a, x_b) <= x <= max(x_a, x_b):
                 continue
-            root = self._solve(s_a, s_b, x_a, x_b, X)
-            if all(abs(root[0] - other[0]) > 1e-12 * self.s_end for other in found):
-                found.append((*root, piece))
+            s, iterations, s_initial = self._solve(s_a, s_b, x_a, x_b, x)
+            s = max(s, 1e-16 * self.s_end)
+            if all(abs(s - other[0]) > 1e-12 * self.s_end for other in found):
+                found.append((s, iterations, s_initial, piece))
         return found
 
     def kmah(self, piece: int) -> int:
@@ -438,8 +456,9 @@ class TurningBranch:
         tt = float(np.sum(dt))
 
         sizes = [len(seg["h"]) for seg in segments]
-        first_down = segments[0]["end_z"] >= segments[0]["start_z"]
-        last_down = segments[1]["end_z"] >= segments[1]["start_z"]
+        # The turning point can round to the depth of the edge, so the side of
+        # the branch gives the direction, not the depths.
+        first_down, last_down = self.below, not self.below
         i_src = 0 if first_down else sizes[0] - 1
         i_rcv = len(h) - 1 if last_down else len(h) - sizes[-1]
         v_src = v_top[i_src] if first_down else v_bot[i_src]
@@ -451,9 +470,8 @@ class TurningBranch:
         if needs.ray_path:
             pts_list = [[0.0, z_src]]
             x_cum, k0 = 0.0, 0
-            for seg in segments:
+            for seg, going_down in zip(segments, (first_down, last_down)):
                 n_lay = len(seg["h"])
-                going_down = seg["end_z"] >= seg["start_z"]
                 sign = 1.0 if going_down else -1.0
                 z_cum = seg["start_z"]
                 for k in (range(n_lay) if going_down else range(n_lay - 1, -1, -1)):
@@ -553,19 +571,22 @@ class TurningBranch:
            {|g|\,c_e c_f R_0 - u^2 (c_f + c_e)}.
 
         This is :math:`v_e/(c_e^2 X_p) + p^2 v_e |g|/c_e` without the
-        cancellation of its two terms as :math:`c_e \to 0`.  Without a leg
-        *a*, :math:`c_f = c_e` and :math:`R_0` includes all legs.  Only the
-        nearer endpoint can be such an endpoint, so leg *a* lies in the
-        segment to the farther endpoint.
+        cancellation of its two terms as :math:`c_e \to 0`.  A leg that
+        continues the velocity line of the turning layer across a smooth
+        interface also counts as leg *a*.  Without a leg *a*,
+        :math:`c_f = c_e` and :math:`R_0` includes all legs.  Only the nearer
+        endpoint can be such an endpoint, so leg *a* lies in the segment to
+        the farther endpoint.
         """
-        r_0, c_f = float(np.sum(xp_legs)), c_e
-        if self.edge_inside:
+        others, c_f = xp_legs, c_e
+        if self.far is not None and (self.edge_inside or self.start_smooth):
             start = sizes[0] if src_near else 0
             stop = start + (sizes[1] if src_near else sizes[0])
             turn_index = start + int(np.flatnonzero(is_turn[start:stop])[0])
             a = turn_index - 1 if self.below else turn_index + 1
             c_f = float(ca[a] if self.below else cb[a])
-            r_0 -= float(xp_legs[a])
+            others = np.delete(xp_legs, a)
+        r_0 = float(np.sum(others))
         v_e = self.v_edge
         g = self.g
         return v_e * (p * p * g * g * c_f * r_0 - g) / (g * c_e * c_f * r_0 - u * u * (c_f + c_e))
@@ -632,8 +653,15 @@ def _build_branches(ma, z_s, z_d, phase, gradients):
                 z_edge, z_end,
             ))
     branches = [branch for branch in branches if not branch.empty]
+    by_layer = {(branch.layer, branch.below): index for index, branch in enumerate(branches)}
     for index, branch in enumerate(branches):
         branch.index = index
+        if branch.start_smooth:
+            inner = branch.layer - 1 if branch.below else branch.layer + 1
+            if branch.z_edge == (z_d if branch.below else z_s) or inner == l_s == l_d:
+                branch.continues = "own"
+            else:
+                branch.continues = by_layer.get((inner, branch.below))
     return branches
 
 
@@ -704,23 +732,15 @@ def direct_runs(ma: ModelArrays, z_src: float, z_rcv: float, phase: str) -> Dire
     cache = ma.__dict__.setdefault("_turning_runs", {})
     key = (z_s, z_d, phase)
     if key not in cache:
-        cache[key] = _build_runs(ma, z_s, z_d, branches)
+        cache[key] = _build_runs(branches)
     return cache[key]
 
 
-def _build_runs(ma, z_s, z_d, branches) -> DirectRuns:
-    l_s, l_d = _layer_index(z_s, ma.depths), _layer_index(z_d, ma.depths)
-    by_layer = {(branch.layer, branch.below): branch.index for branch in branches}
-    # The family that each smoothly starting branch continues.
+def _build_runs(branches) -> DirectRuns:
     successor = {}
     for branch in branches:
-        if not branch.start_smooth:
-            continue
-        inner = branch.layer - 1 if branch.below else branch.layer + 1
-        if branch.z_edge == (z_d if branch.below else z_s) or inner == l_s == l_d:
-            successor.setdefault("own", branch.index)
-        elif (inner, branch.below) in by_layer:
-            successor.setdefault(by_layer[(inner, branch.below)], branch.index)
+        if branch.continues is not None:
+            successor.setdefault(branch.continues, branch.index)
 
     runs = {}
     continued = set(successor.values())
@@ -758,16 +778,25 @@ def direct_turning_rays(
     z_rcv: float,
     phase: str,
     X: float,
-) -> list[tuple[float, TurningBranch, float, int, float]]:
+    own: bool = False,
+) -> list[tuple[float, TurningBranch, float, int, float, int]]:
     """Turning rays of the direct wave that reach the offset *X*.
 
-    Returns ``(travel time, branch, s, iterations, initial s, piece)`` for
-    each ray.
+    *own* tells whether the ray without a turning point, or the arc, between
+    the two endpoints also reaches *X*.  Returns ``(travel time, branch, s,
+    iterations, initial s, piece)`` for each ray.
     """
     rays = []
+    ended = {"own"} if own else set()
     for branch in direct_branches(ma, z_src, z_rcv, phase):
-        for s, iterations, s_initial, piece in branch.roots(X):
-            rays.append((branch.time(s), branch, s, iterations, s_initial, piece))
+        roots, pieces = branch.roots(X), branch.pieces()
+        if any(piece == len(pieces) - 1 for *_, piece in roots):
+            ended.add(branch.index)
+        if branch.continues in ended and abs(X - pieces[0][2]) <= 2.0 * _JUNCTION_RTOL * X:
+            # The ray at the start of the branch is the last ray of the
+            # family that the branch continues.
+            roots = [root for root in roots if root[3] > 0]
+        rays.extend((branch.time(root[0]), branch, *root) for root in roots)
     return rays
 
 

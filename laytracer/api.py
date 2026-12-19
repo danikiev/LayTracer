@@ -794,8 +794,8 @@ def _direct_rays(
     ray without a turning point, whose outputs are NaN.
     """
     sz, rz = float(src[2]), float(rcv[2])
-    turning = direct_turning_rays(ma, sz, rz, source_phase, epic) if epic >= 1e-10 else []
     own = math.isfinite(values[0])
+    turning = direct_turning_rays(ma, sz, rz, source_phase, epic, own) if epic >= 1e-10 else []
     n_rays = int(own) + len(turning)
     runs = direct_runs(ma, sz, rz, source_phase) if needs.diagnostics else None
     channel = needs.diagnostics and direct_channel(ma, sz, rz, source_phase)

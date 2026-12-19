@@ -21,6 +21,10 @@ from .model import normalize_phase, q_factor_key
 
 _FLOAT_EPS = np.finfo(float).eps
 
+# Relative tolerance of an offset at a junction, where the rays that turn in
+# the next layer continue a family of rays without an edge.
+_JUNCTION_RTOL = 1e-12
+
 SOLVE_OUTPUTS = frozenset({
     "travel_times",
     "rays",
@@ -1813,7 +1817,7 @@ def _solve_arc(
     c2 = (2.0 * v2 * dz - g * r * r) / (2.0 * r * W)
 
     turns = c1 * c2 < 0.0
-    if turns and r * W / X > float(seg.get("v_limit", np.inf)) * (1.0 + 1e-12):
+    if turns and X > _arc_largest_offset(seg) * (1.0 + _JUNCTION_RTOL):
         return _no_ray(
             "No ray in the layer: the arc between the endpoints turns outside it.", needs
         )
