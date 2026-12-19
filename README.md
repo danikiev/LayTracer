@@ -557,6 +557,7 @@ LayTracer/
 │   ├── __init__.py          # Public API exports
 │   ├── model.py             # LayerStack, ModelArrays, build_layer_stack
 │   ├── solver.py            # Core ray tracing solver (q-parameter + Newton)
+│   ├── turning.py           # Direct rays that turn in gradient layers, waves along interfaces
 │   ├── sensitivity.py       # Sparse fixed-topology analytic sensitivities
 │   ├── amplitude.py         # Transmission coefficients, Zoeppritz, Brewster
 │   ├── api.py               # High-level multi-ray interface (trace_rays)
@@ -569,9 +570,10 @@ LayTracer/
 │   ├── 04_reflection_transmission.py
 │   ├── 05_head_waves_first_arrivals.py
 │   ├── 06_gradient_layers.py
-│   ├── 07_amplitude_analysis.py
-│   ├── 08_homogeneous_equivalence.py
-│   ├── 09_visualizing_sensitivities.py
+│   ├── 07_turning_waves.py
+│   ├── 08_amplitude_analysis.py
+│   ├── 09_homogeneous_equivalence.py
+│   ├── 10_visualizing_sensitivities.py
 │   └── README.txt
 ├── branding/                # Branding assets and logo source
 │   └── logo/                # Logo generator, vendored Poppins font, and usage docs

@@ -1,5 +1,5 @@
 r"""
-07. Amplitude analysis
+08. Amplitude analysis
 ======================
 
 This example demonstrates the computation of amplitude-related

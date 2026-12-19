@@ -508,7 +508,7 @@ distance limits using representative validation retraces. LayTracer
 deliberately does not perform those retraces, adapt anchors to an error
 tolerance, or fall back to exact tracing automatically. The visual
 accuracy--cost experiments in
-:ref:`sphx_glr_examples_09_visualizing_sensitivities.py` illustrate this
+:ref:`sphx_glr_examples_10_visualizing_sensitivities.py` illustrate this
 validation workflow.
 
 ----
@@ -966,6 +966,8 @@ the arc earlier and gives a smaller offset.  The spreading uses
 spheres, so both principal curvatures equal :math:`p\,v_e/X` at each
 endpoint.
 
+.. _turning-rays:
+
 Rays that turn in another layer
 -------------------------------
 
@@ -1064,6 +1066,8 @@ Outputs
   direction from the source to the receiver.  ``endpoint_cosines`` has no
   sign, and a ray that turns leaves a deep source downward.
 
+.. _caustics:
+
 Caustics and edges
 ------------------
 
@@ -1111,6 +1115,8 @@ without an edge, and ``branch_edge_distance`` is infinite.  It is also
 infinite in a model without gradients, and NaN where no ray exists.  For
 the other itineraries in a model with gradients, the largest offset
 :math:`X_\infty` counts as an edge.
+
+.. _interface-waves:
 
 Waves along interfaces
 ----------------------
@@ -1256,6 +1262,8 @@ Restrictions
 
 :ref:`sphx_glr_examples_06_gradient_layers.py` compares a layer with a
 gradient and the same layer split into thin layers of constant velocity.
+:ref:`sphx_glr_examples_07_turning_waves.py` shows the branches of two models,
+a triplication and the waves along interfaces.
 
 ----
 

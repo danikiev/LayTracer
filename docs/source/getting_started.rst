@@ -273,6 +273,11 @@ The implementation is separated into focused modules with clear responsibilities
     * Implements the core two-point ray tracing algorithm (dimensionless-parameter Newton solver).
     * Computes per-ray kinematics such as travel time and ray geometry.
 
+* ``laytracer.turning``
+
+    * Finds the direct rays that turn in a layer with a velocity gradient, and the waves along interfaces in models with gradients.
+    * Describes the rays that turn in one layer as a branch, whose folds and ends are the edges of the direct wave.
+
 * ``laytracer.amplitude``
 
     * Implements amplitude-related physics (transmission/reflection coefficients, Brewster-angle analysis).
@@ -350,7 +355,7 @@ Coordinates and anchor distances are in metres, and traveltimes are in
 seconds.  ``receiver_max_distance=None`` keeps every supplied receiver as an
 exact anchor.  Invalid local predictions are ``NaN``; inspect
 ``prediction.reason_matrix`` rather than assuming that every requested branch
-can be extrapolated.  See :ref:`sphx_glr_examples_09_visualizing_sensitivities.py`
+can be extrapolated.  See :ref:`sphx_glr_examples_10_visualizing_sensitivities.py`
 for visual error experiments and :ref:`methodology` for the validity rules.
 
 Design principles
