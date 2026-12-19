@@ -235,6 +235,11 @@ head-wave interface in the ``Depth`` column.
 ### Approximate a dense traveltime table from exact anchors
 
 ```python
+# 609 sources in a vertical section, three receivers at the surface
+x, z = np.meshgrid(np.arange(0.0, 1001.0, 50.0), np.arange(2050.0, 3451.0, 50.0))
+sources = np.column_stack([x.ravel(), np.zeros(x.size), z.ravel()])
+receivers = np.array([[0.0, 0.0, 0.0], [2500.0, 0.0, 0.0], [5000.0, 0.0, 0.0]])
+
 approximator = laytracer.TravelTimeApproximator.fit(
     sources,
     receivers,
@@ -264,8 +269,8 @@ endpoints lie in one homogeneous layer.
 src = np.array([0.0, 0.0, 3000.0])
 rcvs = np.column_stack([
     np.arange(500, 15001, 500),
-    np.zeros(29),
-    np.zeros(29),
+    np.zeros(30),
+    np.zeros(30),
 ])
 
 result = laytracer.trace_rays(
@@ -288,7 +293,7 @@ print(result.trans_product)  # nonnegative coefficient-magnitude product
 
 ```python
 # 2-D ray paths over velocity cross-section
-laytracer.plot.rays_2d(vel_df, rays=[r.ray_path for r in ...])
+laytracer.plot.rays_2d(vel_df, rays=result.rays)
 
 # 1-D velocity profile
 laytracer.plot.velocity_profile(vel_df, param="Vp")
