@@ -38,6 +38,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - the documentation states correctly when sensitivity records are marked invalid, and every public function and dataclass documents its parameters, return values and fields (#21)
 - display formulas in the documentation no longer show a small vertical scroll bar in Chrome and Edge
 - the wheel holds only the ``laytracer`` package; ``docs``, ``examples`` and ``branding`` are no longer installed as top-level packages next to it (#27)
+- the DOI badges link to the DOI of all versions, which resolves to the latest one; Zenodo's ``badge/latestdoi`` addresses return 404 since November 2026
 
 ## [v0.5.0] - 2026-10-12
 

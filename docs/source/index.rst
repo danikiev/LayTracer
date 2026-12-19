@@ -22,7 +22,7 @@ Overview
    **Latest DOI:** |DOI| (:ref:`citing`)
 
    .. |DOI| image:: https://zenodo.org/badge/1160026484.svg
-         :target: https://zenodo.org/badge/latestdoi/1160026484
+         :target: https://doi.org/10.5281/zenodo.18850919
 
 .. only:: latex
 

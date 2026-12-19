@@ -209,12 +209,13 @@ Use this checklist to publish a citable Zenodo record for each tagged release.
 ### Zenodo DOI badge (before first release)
 
 - Get the GitHub repository ID from: `https://api.github.com/repos/{user}/{repo}`.
-- Add a DOI badge to your README before the first release.
+- Add a DOI badge to your README before the first release. Its image needs only the repository ID.
+- After the first release, complete the link of the badge with the concept DOI. Zenodo creates this DOI with the first release. It represents all versions and always resolves to the latest one.
 
 Markdown (`README.md`):
 
 ```markdown
-[![DOI](https://zenodo.org/badge/{github_id}.svg)](https://zenodo.org/badge/latestdoi/{github_id})
+[![DOI](https://zenodo.org/badge/{github_id}.svg)](https://doi.org/10.5281/zenodo.{concept_id})
 ```
 
 reStructuredText (`README.rst`):
@@ -223,16 +224,17 @@ reStructuredText (`README.rst`):
 |DOI|
 
 .. |DOI| image:: https://zenodo.org/badge/{github_id}.svg
-        :target: https://zenodo.org/badge/latestdoi/{github_id}
+        :target: https://doi.org/10.5281/zenodo.{concept_id}
 ```
 
 Example of a badge, this repository:
 
-[![DOI](https://zenodo.org/badge/1160026484.svg)](https://zenodo.org/badge/latestdoi/1160026484)
+[![DOI](https://zenodo.org/badge/1160026484.svg)](https://doi.org/10.5281/zenodo.18850919)
 
 Notes:
 
-- The DOI badge appears only after the first published release, then points to the latest DOI.
+- The DOI badge appears only after the first published release, then shows the DOI of the latest version.
+- Do not link to `https://zenodo.org/badge/latestdoi/{github_id}`. This address was only a redirect on the Zenodo site, and it returns 404 since November 2026.
 - See GitHub documentation for Zenodo webhook/setup details.
 - For this repository, DOI badge setup is already done; keep this section as reference for future migrations/new repos.
 
