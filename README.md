@@ -12,7 +12,7 @@
 **Fast two-point seismic ray tracing in layered media.**
 
 LayTracer is an open-source Python package for computing ray paths, travel times, and amplitude attributes in horizontally layered (1D) velocity models whose layers have a constant velocity or a velocity that changes linearly with depth.
-It traces direct, reflected, transmitted, converted, and head waves, and it returns first-arrival times without a grid.
+It traces direct, turning, reflected, transmitted, converted, and head waves, and it returns first-arrival times without a grid.
 It also computes sparse fixed-topology derivatives of traveltime and ray parameter with respect to layer velocities, interface depths, and source/receiver coordinates for sensitivity analysis and inversion.
 The ray tracing core algorithm is based on the dimensionless ray parameter method of [Fang & Chen (2019)](https://doi.org/10.1111/1365-2478.12799), achieving rapid convergence.
 
@@ -26,8 +26,9 @@ Documentation: [https://danikiev.github.io/LayTracer](https://danikiev.github.io
 | :------- | :--------- |
 | **Ray tracing** | Second-order dimensionless-*q* iteration with a checked bracketed fallback, independently verified endpoint residual, and full precision up to grazing incidence |
 | **Phase itineraries** | Explicit prescribed direct, reflected, transmitted, converted, multiple, and head-wave P–SV/SH paths |
-| **Head waves and first arrivals** | Head waves in closed form, and the earliest of the direct wave and all head waves for every source–receiver pair, as from an eikonal solver but without a grid |
-| **Gradient layers** | Layers with a linear velocity gradient: closed-form circular legs, direct waves that turn in any layer, with all rays of a triplication, and first arrivals that include waves along interfaces |
+| **Head waves and first arrivals** | Head waves and, in models with gradients, other waves along interfaces in closed form, and the earliest of the direct wave and all these waves for every source–receiver pair, as from an eikonal solver but without a grid |
+| **Gradient layers** | Layers whose velocities change linearly with depth, next to layers of constant velocity: closed-form circular arcs, with the same outputs as in constant layers |
+| **Turning waves** | Direct waves that turn in any layer with a gradient: the earliest ray, or all rays of a triplication, with KMAH indices and the distance to the edge of a branch |
 | **Diagnostics** | Opt-in solve route, iterations, residual, conditioning, and criticality margin for every ray |
 | **Sensitivities** | Sparse fixed-topology derivatives of traveltime and physical ray parameter with respect to layer velocities, velocity gradients, interface depths, and endpoints |
 | **Travel time** | Layer-by-layer travel time summation from the solved ray parameter |
@@ -202,10 +203,11 @@ print(kernel.vp_layer_indices, kernel.dtravel_time_dvp)
 print(kernel.vs_layer_indices, kernel.dtravel_time_dvs)
 ```
 
-The itinerary is fixed by the caller. Apart from the first-arrival mode below,
-LayTracer does not search for phase branches. The legacy ``reflection=`` and
-``refraction=`` tuple arguments remain available; in that API ``refraction``
-means a prescribed transmission or mode conversion, not a head wave.
+The itinerary is fixed by the caller. Apart from the first-arrival mode and the
+turning waves below, LayTracer does not search for phase branches. The legacy
+``reflection=`` and ``refraction=`` tuple arguments remain available; in that
+API ``refraction`` means a prescribed transmission or mode conversion, not a
+head wave.
 
 ### Trace head waves and first arrivals
 
@@ -295,22 +297,49 @@ print(first.branches)                   # [1]: the head wave along the basement 
 ``Vp`` and ``Vs`` are the velocities at the top of each layer, and the optional
 ``dVp_dz`` and ``dVs_dz`` columns give their gradients (1/s). Each leg in a
 gradient layer is an arc of a circle with a closed-form offset, time and
-derivatives. Between two endpoints in one gradient layer, the arc can turn: the
-ray to 4 km leaves the source downward. The direct wave also finds rays that
-turn in another layer with a gradient, and returns the earliest; the
-``turning_layers`` output names the layer. ``trace_all_direct_rays()`` returns
-all rays of one pair, also the later arrivals of a triplication, and
-``kmah_indices`` marks the rays that touched a caustic. At 6 km, the ray would
-have to turn in the basement, which has no gradient, so the outputs are NaN and
-the diagnostics give a ``failure_reason``. There, the first arrival is the head
-wave along the basement top. With gradients, a wave also runs along an
-interface without a velocity jump, or along the largest velocity of a gradient
-layer next to a slower layer, and ``first_arrival=True`` and
-``Interaction(depth, "head", phase)`` include these waves. LayTracer traces rays
-with at most one turning point: for a pair in a low-velocity channel,
-``channel`` in the diagnostics is True, and ``first_arrival=True`` gives a
-warning. The traveltime approximator is not available for models with
-gradients.
+derivatives, and all outputs of constant layers are available. Between two
+endpoints in one gradient layer, the arc can turn: the ray to 4 km leaves the
+source downward. At 6 km, the ray would have to turn in the basement, which has
+no gradient, so the outputs are NaN and the diagnostics give a
+``failure_reason``. There, the first arrival is the head wave along the
+basement top. With gradients, a wave also runs along an interface without a
+velocity jump, or along the largest velocity of a gradient layer next to a
+slower layer, and ``first_arrival=True`` and
+``Interaction(depth, "head", phase)`` include these waves. The traveltime
+approximator is not available for models with gradients.
+
+### Trace turning waves and all rays of a triplication
+
+```python
+zone_df = pd.DataFrame({
+    "Depth":  [0.0, 1000.0, 1100.0],
+    "Vp":     [2000.0, 2300.0, 2600.0],
+    "Vs":     [1155.0, 1328.0, 1501.0],
+    "dVp_dz": [0.3, 3.0, 0.3],  # the velocity increases fast from 1000 to 1100 m
+    "dVs_dz": [0.173, 1.73, 0.173],
+})
+turning = laytracer.trace_all_direct_rays(
+    np.array([0.0, 0.0, 100.0]),
+    np.array([5000.0, 0.0, 0.0]),
+    zone_df,
+    requested={"travel_times", "rays", "turning_layers", "kmah_indices", "diagnostics"},
+)
+print(turning.travel_times)    # three rays, at 2.428, 2.440 and 2.473 s
+print(turning.turning_layers)  # [0 2 1]: the rows of the layers in which they turn
+print(turning.kmah_indices)    # [0 0 1]: the last ray touched a caustic
+```
+
+Where the velocity increases with depth, a ray of the direct wave can turn and
+come back up. ``trace_rays()`` returns the earliest direct ray, also if it turns
+in a layer below or above both endpoints. ``trace_all_direct_rays()`` returns
+all direct rays of one source-receiver pair, sorted by time, and so also the
+later arrivals of a triplication. ``turning_layers`` is -1 for a ray that does
+not turn. ``kmah_indices`` counts the caustics that a ray touches; each one
+shifts the phase of the amplitude by 90 degrees. ``branch_edge_distance`` in the
+diagnostics is the offset distance to the nearest edge of a branch, where the
+amplitudes of ray theory are not accurate. LayTracer traces rays with at most
+one turning point: for a pair in a low-velocity channel, ``channel`` in the
+diagnostics is True, and ``first_arrival=True`` gives a warning.
 
 ### Approximate a dense traveltime table from exact anchors
 
@@ -396,7 +425,7 @@ explorer.save("explorer.html")
 
 | Symbol | Description |
 | --- | --- |
-| `LayerStack` | Data class holding layer thicknesses, velocities (Vp, Vs), densities, and Q-factors |
+| `LayerStack` | Data class holding layer thicknesses, velocities (Vp, Vs) and their gradients, densities, and Q-factors |
 | `ModelArrays` | Pre-extracted NumPy arrays from a velocity DataFrame for efficient repeated tracing |
 | `build_layer_stack(vel_model, z_src, z_rcv)` | Extract the traversed layer stack between source and receiver depths (accepts DataFrame or `ModelArrays`) |
 
@@ -406,7 +435,7 @@ explorer.save("explorer.html")
 | --- | --- |
 | `solve(h, v, segments, interactions, ...)` | Low-level two-point solve for a compiled path |
 | `RayResult` | Result container: travel time, ray path, physical and transformed ray parameters, optional attributes, and diagnostics |
-| `SolveDiagnostics` | Solve route, iteration counts, transformed and physical parameters, endpoint residual, conditioning, and criticality margin |
+| `SolveDiagnostics` | Solve route, iteration counts, transformed and physical parameters, endpoint residual, conditioning, and criticality margin; with velocity gradients also the reason where no ray exists, the number of direct rays, the distance to the edge of a branch, and the mark of a low-velocity channel |
 | `offset(q, h, lmd)` | Total horizontal offset *X(q)* |
 | `offset_dq(q, h, lmd)` | First derivative d*X*/d*q* |
 | `offset_dq2(q, h, lmd)` | Second derivative d²*X*/d*q*² |
@@ -432,7 +461,7 @@ The first three functions also take the keyword arguments `q` and `vmax`, with w
 | `trace_rays(sources, receivers, velocity_df, ...)` | Trace all source–receiver pairs with optional parallelism; multi-phase input returns a phase-keyed result dictionary; `first_arrival=True` returns the earliest of the direct wave and the head waves |
 | `trace_all_direct_rays(source, receiver, velocity_df, ...)` | Trace all rays of the direct wave between one source and one receiver, sorted by time, in a model with velocity gradients |
 | `Interaction` / `RayItinerary` | Ordered, fixed-topology reflection, transmission/mode-conversion and head-wave description |
-| `TraceResult` | Container: source phase, travel times, ray paths, ray parameters, optional attributes, wavefront at the endpoints, diagnostics, sensitivities, and branches |
+| `TraceResult` | Container: source phase, travel times, ray paths, ray parameters, optional attributes, wavefront and ray directions at the endpoints, turning layers, KMAH indices, diagnostics, sensitivities, and branches |
 | `RaySensitivity` | Sparse fixed-topology derivatives with respect to layer velocities, velocity gradients, interface depths, and endpoint coordinates |
 
 ### Approximation
@@ -460,8 +489,8 @@ The first three functions also take the keyword arguments `q` and `vmax`, with w
 Full documentation is built with [Sphinx](https://www.sphinx-doc.org) and includes:
 
 - **Getting Started** — installation and environment setup
-- **Methodology** — complete mathematical derivations (dimensionless parameter, Newton iteration, travel time, head waves and first arrivals, *t\**, geometrical spreading, wavefront curvatures, Zoeppritz coefficients, critical & Brewster angles, 3-D extension)
-- **Examples Gallery** — runnable scripts rendered with [Sphinx-Gallery](https://sphinx-gallery.github.io)
+- **Methodology** — complete mathematical derivations (dimensionless parameter, Newton iteration, travel time, head waves and first arrivals, *t\**, geometrical spreading, wavefront curvatures, Zoeppritz coefficients, critical & Brewster angles, gradient layers and turning rays, 3-D extension)
+- **Examples Gallery** — runnable scripts for each wave type, with interactive ray explorers, rendered with [Sphinx-Gallery](https://sphinx-gallery.github.io)
 - **Comparisons** — LayTracer against exact solutions and other codes, such as grid eikonal solvers
 - **API Reference** — auto-generated from docstrings with [numpydoc](https://numpydoc.readthedocs.io)
 
@@ -552,6 +581,8 @@ LayTracer implements the method of [Fang & Chen (2019)](https://doi.org/10.1111/
    - Full P-SV R/T coefficients and decoupled SH-SH coefficients (Lay & Wallace (1995) formulation)
 
 5. **Head waves** travel along an interface with the velocity of the faster layer beyond it, which fixes their ray parameter. Their travel time and path therefore have a closed form. The first-arrival mode takes the earliest of the direct wave and all head waves.
+
+6. **Gradient layers and turning rays**: in a layer whose velocity changes linearly with depth, a ray is an arc of a circle, and its offset and time have a closed form in the same parameter *q*. Where the velocity increases with depth, the direct wave can turn. The rays that turn in one layer form a branch, and where branches fold back or overlap, several rays reach the same receiver.
 
 ### Key references
 

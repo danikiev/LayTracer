@@ -13,7 +13,7 @@ Overview
          :align: center
          :width: 520px
 
-**LayTracer** is an open-source Python package for computing ray paths, travel times, and amplitude attributes in horizontally layered (1D) velocity models with constant layer velocities. It traces direct, reflected, transmitted, converted, and head waves, and it returns first-arrival times without a grid. It is based on the dimensionless ray parameter method of :cite:t:`FangChen2019`, achieving rapid convergence.
+**LayTracer** is an open-source Python package for computing ray paths, travel times, and amplitude attributes in horizontally layered (1D) velocity models whose layers have a constant velocity or a velocity that changes linearly with depth. It traces direct, turning, reflected, transmitted, converted, and head waves, and it returns first-arrival times without a grid. It is based on the dimensionless ray parameter method of :cite:t:`FangChen2019`, achieving rapid convergence.
 
 **Current Version:** |release| (:ref:`changelog`)
 
@@ -37,11 +37,13 @@ Overview
 * Checked two-point solves using the dimensionless ray parameter
 * Explicit prescribed reflected, transmitted, converted, multiple, and head-wave paths
 * First arrivals as the earliest of the direct wave and all head waves, without a grid
+* Layers with a linear velocity gradient, whose rays are circular arcs in closed form
+* Turning waves, with all rays of a triplication and their KMAH indices
 * Opt-in numerical diagnostics and sparse fixed-topology sensitivities
 * Travel time, attenuation, and relative spreading/coefficient attributes
 * Ray direction cosines and wavefront curvatures at the source and at the receiver
 * Efficient parallel computations via `Joblib <https://joblib.readthedocs.io/>`_
-* Standalone `Matplotlib <https://matplotlib.org/>`_ / `Plotly <https://plotly.com/>`_ visualisation
+* Standalone `Matplotlib <https://matplotlib.org/>`_ / `Plotly <https://plotly.com/>`_ visualisation and an interactive ray explorer
 * Comprehensive `Sphinx <https://www.sphinx-doc.org/>`_ documentation with extensive theory available at `danikiev.github.io/LayTracer <https://danikiev.github.io/LayTracer>`_
 
 .. only:: html
