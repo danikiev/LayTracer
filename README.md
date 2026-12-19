@@ -12,6 +12,7 @@
 **Fast two-point seismic ray tracing in layered media.**
 
 LayTracer is an open-source Python package for computing ray paths, travel times, and amplitude attributes in horizontally layered (1D) velocity models with constant layer velocities.
+It traces direct, reflected, transmitted, converted, and head waves, and it returns first-arrival times without a grid.
 It also computes sparse fixed-topology derivatives of traveltime and ray parameter with respect to layer velocities, interface depths, and source/receiver coordinates for sensitivity analysis and inversion.
 The ray tracing core algorithm is based on the dimensionless ray parameter method of [Fang & Chen (2019)](https://doi.org/10.1111/1365-2478.12799), achieving rapid convergence.
 
@@ -23,17 +24,19 @@ Documentation: [https://danikiev.github.io/LayTracer](https://danikiev.github.io
 
 | Category | Capability |
 | :------- | :--------- |
-| **Ray tracing** | Second-order dimensionless-*q* iteration with a checked bracketed fallback and independently verified endpoint residual |
-| **Phase itineraries** | Explicit prescribed direct, reflected, transmitted, converted, and multiple P–SV/SH paths |
+| **Ray tracing** | Second-order dimensionless-*q* iteration with a checked bracketed fallback, independently verified endpoint residual, and full precision up to grazing incidence |
+| **Phase itineraries** | Explicit prescribed direct, reflected, transmitted, converted, multiple, and head-wave P–SV/SH paths |
+| **Head waves and first arrivals** | Head waves in closed form, and the earliest of the direct wave and all head waves for every source–receiver pair, as from an eikonal solver but without a grid |
 | **Diagnostics** | Opt-in solve route, iterations, residual, conditioning, and criticality margin for every ray |
 | **Sensitivities** | Sparse fixed-topology derivatives of traveltime and physical ray parameter with respect to layer velocities, interface depths, and endpoints |
 | **Travel time** | Layer-by-layer travel time summation from the solved ray parameter |
 | **Attenuation** | Intrinsic absorption operator *t\** from quality factors *Q* |
 | **Relative amplitude attributes** | Geometrical spreading, attenuation, and angle-dependent P-SV/SH coefficient products; these are not complete synthetic amplitudes |
+| **Wavefront at the endpoints** | Opt-in ∂*X*/∂*p*, ray direction cosines, and principal curvatures of the wavefront at the source and at the receiver |
 | **Brewster angles** | Automatic detection of Brewster-like zeros in R/T coefficient curves |
 | **Parallel execution** | Multi-ray tracing with `joblib` / `loky` backend for large surveys |
 | **Visualisation** | 2-D ray path plots (matplotlib) and interactive 3-D viewer (Plotly) |
-| **Documentation** | Comprehensive [Sphinx docs](https://danikiev.github.io/LayTracer/) with extensive theory, gallery examples, and API reference |
+| **Documentation** | Comprehensive [Sphinx docs](https://danikiev.github.io/LayTracer/) with extensive theory, gallery examples, comparisons with exact solutions and other codes, and API reference |
 
 ---
 
@@ -232,6 +235,32 @@ that an eikonal solver computes on a grid; LayTracer computes it from rays,
 without a grid. ``branches`` is -1 for the direct wave, or the row of the
 head-wave interface in the ``Depth`` column.
 
+### Get the wavefront at the source and at the receiver
+
+```python
+front = laytracer.trace_rays(
+    source,
+    receiver,
+    vel_df,
+    requested={
+        "travel_times",
+        "doffset_dray_parameter",
+        "endpoint_cosines",
+        "wavefront_curvatures",
+    },
+)
+print(front.endpoint_cosines[0])         # at the source, at the receiver
+print(front.wavefront_curvatures[0, 1])  # at the receiver (1/m): in the ray plane, across it
+```
+
+``endpoint_cosines`` are the cosines of the angle between the ray and the
+vertical. ``wavefront_curvatures`` are the two principal curvatures of the
+wavefront where the ray meets each endpoint, for a wave that comes from the
+other endpoint. In a homogeneous model both are one over the source-receiver
+distance; in a layered model they generally differ from it and from each other.
+``doffset_dray_parameter`` is ∂*X*/∂*p*, from which the geometrical spreading
+and the curvature in the ray plane follow.
+
 ### Approximate a dense traveltime table from exact anchors
 
 ```python
@@ -320,7 +349,7 @@ fig.show()
 | Symbol | Description |
 | --- | --- |
 | `solve(h, v, segments, interactions, ...)` | Low-level two-point solve for a compiled path |
-| `RayResult` | Result container: travel time, ray path, ray parameter, optional attributes, and diagnostics |
+| `RayResult` | Result container: travel time, ray path, physical and transformed ray parameters, optional attributes, and diagnostics |
 | `SolveDiagnostics` | Solve route, iteration counts, transformed and physical parameters, endpoint residual, conditioning, and criticality margin |
 | `offset(q, h, lmd)` | Total horizontal offset *X(q)* |
 | `offset_dq(q, h, lmd)` | First derivative d*X*/d*q* |
@@ -338,13 +367,15 @@ fig.show()
 | `normalize_rt_coefficient(coeff, p, v_in, rho_in, v_out, rho_out)` | Energy-flux normalization of R/T coefficients (Červený, 2001) |
 | `find_brewster_angles(rt_coefficients, angles, ...)` | Detect Brewster-like zeros in R/T curves |
 
+The first three functions also take the keyword arguments `q` and `vmax`, with which they keep full precision near grazing incidence.
+
 ### Multi-ray
 
 | Symbol | Description |
 | --- | --- |
 | `trace_rays(sources, receivers, velocity_df, ...)` | Trace all source–receiver pairs with optional parallelism; multi-phase input returns a phase-keyed result dictionary; `first_arrival=True` returns the earliest of the direct wave and the head waves |
 | `Interaction` / `RayItinerary` | Ordered, fixed-topology reflection, transmission/mode-conversion and head-wave description |
-| `TraceResult` | Container: source phase, travel times, ray paths, ray parameters, optional attributes, diagnostics, sensitivities, and branches |
+| `TraceResult` | Container: source phase, travel times, ray paths, ray parameters, optional attributes, wavefront at the endpoints, diagnostics, sensitivities, and branches |
 | `RaySensitivity` | Sparse fixed-topology derivatives with respect to layer velocities, interface depths, and endpoint coordinates |
 
 ### Approximation
@@ -371,8 +402,9 @@ fig.show()
 Full documentation is built with [Sphinx](https://www.sphinx-doc.org) and includes:
 
 - **Getting Started** — installation and environment setup
-- **Methodology** — complete mathematical derivations (dimensionless parameter, Newton iteration, travel time, *t\**, geometrical spreading, Zoeppritz coefficients, critical & Brewster angles, 3-D extension)
+- **Methodology** — complete mathematical derivations (dimensionless parameter, Newton iteration, travel time, head waves and first arrivals, *t\**, geometrical spreading, wavefront curvatures, Zoeppritz coefficients, critical & Brewster angles, 3-D extension)
 - **Examples Gallery** — runnable scripts rendered with [Sphinx-Gallery](https://sphinx-gallery.github.io)
+- **Comparisons** — LayTracer against exact solutions and other codes, such as grid eikonal solvers
 - **API Reference** — auto-generated from docstrings with [numpydoc](https://numpydoc.readthedocs.io)
 
 ### Build the docs
@@ -461,6 +493,8 @@ LayTracer implements the method of [Fang & Chen (2019)](https://doi.org/10.1111/
    - Geometrical spreading from analytic ∂*X*/∂*p*
    - Full P-SV R/T coefficients and decoupled SH-SH coefficients (Lay & Wallace (1995) formulation)
 
+5. **Head waves** travel along an interface with the velocity of the faster layer beyond it, which fixes their ray parameter. Their travel time and path therefore have a closed form. The first-arrival mode takes the earliest of the direct wave and all head waves.
+
 ### Key references
 
 - Fang, X. & Chen, X. (2019). *A fast and robust two-point ray tracing method in layered media with constant or linearly varying layer velocity.* Geophysical Prospecting, 67(7), 1811–1824. [doi:10.1111/1365-2478.12799](https://doi.org/10.1111/1365-2478.12799)
@@ -484,11 +518,16 @@ Test modules:
 - `test_solver.py` — Newton convergence, Snell's law, travel time accuracy
 - `test_amplitude.py` — Zoeppritz coefficients, energy-flux normalization, Brewster detection
 - `test_api.py` — multi-ray tracing interface
+- `test_head_waves.py` — head waves and first arrivals against closed-form solutions
+- `test_wavefront.py` — ∂*X*/∂*p*, endpoint cosines and wavefront curvatures against exact answers
 - `test_sensitivity.py` — analytic traveltime and ray-parameter derivatives
+- `test_approximation.py` — traveltime approximation from exact anchors
 - `test_generalized.py` — generalized layered-media validation cases
 - `test_homogeneous_equivalence.py` — homogeneous-medium equivalence checks
 - `test_plot.py` — plotting helpers and visualisation options
 - `test_symmetry.py` — reciprocity and physical consistency checks
+- `test_docstrings.py` — documentation of every public parameter, return value and field
+- `test_source_ascii.py` — plain ASCII in the package source
 
 ---
 
@@ -501,6 +540,7 @@ LayTracer/
 │   ├── model.py             # LayerStack, ModelArrays, build_layer_stack
 │   ├── solver.py            # Core ray tracing solver (q-parameter + Newton)
 │   ├── sensitivity.py       # Sparse fixed-topology analytic sensitivities
+│   ├── approximation.py     # Traveltime approximation from exact anchors
 │   ├── amplitude.py         # Transmission coefficients, Zoeppritz, Brewster
 │   ├── api.py               # High-level multi-ray interface (trace_rays)
 │   └── plot.py              # Visualisation (2-D, 3-D, velocity profiles)
@@ -511,25 +551,34 @@ LayTracer/
 │   ├── 04_amplitude_analysis.py
 │   ├── 05_homogeneous_equivalence.py
 │   ├── 06_visualizing_sensitivities.py
+│   ├── 07_head_waves_first_arrivals.py
 │   └── README.txt
+├── comparisons/             # Scripts of the comparison pages, run by hand
 ├── branding/                # Branding assets and logo source
 │   └── logo/                # Logo generator, vendored Poppins font, and usage docs
 ├── pytests/                 # Test suite
 │   ├── test_solver.py
 │   ├── test_amplitude.py
 │   ├── test_api.py
+│   ├── test_head_waves.py
+│   ├── test_wavefront.py
 │   ├── test_sensitivity.py
+│   ├── test_approximation.py
 │   ├── test_generalized.py
 │   ├── test_homogeneous_equivalence.py
 │   ├── test_plot.py
-│   └── test_symmetry.py
+│   ├── test_symmetry.py
+│   ├── test_docstrings.py
+│   └── test_source_ascii.py
 ├── docs/                    # Sphinx documentation
 │   └── source/
 |       ├── api/                # Generated API reference pages
 │       |   └── index.rst       # API reference landing page
 |       ├── changelog.rst       # Changelog page with a placeholder for changelog content generated from CHANGELOG.md
 │       ├── citing.rst          # Citation information and BibTeX entries
+│       ├── comparisons/        # Comparison pages with their stored results
 │       ├── conf.py             # Sphinx configuration
+│       ├── contributing.rst    # How to report issues and propose changes
 │       ├── credits.rst         # Author and contributor acknowledgements and library credits
 │       ├── getting_started.rst # Installation and quick start
 │       ├── index.rst           # Main index page with links to all sections
