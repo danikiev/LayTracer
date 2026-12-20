@@ -16,6 +16,9 @@ Model
 .. autoclass:: laytracer.ModelArrays
    :members:
 
+.. autoclass:: laytracer.LayerDip
+   :members:
+
 .. autofunction:: laytracer.build_layer_stack
 
 Solver

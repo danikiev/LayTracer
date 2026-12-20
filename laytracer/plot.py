@@ -808,8 +808,8 @@ def ray_explorer(
     ------
     ValueError
         If the sources differ, a result has another number of rays than
-        there are receivers or has no ray paths, or there are more than
-        four waves.
+        there are receivers, has no ray paths or was traced with a nonzero
+        ``dip``, or there are more than four waves.
     """
     from ._explorer import build
 

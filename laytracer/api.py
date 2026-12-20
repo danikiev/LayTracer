@@ -21,6 +21,7 @@ import psutil
 from joblib import Parallel, delayed, parallel_config
 
 from .model import (
+    LayerDip,
     ModelArrays,
     _gradient_keys,
     _layer_index,
@@ -40,6 +41,7 @@ from .solver import (
     SolveDiagnostics,
     _head_wave_times,
     _Needs,
+    _no_ray,
     _solve_head_wave,
     solve,
     transmission_product,
@@ -91,6 +93,14 @@ _COLUMNS = (
 )
 
 
+class _UnreachableError(ValueError):
+    """The itinerary cannot connect the endpoints of one pair.
+
+    :func:`_trace_pair` turns it into a ``ValueError`` with the same message
+    without ``dip``, and into NaN outputs of the pair with ``dip``.
+    """
+
+
 @dataclass(frozen=True)
 class Interaction:
     """One ordered reflection or transmission in a prescribed itinerary.
@@ -98,7 +108,8 @@ class Interaction:
     Parameters
     ----------
     depth : float
-        Model-interface depth (m, positive downward).
+        Model-interface depth (m, positive downward): its value in the
+        ``Depth`` column, also with ``dip`` in :func:`trace_rays`.
     kind : {"reflect", "transmit", "head"}
         Whether propagation reverses or retains its vertical direction.
         ``"head"`` is a head wave: the ray meets the interface at the
@@ -173,7 +184,8 @@ class TraceResult:
         Ray paths; each element is shape ``(M_i, 3)`` in the original
         3-D coordinate system.  *None* if not requested.
     ray_parameters : numpy.ndarray or None
-        Horizontal slowness *p* for each ray, shape ``(n_rays,)``.
+        Horizontal slowness *p* for each ray, shape ``(n_rays,)``.  With
+        ``dip``, the component of the slowness along the layers.
     tstar : numpy.ndarray or None
         Attenuation operator :math:`t^*` for each ray, shape ``(n_rays,)``.
     spreading : numpy.ndarray or None
@@ -196,10 +208,12 @@ class TraceResult:
         earliest branch. *None* if not requested.
     doffset_dray_parameter : numpy.ndarray or None
         Derivative :math:`X_p = \partial X/\partial p` of the offset with
-        respect to the ray parameter (m^2/s), shape ``(n_rays,)``.
+        respect to the ray parameter (m^2/s), shape ``(n_rays,)``.  With
+        ``dip``, :math:`X` is the offset along the layers.
     endpoint_cosines : numpy.ndarray or None
         Cosines of the angle between the ray and the vertical at the source
-        and at the receiver, shape ``(n_rays, 2)``.
+        and at the receiver, shape ``(n_rays, 2)``.  With ``dip``, the angle
+        between the ray and the normal of the layers.
     wavefront_curvatures : numpy.ndarray or None
         Principal curvatures of the wavefront (1/m), shape
         ``(n_rays, 2, 2)``: ``[:, 0]`` at the source and ``[:, 1]`` at the
@@ -211,7 +225,8 @@ class TraceResult:
         shape ``(n_rays, 2)``: +1 where the ray moves downward and -1 where
         it moves upward, both in the direction from the source to the
         receiver, and 0 where it is horizontal.  In a layer with a velocity
-        gradient, a ray can leave a deep source downward.
+        gradient, a ray can leave a deep source downward.  With ``dip``, +1
+        where the ray moves toward the deeper layers along the normal.
     turning_layers : numpy.ndarray or None
         Layer in which each ray turns, shape ``(n_rays,)``: its row in the
         ``Depth`` column of the model, or -1 for a ray without a turning
@@ -225,6 +240,12 @@ class TraceResult:
         where no ray exists.  Each caustic multiplies the amplitude by
         :math:`e^{-i\pi/2}` (see the Notes of :func:`trace_rays`).  *None*
         if not requested.
+    dip : LayerDip or None
+        Dip of the layers, as given to :func:`trace_rays`, or *None* for
+        horizontal layers.  With a dip, ``rays`` are in the frame of the
+        user, while ``ray_parameters``, ``doffset_dray_parameter``,
+        ``endpoint_cosines`` and ``endpoint_directions`` refer to the frame
+        of the layers (see the Notes of :func:`trace_rays`).
     """
 
     travel_times: np.ndarray
@@ -244,6 +265,7 @@ class TraceResult:
     endpoint_directions: np.ndarray | None = None
     turning_layers: np.ndarray | None = None
     kmah_indices: np.ndarray | None = None
+    dip: LayerDip | None = None
 
 
 def _normalize_requested(requested: Sequence[str] | None) -> frozenset[str]:
@@ -397,6 +419,55 @@ def _format_bytes(n_bytes: float) -> str:
     return f"{n_bytes / 1e6:.1f} MB"
 
 
+def _no_path(reason: str, kw: dict) -> tuple:
+    """Per-ray tuple of a pair that the itinerary cannot reach: NaN outputs, an empty path."""
+    res = _no_ray(reason, _Needs(
+        ray_path=kw["need_rays"],
+        ray_parameter=kw["need_ray_parameters"],
+        tstar=kw["need_tstar"],
+        spreading=kw["need_spreading"],
+        trans_product=kw["need_trans_product"],
+        complex_product=kw["need_complex_coefficient_product"],
+        diagnostics=kw["need_diagnostics"],
+        doffset=kw.get("need_doffset_dray_parameter", False),
+        cosines=kw.get("need_endpoint_cosines", False),
+        curvatures=kw.get("need_wavefront_curvatures", False),
+        directions=kw.get("need_endpoint_directions", False),
+    ))
+    return (
+        res.travel_time,
+        np.empty((0, 3)) if kw["need_rays"] else None,
+        res.ray_parameter,
+        res.tstar,
+        res.spreading,
+        res.trans_product,
+        res.complex_coefficient_product,
+        res.diagnostics,
+        _empty_sensitivity(False, reason) if kw["need_sensitivities"] else None,
+        res.doffset_dray_parameter,
+        res.endpoint_cosines,
+        res.wavefront_curvatures,
+        res.endpoint_directions,
+    )
+
+
+def _trace_pair(trace, nan_if_unreachable: bool, **kw):
+    """Trace one pair with *trace*, :func:`_trace_one` or :func:`_trace_one_many`.
+
+    With *nan_if_unreachable* (``trace_rays`` with ``dip``), a pair that the
+    itinerary cannot reach gets NaN outputs, an empty path and the reason,
+    instead of a ``ValueError`` for the whole call.
+    """
+    try:
+        return trace(**kw)
+    except _UnreachableError as error:
+        if not nan_if_unreachable:
+            raise ValueError(str(error)) from None
+        if "source_phases" in kw:
+            return {phase: _no_path(str(error), kw) for phase in kw["source_phases"]}
+        return _no_path(str(error), kw)
+
+
 def _trace_batch(tile, src_tile, rcv_tile, kw):
     """Worker function: trace every source-receiver pair of one tile.
 
@@ -409,6 +480,7 @@ def _trace_batch(tile, src_tile, rcv_tile, kw):
     source_phases = kw.pop("source_phases")
     return_dict = kw.pop("return_dict")
     first_arrival = kw.pop("first_arrival", False)
+    nan_if_unreachable = kw.pop("nan_if_unreachable", False)
     n = len(src_tile) * len(rcv_tile)
     columns = {phase: _empty_columns(n, kw) for phase in source_phases}
     kw.pop("need_branches", None)
@@ -424,12 +496,14 @@ def _trace_batch(tile, src_tile, rcv_tile, kw):
                     for phase in source_phases
                 }
             elif return_dict:
-                per_phase = _trace_one_many(
+                per_phase = _trace_pair(
+                    _trace_one_many, nan_if_unreachable,
                     src=src, rcv=rcv, source_phases=source_phases, **kw
                 )
             else:
                 per_phase = {
-                    source_phases[0]: _trace_one(
+                    source_phases[0]: _trace_pair(
+                        _trace_one, nan_if_unreachable,
                         src=src, rcv=rcv, source_phase=source_phases[0], **kw
                     )
                 }
@@ -581,12 +655,12 @@ def _compile_ordered_itinerary(
     for interaction in interactions:
         delta = interaction.depth - current_depth
         if abs(delta) <= depth_tolerance:
-            raise ValueError(
+            raise _UnreachableError(
                 f"Cannot {interaction.kind} at the starting depth {interaction.depth} immediately."
             )
         incoming_direction = 1.0 if delta > 0.0 else -1.0
         if direction is not None and incoming_direction != direction:
-            raise ValueError(
+            raise _UnreachableError(
                 f"Interaction at depth {interaction.depth} is not reachable in the current "
                 "vertical direction."
             )
@@ -596,7 +670,7 @@ def _compile_ordered_itinerary(
             ma, current_depth, interaction.depth, current_phase
         )
         if segment is None:
-            raise ValueError(
+            raise _UnreachableError(
                 f"Cannot {interaction.kind} at the starting depth {interaction.depth} immediately."
             )
         ray_segments.append(segment)
@@ -624,7 +698,7 @@ def _compile_ordered_itinerary(
     if abs(receiver_delta) > depth_tolerance:
         receiver_direction = 1.0 if receiver_delta > 0.0 else -1.0
         if direction is not None and receiver_direction != direction:
-            raise ValueError(
+            raise _UnreachableError(
                 "Receiver depth is not reachable after the final itinerary interaction."
             )
         segment = _segment_between(ma, current_depth, receiver_depth, current_phase)
@@ -1268,7 +1342,9 @@ def _trace_one(
                     props_beyond = _get_material_props(sub_z, going_down)
                     seg_idx = len(ray_segments) - 1
                     if seg_idx < 0:
-                        raise ValueError(f"Cannot reflect at the starting depth {sub_z} immediately.")
+                        raise _UnreachableError(
+                            f"Cannot reflect at the starting depth {sub_z} immediately."
+                        )
 
                     inter_meta.append({
                         "type": "reflection",
@@ -1285,7 +1361,9 @@ def _trace_one(
                 props_beyond = _get_material_props(sub_z, going_down)
                 seg_idx = len(ray_segments) - 1
                 if seg_idx < 0:
-                    raise ValueError(f"Cannot refract at the starting depth {sub_z} immediately.")
+                    raise _UnreachableError(
+                        f"Cannot refract at the starting depth {sub_z} immediately."
+                    )
 
                 inter_meta.append({
                     "type": "refraction",
@@ -1746,6 +1824,42 @@ def _check_gradient_restrictions(
             )
 
 
+def _origin(dip: LayerDip) -> np.ndarray:
+    """The point O = (x0, y0, 0) of *dip*."""
+    return np.array([dip.origin[0], dip.origin[1], 0.0])
+
+
+def _to_layer_frame(dip: LayerDip, points: np.ndarray) -> np.ndarray:
+    """Coordinates P' = R (P - O) of points, shape ``(n, 3)``, in the frame of the layers."""
+    return (np.asarray(points, dtype=float) - _origin(dip)) @ dip.rotation().T
+
+
+def _to_user_frame(dip: LayerDip, points: np.ndarray) -> np.ndarray:
+    """Coordinates P = O + R^T P' of points of the frame of the layers, shape ``(n, 3)``."""
+    return np.asarray(points, dtype=float) @ dip.rotation() + _origin(dip)
+
+
+def _layer_frame_model(velocity_df: pd.DataFrame, cos_dip: float) -> pd.DataFrame:
+    """The model along the normal of the layers: depths times cos(dip), gradients over it."""
+    model = velocity_df.copy()
+    model["Depth"] = velocity_df["Depth"].to_numpy(dtype=float) * cos_dip
+    for name in ("dVp_dz", "dVs_dz"):
+        if name in model.columns:
+            model[name] = velocity_df[name].to_numpy(dtype=float) / cos_dip
+    return model
+
+
+def _in_user_frame(traced, dip: LayerDip):
+    """Record *dip* in the results and return their ray paths to the frame of the user."""
+    for result in traced.values() if isinstance(traced, dict) else (traced,):
+        result.dip = dip
+        if dip.angle != 0.0 and result.rays is not None:
+            result.rays = [
+                None if ray is None else _to_user_frame(dip, ray) for ray in result.rays
+            ]
+    return traced
+
+
 def trace_rays(
     sources: np.ndarray,
     receivers: np.ndarray,
@@ -1764,6 +1878,7 @@ def trace_rays(
     verbose: bool = True,
     itinerary: RayItinerary | None = None,
     first_arrival: bool = False,
+    dip: LayerDip | None = None,
 ) -> TraceResult | dict[str, TraceResult]:
     r"""Trace rays for all source-receiver pairs.
 
@@ -1838,6 +1953,10 @@ def trace_rays(
         In a model with velocity gradients, the direct wave includes the
         rays that turn, and the head waves include the other waves along
         interfaces (see Notes).
+    dip : LayerDip, optional
+        Common dip of all interfaces.  The model is then the log of a
+        vertical well at the origin of the dip (see Notes).  *None*, the
+        default, means horizontal layers.
 
     Returns
     -------
@@ -1940,6 +2059,30 @@ def trace_rays(
     layer on the side of the endpoints. The three outputs are NaN for
     coincident endpoints.
 
+    With ``dip``, all interfaces are parallel planes with the dip
+    :math:`\delta`. In the frame of the layers of :class:`LayerDip`, the
+    model is horizontally layered, so every ray stays in one plane and every
+    wave type of horizontal layers applies. LayTracer rotates the endpoints
+    into that frame, traces the rays there, and returns the paths in the
+    frame of the user. The ``Depth`` column gives the vertical depths of the
+    interfaces at the origin of the dip, so that an interface lies at the
+    distance ``Depth`` :math:`\cos\delta` from it along the normal. The
+    depths of an ``Interaction`` and of ``reflection`` and ``refraction``
+    are ``Depth`` values. The gradient columns are vertical gradients along
+    the vertical through the origin; along the normal, the gradient is
+    ``dVp_dz`` :math:`/\cos\delta`. Travel times, :math:`t^*`, amplitudes,
+    curvatures, branches and diagnostics do not depend on the frame.
+    ``ray_parameters`` is the component of the slowness along the layers,
+    :math:`X` in ``doffset_dray_parameter`` is the offset along them, and
+    ``endpoint_cosines`` and ``endpoint_directions`` refer to the normal. A
+    pair that an itinerary cannot reach, for example a receiver beyond the
+    line where an interface reaches the surface, gets NaN outputs, an empty
+    ray path and a ``failure_reason`` in its diagnostics; without ``dip``,
+    such a pair raises a ``ValueError``. As for horizontal layers, the model
+    continues above the ground, so a path can leave the ground where an
+    interface crops out between the endpoints. A dip of zero gives the
+    results of horizontal layers.
+
     Above ``sequential_limit`` the source-receiver matrix is split into
     tiles of at most ``rays_per_chunk`` rays. Each task writes its rays into
     NumPy columns, and the columns are copied into the preallocated output
@@ -1962,6 +2105,8 @@ def trace_rays(
         raise ValueError(
             "first_arrival cannot be combined with itinerary, reflection or refraction."
         )
+    if dip is not None and not isinstance(dip, LayerDip):
+        raise TypeError("dip must be a LayerDip object.")
     ordered_interactions: tuple[Interaction, ...] | None = None
     if itinerary is not None:
         if not isinstance(itinerary, RayItinerary):
@@ -2058,6 +2203,25 @@ def trace_rays(
     if common:
         raise ValueError(f"Cannot strictly reflect and refract at the same depth(s): {common}")
 
+    if dip is not None and dip.angle != 0.0:
+        if need_sensitivities:
+            raise ValueError("Sensitivities are not yet available with dip.")
+        # Trace in the frame of the layers; _finish returns the paths.
+        cos_dip = math.cos(math.radians(dip.angle))
+        velocity_df = _layer_frame_model(velocity_df, cos_dip)
+        sources = _to_layer_frame(dip, sources)
+        receivers = _to_layer_frame(dip, receivers)
+        refl_list = [(z * cos_dip, phase) for z, phase in refl_list]
+        refr_list = [(z * cos_dip, phase) for z, phase in refr_list]
+        if ordered_interactions is not None:
+            ordered_interactions = tuple(
+                replace(interaction, depth=interaction.depth * cos_dip)
+                for interaction in ordered_interactions
+            )
+
+    def _finish(traced):
+        return traced if dip is None else _in_user_frame(traced, dip)
+
     ma = ModelArrays.from_dataframe(velocity_df)
     if ma.has_gradients:
         _check_gradient_restrictions(
@@ -2091,6 +2255,7 @@ def trace_rays(
         tol=tol,
         max_iter=max_iter,
         first_arrival=first_arrival,
+        nan_if_unreachable=dip is not None,
     )
 
     if n_rays <= sequential_limit:
@@ -2099,7 +2264,7 @@ def trace_rays(
                 key: value for key, value in common_kw.items()
                 if key not in (
                     "source_phases", "return_dict", "need_branches", "need_turning_layers",
-                    "need_kmah_indices", "first_arrival",
+                    "need_kmah_indices", "first_arrival", "nan_if_unreachable",
                 )
             }
             results = [
@@ -2113,16 +2278,18 @@ def trace_rays(
                 for j in range(n_rcv)
             ]
             if return_dict:
-                return _unpack_multi_results(results, requested_set, source_phases)
-            return _unpack_results(
+                return _finish(_unpack_multi_results(results, requested_set, source_phases))
+            return _finish(_unpack_results(
                 [result[source_phases[0]] for result in results],
                 requested_set,
                 source_phases[0],
-            )
+            ))
 
         if return_dict:
             results = [
-                _trace_one_many(
+                _trace_pair(
+                    _trace_one_many,
+                    dip is not None,
                     src=sources[i],
                     rcv=receivers[j],
                     ma=ma,
@@ -2149,10 +2316,12 @@ def trace_rays(
                 for i in range(n_src)
                 for j in range(n_rcv)
             ]
-            return _unpack_multi_results(results, requested_set, source_phases)
+            return _finish(_unpack_multi_results(results, requested_set, source_phases))
 
         results = [
-            _trace_one(
+            _trace_pair(
+                _trace_one,
+                dip is not None,
                 src=sources[i],
                 rcv=receivers[j],
                 ma=ma,
@@ -2179,7 +2348,7 @@ def trace_rays(
             for i in range(n_src)
             for j in range(n_rcv)
         ]
-        return _unpack_results(results, requested_set, source_phases[0])
+        return _finish(_unpack_results(results, requested_set, source_phases[0]))
 
     if n_jobs == -1:
         n_workers = min(psutil.cpu_count(logical=False) or 4, n_rays)
@@ -2290,7 +2459,7 @@ def trace_rays(
         )
         for phase, arr in out.items()
     }
-    return results if return_dict else results[source_phases[0]]
+    return _finish(results if return_dict else results[source_phases[0]])
 
 
 def trace_all_direct_rays(

@@ -9,6 +9,7 @@ Model
 .. autosummary::
    LayerStack
    ModelArrays
+   LayerDip
    build_layer_stack
 
 Solver
@@ -55,7 +56,7 @@ Visualisation
    plot
 """
 
-from .model import LayerStack, ModelArrays, build_layer_stack
+from .model import LayerDip, LayerStack, ModelArrays, build_layer_stack
 from .solver import (
     RayResult,
     SolveDiagnostics,
@@ -98,6 +99,7 @@ __all__ = [
     # model
     "LayerStack",
     "ModelArrays",
+    "LayerDip",
     "build_layer_stack",
     # solver
     "RayResult",

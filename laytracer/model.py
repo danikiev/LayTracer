@@ -9,6 +9,7 @@ velocity model (DataFrame or :class:`ModelArrays`).
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from typing import Callable, Union
 
@@ -184,6 +185,114 @@ def _gradient_column(vel_df: pd.DataFrame, name: str) -> np.ndarray | None:
     if not np.all(np.isfinite(values)):
         raise ValueError(f"The {name} column must hold finite values.")
     return values if np.any(values != 0.0) else None
+
+
+@dataclass(frozen=True)
+class LayerDip:
+    r"""Common dip of all interfaces of a layered model.
+
+    The layers are parallel planes that dip by ``angle`` toward
+    ``azimuth``.  The velocity model is then the log of a vertical well at
+    ``origin``: its ``Depth`` column gives the vertical depth of the top of
+    each layer there, and its ``dVp_dz`` and ``dVs_dz`` columns the
+    vertical gradients along that well.  :func:`~laytracer.trace_rays`
+    takes it as ``dip``.
+
+    Parameters
+    ----------
+    angle : float
+        Dip of the layers (degrees), at least 0 and less than 90.
+    azimuth : float
+        Horizontal direction (degrees) in which the layers get deeper,
+        from the +x axis toward the +y axis.  0, the default, means deeper
+        toward +x, and 180 deeper toward -x.
+    origin : tuple of float
+        Horizontal point :math:`(x_0, y_0)` (m) where the ``Depth`` column
+        gives the vertical depths of the interfaces.  Default ``(0, 0)``.
+
+    Notes
+    -----
+    With the dip :math:`\delta` and the azimuth :math:`\varphi`, the unit
+    vectors of the frame of the layers are
+
+    .. math::
+
+       \mathbf{e}_1 &= (\cos\delta\cos\varphi,\ \cos\delta\sin\varphi,\
+       \sin\delta), \\
+       \mathbf{e}_2 &= (-\sin\varphi,\ \cos\varphi,\ 0), \\
+       \mathbf{n} &= (-\sin\delta\cos\varphi,\ -\sin\delta\sin\varphi,\
+       \cos\delta),
+
+    down the dip along the layers, along the strike, and normal to the
+    layers toward the deeper ones.  A point :math:`\mathbf{P}` has the
+    coordinates :math:`\mathbf{P}' = R\,(\mathbf{P} - \mathbf{O})` in this
+    frame, where the rows of :math:`R` are :math:`\mathbf{e}_1`,
+    :math:`\mathbf{e}_2` and :math:`\mathbf{n}`, and
+    :math:`\mathbf{O} = (x_0, y_0, 0)`.  The interface with the ``Depth``
+    value :math:`D` lies at the distance :math:`D\cos\delta` from
+    :math:`\mathbf{O}` along the normal; see :meth:`vertical_depth`.
+    """
+
+    angle: float
+    azimuth: float = 0.0
+    origin: tuple[float, float] = (0.0, 0.0)
+
+    def __post_init__(self) -> None:
+        angle = float(self.angle)
+        azimuth = float(self.azimuth)
+        origin = tuple(float(value) for value in np.ravel(self.origin))
+        if not (math.isfinite(angle) and 0.0 <= angle < 90.0):
+            raise ValueError("The dip angle must be at least 0 and less than 90 degrees.")
+        if not math.isfinite(azimuth):
+            raise ValueError("The dip azimuth must be finite.")
+        if len(origin) != 2 or not all(math.isfinite(value) for value in origin):
+            raise ValueError("The dip origin must hold two finite coordinates (x0, y0).")
+        object.__setattr__(self, "angle", angle)
+        object.__setattr__(self, "azimuth", azimuth)
+        object.__setattr__(self, "origin", origin)
+
+    def rotation(self) -> np.ndarray:
+        r"""Return the rotation :math:`R` into the frame of the layers.
+
+        Returns
+        -------
+        numpy.ndarray
+            Shape ``(3, 3)``.  Its rows are the unit vectors
+            :math:`\mathbf{e}_1`, :math:`\mathbf{e}_2` and :math:`\mathbf{n}`
+            of the frame of the layers (see Notes).
+        """
+        dip, azimuth = math.radians(self.angle), math.radians(self.azimuth)
+        cos_dip, sin_dip = math.cos(dip), math.sin(dip)
+        cos_azimuth, sin_azimuth = math.cos(azimuth), math.sin(azimuth)
+        return np.array([
+            [cos_dip * cos_azimuth, cos_dip * sin_azimuth, sin_dip],
+            [-sin_azimuth, cos_azimuth, 0.0],
+            [-sin_dip * cos_azimuth, -sin_dip * sin_azimuth, cos_dip],
+        ])
+
+    def vertical_depth(self, depth, x, y):
+        r"""Return the vertical depth of an interface at horizontal points.
+
+        Parameters
+        ----------
+        depth : float or array_like
+            ``Depth`` value of the interface: its vertical depth at
+            ``origin`` (m).
+        x, y : float or array_like
+            Horizontal coordinates of the points (m).
+
+        Returns
+        -------
+        float or numpy.ndarray
+            :math:`D + \tan\delta\,((x - x_0)\cos\varphi +
+            (y - y_0)\sin\varphi)` (m), positive downward.
+        """
+        dip, azimuth = math.radians(self.angle), math.radians(self.azimuth)
+        along_dip = (
+            (np.asarray(x, dtype=float) - self.origin[0]) * math.cos(azimuth)
+            + (np.asarray(y, dtype=float) - self.origin[1]) * math.sin(azimuth)
+        )
+        return np.asarray(depth, dtype=float) + math.tan(dip) * along_dip
 
 
 def _layer_index(depth: float, boundaries: np.ndarray) -> int:

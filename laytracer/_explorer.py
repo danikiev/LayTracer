@@ -118,6 +118,10 @@ def build(
             )
         if result.rays is None:
             raise ValueError(f"{label!r} was traced without ray paths: request 'rays'.")
+        if getattr(result, "dip", None) is not None and result.dip.angle != 0.0:
+            raise ValueError(
+                f"{label!r} was traced with dipping layers, which ray_explorer cannot draw."
+            )
 
     # Signed horizontal coordinate along the receiver line.
     horizontal = rec[:, :2] - src[:2]
