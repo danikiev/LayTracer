@@ -268,3 +268,62 @@ def test_rays_2d_draws_gradient_layers_as_bands():
     assert velocities[-1] == 3000.0
 
     plt.close(fig)
+
+
+def test_rays_2d_draws_dipping_layers():
+    vel_df = pd.DataFrame({"Depth": [0.0, 500.0, 1100.0], "Vp": [2000.0, 3500.0, 4500.0]})
+    dip = laytracer.LayerDip(20.0, 0.0, (100.0, 0.0))
+    ray = np.array([[-1000.0, 0.0, 0.0], [1000.0, 0.0, 600.0], [3000.0, 0.0, 0.0]])
+
+    fig, ax = plt.subplots()
+    laytracer.plot.rays_2d(vel_df, rays=[ray], ax=ax, dip=dip)
+
+    corners = ax.collections[0].get_coordinates()
+    slope = np.tan(np.radians(20.0))
+    for row, depth in ((1, 500.0), (2, 1100.0)):
+        (x_lo, z_lo), (x_hi, z_hi) = corners[row]
+        assert (x_lo, x_hi) == (-1000.0, 3000.0)
+        assert z_lo == pytest.approx(depth + slope * (x_lo - 100.0))
+        assert z_hi == pytest.approx(depth + slope * (x_hi - 100.0))
+    # The first and the last layer fill the view at both ends of the section.
+    bottom, top = ax.get_ylim()
+    assert top == 0.0 and bottom == pytest.approx(1.1 * (1100.0 + slope * 2900.0))
+    assert np.all(corners[0][:, 1] <= top) and np.all(corners[-1][:, 1] >= bottom)
+
+    plt.close(fig)
+
+
+def test_rays_2d_draws_the_interfaces_of_dipping_gradient_layers():
+    vel_df = pd.DataFrame({
+        "Depth": [0.0, 1000.0],
+        "Vp": [2000.0, 3000.0],
+        "dVp_dz": [0.5, 0.0],
+    })
+    dip = laytracer.LayerDip(10.0, 180.0)
+    ray = np.array([[0.0, 0.0], [1000.0, 800.0]])
+
+    fig, ax = plt.subplots()
+    laytracer.plot.rays_2d(vel_df, rays=[ray], ax=ax, dip=dip)
+
+    (x0, z0), (x1, z1) = ax.collections[1].get_segments()[0]
+    assert z0 == pytest.approx(1000.0) and x0 == 0.0
+    assert (z1 - z0) / (x1 - x0) == pytest.approx(-np.tan(np.radians(10.0)))
+
+    plt.close(fig)
+
+
+def test_rays_3d_draws_dipping_interfaces_as_planes():
+    vel_df = pd.DataFrame({"Depth": [0.0, 500.0, 1100.0], "Vp": [2000.0, 3500.0, 4500.0]})
+    dip = laytracer.LayerDip(20.0, 30.0, (10.0, -20.0))
+    ray = np.array([[0.0, 0.0, 0.0], [800.0, 300.0, 400.0], [1600.0, 600.0, 0.0]])
+
+    figure = laytracer.plot.rays_3d(vel_df, rays=[ray], dip=dip)
+    surfaces = [trace for trace in figure.data if trace.type == "surface"]
+    assert len(surfaces) == 2
+    for surface, depth in zip(surfaces, (500.0, 1100.0)):
+        x, y, z = (np.asarray(values) for values in (surface.x, surface.y, surface.z))
+        assert x.min() < 0.0 and x.max() > 1600.0 and y.min() < 0.0 and y.max() > 600.0
+        np.testing.assert_allclose(z, dip.vertical_depth(depth, x, y))
+
+    flat = laytracer.plot.rays_3d(vel_df, rays=[ray])
+    assert not any(trace.type == "surface" for trace in flat.data)

@@ -13,6 +13,7 @@ import numpy as np
 import pandas as pd
 
 from ._explorer import RayExplorer
+from .model import LayerDip
 
 
 def coefficient_panels(
@@ -387,6 +388,7 @@ def rays_2d(
     model_alpha: float = 1.0,    
     equal_scale: bool = True,
     colorbar_orientation: str = "vertical",
+    dip: LayerDip | None = None,
     **kwargs,
 ):
     r"""Plot ray paths over a 2-D layered velocity cross-section.
@@ -396,8 +398,8 @@ def rays_2d(
     vel_df : pandas.DataFrame
         Velocity model.
     rays : list of numpy.ndarray
-        Each element is shape ``(M, 2)`` or ``(M, 3)``.  If 3-D, the
-        first two columns are treated as horizontal/depth.
+        Each element is shape ``(M, 2)`` or ``(M, 3)``.  A 3-D ray is drawn
+        by its x and z coordinates, the first and the third column.
     vel_type : str
         ``'Vp'`` or ``'Vs'``, used for layer colouring.
     sources, receivers : numpy.ndarray, optional
@@ -432,6 +434,11 @@ def rays_2d(
         using ``ax.set_aspect('equal')``.
     colorbar_orientation : str
         ``'vertical'`` (default) or ``'horizontal'``.
+    dip : LayerDip, optional
+        Common dip of the interfaces, as given to
+        :func:`laytracer.trace_rays`.  The model is drawn where the dipping
+        layers cut the vertical x-z plane through the origin of the dip.
+        *None*, the default, draws horizontal layers.
 
     Returns
     -------
@@ -439,6 +446,7 @@ def rays_2d(
     """
     import matplotlib.pyplot as plt
     from matplotlib.cm import ScalarMappable
+    from matplotlib.collections import LineCollection
     from matplotlib.colors import Normalize, BoundaryNorm, ListedColormap
 
     if ax is None:
@@ -451,8 +459,10 @@ def rays_2d(
     if grads is not None and not np.any(grads != 0.0):
         grads = None
     n = len(depths)
-    
+
     scale = 1000.0 if unit.lower() == "km" else 1.0
+    # Depth of a dipping interface at x_lo and x_hi below its depth at the origin.
+    rise = None
 
     # Determine x-range from rays (only if we need to plot model or set limits)
     if plot_model:
@@ -503,6 +513,24 @@ def rays_2d(
                 else:
                     z_bot = z_def
             layer_bounds.append(z_bot)
+
+        if dip is not None:
+            # Parallel dipping bounds: the first and the last layer cover the
+            # view at both ends of the section.
+            rise = dip.vertical_depth(
+                0.0, np.array([x_lo, x_hi]) * scale, dip.origin[1]
+            ) / scale
+            heights = [(r[:, -1] if r.shape[1] == 2 else r[:, 2]) for r in rays if len(r)]
+            heights += [np.atleast_2d(p)[:, -1] for p in (sources, receivers) if p is not None]
+            z_min_data = min([0.0] + [float(np.min(z)) / scale for z in heights])
+            if ylim:
+                z_min_data = min(z_min_data, float(min(ylim)))
+            layer_bounds[0] = min(layer_bounds[0], z_min_data - float(np.max(rise)))
+            # The default view reaches 10 % below the deepest point of the last interface.
+            z_bottom = max(
+                layer_bounds[-1], 1.1 * (depths[-1] / scale + max(float(np.max(rise)), 0.0))
+            )
+            layer_bounds[-1] = z_bottom + max(-float(np.min(rise)), 0.0)
 
         cell_vels = np.asarray(vels)
         if grads is not None:
@@ -560,10 +588,15 @@ def rays_2d(
         # Use a QuadMesh so the layered background remains a collection for
         # callers that inspect it, while avoiding PatchCollection's native
         # path-transform failure in some Windows Matplotlib builds.  The
-        # nonuniform y grid preserves the physical layer thicknesses.
+        # nonuniform y grid preserves the physical layer thicknesses.  Dipping
+        # layers are parallelograms of the same grid.
+        grid_x, grid_z = [x_lo, x_hi], layer_bounds
+        if rise is not None:
+            grid_z = np.asarray(layer_bounds)[:, None] + rise[None, :]
+            grid_x = np.broadcast_to([x_lo, x_hi], grid_z.shape)
         pc = ax.pcolormesh(
-            [x_lo, x_hi],
-            layer_bounds,
+            grid_x,
+            grid_z,
             cell_vels.reshape(-1, 1),
             cmap=cmap,
             norm=norm,
@@ -575,7 +608,13 @@ def rays_2d(
         # Resolve colors immediately: this preserves the established
         # ``get_facecolors`` behavior for custom layer colors before drawing.
         pc.set_facecolor(colors_list)
-        if grads is not None:
+        if grads is not None and rise is not None:
+            ax.add_collection(LineCollection(
+                [[(x_lo, depth + rise[0]), (x_hi, depth + rise[1])]
+                 for depth in depths[1:] / scale],
+                colors="grey", linewidths=0.5,
+            ))
+        elif grads is not None:
             ax.hlines(depths / scale, x_lo, x_hi, colors="grey", linewidth=0.5)
         
         if add_colorbar:
@@ -631,6 +670,8 @@ def rays_2d(
         # Default depth range from model (0 to bottom)
         # Find max depth of model or rays
         z_max_model = depths[-1] / scale
+        if rise is not None:
+            z_max_model += max(float(np.max(rise)), 0.0)
         if rays:
              all_z = np.concatenate([(r[:, -1] if r.shape[1] == 2 else r[:, 2]) / scale for r in rays])
              z_max_rays = all_z.max()
@@ -654,6 +695,7 @@ def rays_3d(
     receivers: np.ndarray | None = None,
     ray_color: str = "red",
     opacity: float = 0.3,
+    dip: LayerDip | None = None,
     **kwargs,
 ):
     r"""Interactive 3-D ray visualisation using Plotly.
@@ -672,6 +714,12 @@ def rays_3d(
         Ray trace colour.
     opacity : float
         Layer surface opacity.
+    dip : LayerDip, optional
+        Common dip of the interfaces, as given to
+        :func:`laytracer.trace_rays`.  The interfaces below the first row of
+        ``Depth`` are then drawn as dipping planes over the horizontal
+        extent of the rays and markers.  *None*, the default, draws no
+        interfaces.
 
     Returns
     -------
@@ -680,6 +728,23 @@ def rays_3d(
     import plotly.graph_objects as go
 
     fig = go.Figure()
+
+    if dip is not None:
+        points = [np.asarray(ray)[:, :2] for ray in rays if len(ray)]
+        points += [np.atleast_2d(p)[:, :2] for p in (sources, receivers) if p is not None]
+        if points:
+            xy = np.concatenate(points)
+            low, high = xy.min(axis=0), xy.max(axis=0)
+        else:
+            low = high = np.asarray(dip.origin)
+        pad = 0.05 * max(float(np.max(high - low)), 1.0)
+        grid_x, grid_y = np.meshgrid([low[0] - pad, high[0] + pad], [low[1] - pad, high[1] + pad])
+        for depth in vel_df["Depth"].values[1:]:
+            fig.add_trace(go.Surface(
+                x=grid_x, y=grid_y, z=dip.vertical_depth(depth, grid_x, grid_y),
+                surfacecolor=np.zeros_like(grid_x), colorscale=[[0, "grey"], [1, "grey"]],
+                opacity=opacity, showscale=False, name=f"Interface at {depth:g} m",
+            ))
 
     # Rays
     for ray in rays:
