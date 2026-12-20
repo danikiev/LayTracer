@@ -217,11 +217,9 @@ class LayerDip:
 
     .. math::
 
-       \mathbf{e}_1 &= (\cos\delta\cos\varphi,\ \cos\delta\sin\varphi,\
-       \sin\delta), \\
+       \mathbf{e}_1 &= (\cos\delta\cos\varphi,\ \cos\delta\sin\varphi,\ \sin\delta), \\
        \mathbf{e}_2 &= (-\sin\varphi,\ \cos\varphi,\ 0), \\
-       \mathbf{n} &= (-\sin\delta\cos\varphi,\ -\sin\delta\sin\varphi,\
-       \cos\delta),
+       \mathbf{n} &= (-\sin\delta\cos\varphi,\ -\sin\delta\sin\varphi,\ \cos\delta),
 
     down the dip along the layers, along the strike, and normal to the
     layers toward the deeper ones.  A point :math:`\mathbf{P}` has the

@@ -13,6 +13,7 @@
 **Fast two-point seismic ray tracing in layered media.**
 
 LayTracer is an open-source Python package for computing ray paths, travel times, and amplitude attributes in horizontally layered (1D) velocity models whose layers have a constant velocity or a velocity that changes linearly with depth.
+The layers can also all dip by one angle.
 It traces direct, turning, reflected, transmitted, converted, and head waves, and it returns first-arrival times without a grid.
 It also computes sparse fixed-topology derivatives of traveltime and ray parameter with respect to layer velocities, interface depths, and source/receiver coordinates for sensitivity analysis and inversion.
 The ray tracing core algorithm is based on the dimensionless ray parameter method of [Fang & Chen (2019)](https://doi.org/10.1111/1365-2478.12799), achieving rapid convergence.
@@ -30,8 +31,9 @@ Documentation: [https://danikiev.github.io/LayTracer](https://danikiev.github.io
 | **Head waves and first arrivals** | Head waves and, in models with gradients, other waves along interfaces in closed form, and the earliest of the direct wave and all these waves for every source–receiver pair, as from an eikonal solver but without a grid |
 | **Gradient layers** | Layers whose velocities change linearly with depth, next to layers of constant velocity: closed-form circular arcs, with the same outputs as in constant layers |
 | **Turning waves** | Direct waves that turn in any layer with a gradient: the earliest ray, or all rays of a triplication, with KMAH indices and the distance to the edge of a branch |
+| **Dipping layers** | Parallel interfaces with one dip and azimuth, traced exactly in the frame of the layers, with derivatives with respect to the dip and its azimuth |
 | **Diagnostics** | Opt-in solve route, iterations, residual, conditioning, and criticality margin for every ray |
-| **Sensitivities** | Sparse fixed-topology derivatives of traveltime and physical ray parameter with respect to layer velocities, velocity gradients, interface depths, and endpoints |
+| **Sensitivities** | Sparse fixed-topology derivatives of traveltime and physical ray parameter with respect to layer velocities, velocity gradients, interface depths, endpoints, and the dip of the layers |
 | **Travel time** | Layer-by-layer travel time summation from the solved ray parameter |
 | **Attenuation** | Intrinsic absorption operator *t\** from quality factors *Q* |
 | **Relative amplitude attributes** | Geometrical spreading, attenuation, and angle-dependent P-SV/SH coefficient products; these are not complete synthetic amplitudes |
@@ -342,6 +344,45 @@ amplitudes of ray theory are not accurate. LayTracer traces rays with at most
 one turning point: for a pair in a low-velocity channel, ``channel`` in the
 diagnostics is True, and ``first_arrival=True`` gives a warning.
 
+### Trace rays in parallel dipping layers
+
+```python
+dip = laytracer.LayerDip(angle=20.0, azimuth=0.0)  # the layers get deeper toward +x
+dip_df = pd.DataFrame({
+    "Depth": [0.0, 500.0],  # vertical depths at the origin of the dip, (0, 0)
+    "Vp":    [2000.0, 3500.0],
+    "Vs":    [1100.0, 1950.0],
+    "Rho":   [2200.0, 2500.0],
+})
+x = np.array([-2000.0, -1000.0, 0.0, 1000.0, 2000.0])
+reflected = laytracer.trace_rays(
+    np.zeros(3),
+    np.column_stack([x, np.zeros(5), np.zeros(5)]),
+    dip_df,
+    itinerary=laytracer.RayItinerary("P", [laytracer.Interaction(500.0, "reflect", "P")]),
+    dip=dip,
+    requested={"travel_times", "rays", "diagnostics", "sensitivities"},
+)
+print(reflected.travel_times)                        # NaN at -2 km, beyond the outcrop
+print(reflected.diagnostics[0].failure_reason)
+print(reflected.sensitivities[4].dtravel_time_ddip)  # 0.0043 s per degree, at 2 km
+```
+
+With ``dip``, all interfaces are parallel planes with one dip and one
+azimuth. In a frame that turns with the layers, the model is horizontally
+layered, so LayTracer traces the rays exactly in that frame and returns the
+paths and the derivatives in your frame. The model is the log of a vertical
+well at the origin of the dip: ``Depth`` gives the vertical depths of the
+interfaces there, and ``dVp_dz`` and ``dVs_dz`` the vertical gradients.
+``ray_parameters``, ``doffset_dray_parameter``, ``endpoint_cosines`` and
+``endpoint_directions`` refer to the frame of the layers. Here the interface
+reaches the surface at x = -1374 m, so the receiver at -2 km lies below it:
+the reflection has no path to it, and its outputs are NaN, while the other
+receivers keep their values. ``dtravel_time_ddip`` and
+``dtravel_time_dazimuth`` give the derivatives with respect to the dip and its
+azimuth. ``trace_all_direct_rays()``, the traveltime approximator and the ray
+explorer do not take ``dip``.
+
 ### Approximate a dense traveltime table from exact anchors
 
 ```python
@@ -428,6 +469,7 @@ explorer.save("explorer.html")
 | --- | --- |
 | `LayerStack` | Data class holding layer thicknesses, velocities (Vp, Vs) and their gradients, densities, and Q-factors |
 | `ModelArrays` | Pre-extracted NumPy arrays from a velocity DataFrame for efficient repeated tracing |
+| `LayerDip(angle, azimuth, origin)` | Common dip of all interfaces, for the `dip` argument of `trace_rays` and of the plots |
 | `build_layer_stack(vel_model, z_src, z_rcv)` | Extract the traversed layer stack between source and receiver depths (accepts DataFrame or `ModelArrays`) |
 
 ### Solver
@@ -459,11 +501,11 @@ The first three functions also take the keyword arguments `q` and `vmax`, with w
 
 | Symbol | Description |
 | --- | --- |
-| `trace_rays(sources, receivers, velocity_df, ...)` | Trace all source–receiver pairs with optional parallelism; multi-phase input returns a phase-keyed result dictionary; `first_arrival=True` returns the earliest of the direct wave and the head waves |
+| `trace_rays(sources, receivers, velocity_df, ...)` | Trace all source–receiver pairs with optional parallelism; multi-phase input returns a phase-keyed result dictionary; `first_arrival=True` returns the earliest of the direct wave and the head waves; `dip=LayerDip(...)` traces parallel dipping layers |
 | `trace_all_direct_rays(source, receiver, velocity_df, ...)` | Trace all rays of the direct wave between one source and one receiver, sorted by time, in a model with velocity gradients |
 | `Interaction` / `RayItinerary` | Ordered, fixed-topology reflection, transmission/mode-conversion and head-wave description |
 | `TraceResult` | Container: source phase, travel times, ray paths, ray parameters, optional attributes, wavefront and ray directions at the endpoints, turning layers, KMAH indices, diagnostics, sensitivities, and branches |
-| `RaySensitivity` | Sparse fixed-topology derivatives with respect to layer velocities, velocity gradients, interface depths, and endpoint coordinates |
+| `RaySensitivity` | Sparse fixed-topology derivatives with respect to layer velocities, velocity gradients, interface depths, endpoint coordinates, and the dip and its azimuth |
 
 ### Approximation
 
@@ -479,8 +521,8 @@ The first three functions also take the keyword arguments `q` and `vmax`, with w
 | Function | Description |
 | --- | --- |
 | `velocity_profile(vel_df, ...)` | 1-D velocity–depth profile, linear within gradient layers (matplotlib) |
-| `rays_2d(vel_df, rays, ...)` | 2-D ray paths over layered velocity cross-section (matplotlib) |
-| `rays_3d(vel_df, rays, ...)` | Interactive 3-D ray visualisation (Plotly) |
+| `rays_2d(vel_df, rays, ...)` | 2-D ray paths over layered velocity cross-section, also of dipping layers (matplotlib) |
+| `rays_3d(vel_df, rays, ...)` | Interactive 3-D ray visualisation, with dipping interfaces as planes (Plotly) |
 | `ray_explorer(vel_df, source, receivers, results, ...)` | Self-contained HTML app that steps through the rays of a receiver line, with the outputs of each ray and of up to four waves |
 
 ---
@@ -585,6 +627,8 @@ LayTracer implements the method of [Fang & Chen (2019)](https://doi.org/10.1111/
 
 6. **Gradient layers and turning rays**: in a layer whose velocity changes linearly with depth, a ray is an arc of a circle, and its offset and time have a closed form in the same parameter *q*. Where the velocity increases with depth, the direct wave can turn. The rays that turn in one layer form a branch, and where branches fold back or overlap, several rays reach the same receiver.
 
+7. **Parallel dipping layers**: when all interfaces dip by one angle, the model is horizontally layered in a frame that turns with the layers. The rays are traced in that frame and rotated back, and the chain rule gives their derivatives with respect to the dip and its azimuth.
+
 ### Key references
 
 - Fang, X. & Chen, X. (2019). *A fast and robust two-point ray tracing method in layered media with constant or linearly varying layer velocity.* Geophysical Prospecting, 67(7), 1811–1824. [doi:10.1111/1365-2478.12799](https://doi.org/10.1111/1365-2478.12799)
@@ -617,6 +661,7 @@ Test modules:
 - `test_gradient_layers.py` — layers with a velocity gradient against closed forms: arcs, rays without a solution, outputs and sensitivities
 - `test_turning_rays.py` — rays of the direct wave that turn in gradient layers: branches, triplications, all rays of a pair, KMAH indices, edges and sensitivities
 - `test_interface_waves.py` — waves along interfaces, first arrivals and low-velocity channels in gradient models
+- `test_dipping_layers.py` — parallel dipping layers against exact solutions: reflections, head waves, transmissions, gradient layers, pairs without a path, outputs and sensitivities
 - `test_plot.py` — plotting helpers and visualisation options
 - `test_explorer.py` — interactive ray explorer: its data, missing rays and HTML page
 - `test_symmetry.py` — reciprocity and physical consistency checks
@@ -631,7 +676,7 @@ Test modules:
 LayTracer/
 ├── laytracer/               # Main package
 │   ├── __init__.py          # Public API exports
-│   ├── model.py             # LayerStack, ModelArrays, build_layer_stack
+│   ├── model.py             # LayerStack, ModelArrays, LayerDip, build_layer_stack
 │   ├── solver.py            # Core ray tracing solver (q-parameter + Newton)
 │   ├── turning.py           # Direct rays that turn in gradient layers, waves along interfaces
 │   ├── sensitivity.py       # Sparse fixed-topology analytic sensitivities
@@ -648,9 +693,10 @@ LayTracer/
 │   ├── 05_head_waves_first_arrivals.py
 │   ├── 06_gradient_layers.py
 │   ├── 07_turning_waves.py
-│   ├── 08_amplitude_analysis.py
-│   ├── 09_homogeneous_equivalence.py
-│   ├── 10_visualizing_sensitivities.py
+│   ├── 08_dipping_layers.py
+│   ├── 09_amplitude_analysis.py
+│   ├── 10_homogeneous_equivalence.py
+│   ├── 11_visualizing_sensitivities.py
 │   └── README.txt
 ├── comparisons/             # Scripts of the comparison pages, run by hand
 ├── branding/                # Branding assets and logo source
@@ -668,6 +714,7 @@ LayTracer/
 │   ├── test_gradient_layers.py
 │   ├── test_turning_rays.py
 │   ├── test_interface_waves.py
+│   ├── test_dipping_layers.py
 │   ├── test_plot.py
 │   ├── test_explorer.py
 │   ├── test_symmetry.py

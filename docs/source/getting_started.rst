@@ -265,7 +265,7 @@ The implementation is separated into focused modules with clear responsibilities
 
 * ``laytracer.model``
 
-    * Defines model-level data containers (for example, ``LayerStack``).
+    * Defines model-level data containers (for example, ``LayerStack``) and the common dip of all layers (``LayerDip``).
     * Converts tabular velocity/depth input into solver-ready layer stacks.
 
 * ``laytracer.solver``
@@ -355,7 +355,7 @@ Coordinates and anchor distances are in metres, and traveltimes are in
 seconds.  ``receiver_max_distance=None`` keeps every supplied receiver as an
 exact anchor.  Invalid local predictions are ``NaN``; inspect
 ``prediction.reason_matrix`` rather than assuming that every requested branch
-can be extrapolated.  See :ref:`sphx_glr_examples_10_visualizing_sensitivities.py`
+can be extrapolated.  See :ref:`sphx_glr_examples_11_visualizing_sensitivities.py`
 for visual error experiments and :ref:`methodology` for the validity rules.
 
 Design principles

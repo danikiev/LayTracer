@@ -13,7 +13,7 @@ Overview
          :align: center
          :width: 520px
 
-**LayTracer** is an open-source Python package for computing ray paths, travel times, and amplitude attributes in horizontally layered (1D) velocity models whose layers have a constant velocity or a velocity that changes linearly with depth. It traces direct, turning, reflected, transmitted, converted, and head waves, and it returns first-arrival times without a grid. It is based on the dimensionless ray parameter method of :cite:t:`FangChen2019`, achieving rapid convergence.
+**LayTracer** is an open-source Python package for computing ray paths, travel times, and amplitude attributes in horizontally layered (1D) velocity models whose layers have a constant velocity or a velocity that changes linearly with depth. The layers can also all dip by one angle. It traces direct, turning, reflected, transmitted, converted, and head waves, and it returns first-arrival times without a grid. It is based on the dimensionless ray parameter method of :cite:t:`FangChen2019`, achieving rapid convergence.
 
 **Current Version:** |release| (:ref:`changelog`)
 
@@ -39,6 +39,7 @@ Overview
 * First arrivals as the earliest of the direct wave and all head waves, without a grid
 * Layers with a linear velocity gradient, whose rays are circular arcs in closed form
 * Turning waves, with all rays of a triplication and their KMAH indices
+* Parallel dipping layers, with derivatives with respect to the dip and its azimuth
 * Opt-in numerical diagnostics and sparse fixed-topology sensitivities
 * Travel time, attenuation, and relative spreading/coefficient attributes
 * Ray direction cosines and wavefront curvatures at the source and at the receiver

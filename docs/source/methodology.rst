@@ -508,7 +508,7 @@ distance limits using representative validation retraces. LayTracer
 deliberately does not perform those retraces, adapt anchors to an error
 tolerance, or fall back to exact tracing automatically. The visual
 accuracy--cost experiments in
-:ref:`sphx_glr_examples_10_visualizing_sensitivities.py` illustrate this
+:ref:`sphx_glr_examples_11_visualizing_sensitivities.py` illustrate this
 validation workflow.
 
 ----
@@ -1350,6 +1350,8 @@ computed from the 2-D ray remains valid in 3-D:
 
 Thus, the layered-media solver operates in the 2-D incidence plane; the
 3-D ray geometry and scalar amplitude attributes are recovered by rotation.
+`Parallel dipping layers`_ extends the same reduction to layers that all dip
+by one angle.
 Full vector receiver components or source radiation patterns require an
 additional polarization/projection step.  The legacy ``trans_product`` is a
 real, nonnegative product of coefficient magnitudes.  Request
@@ -1361,6 +1363,160 @@ source radiation, free-surface response, polarization projection, and
 finite-frequency effects are outside this operator.  Density and quality
 factor columns are validated only when an output that depends on them is
 requested.
+
+----
+
+.. _dipping-layers:
+
+Parallel dipping layers
+=======================
+
+With the argument ``dip`` of :func:`~laytracer.trace_rays`, all interfaces
+are parallel planes that dip by the angle :math:`\delta` toward the azimuth
+:math:`\varphi`, as :class:`~laytracer.LayerDip` describes.  In a frame that
+turns with the layers, the model depends only on the distance along the
+normal of the layers.  It is a horizontally layered model in that frame, so
+the method of the preceding sections applies without change, and every ray
+stays in one plane: the plane that holds the source, the receiver and the
+normal.
+
+Frame of the layers
+-------------------
+
+The unit vectors of the frame are
+
+.. math::
+
+   \mathbf{e}_1 &= (\cos\delta\cos\varphi,\ \cos\delta\sin\varphi,\ \sin\delta), \\
+   \mathbf{e}_2 &= (-\sin\varphi,\ \cos\varphi,\ 0), \\
+   \mathbf{n} &= (-\sin\delta\cos\varphi,\ -\sin\delta\sin\varphi,\ \cos\delta).
+
+:math:`\mathbf{e}_1` runs down the dip along the layers, :math:`\mathbf{e}_2`
+along the strike, and :math:`\mathbf{n}` is normal to the layers and points
+toward the deeper ones.  A point :math:`\mathbf{P}` has the coordinates
+
+.. math::
+   \mathbf{P}' = R\,(\mathbf{P} - \mathbf{O}), \qquad
+   \mathbf{O} = (x_0, y_0, 0),
+
+in this frame, where the rows of :math:`R` are :math:`\mathbf{e}_1`,
+:math:`\mathbf{e}_2` and :math:`\mathbf{n}`, and :math:`(x_0, y_0)` is the
+``origin`` of the dip.  The third coordinate is the distance along the
+normal, which takes the place of the depth.  LayTracer traces the ray between
+:math:`\mathbf{P}'_s` and :math:`\mathbf{P}'_r` and returns its path as
+:math:`\mathbf{P} = \mathbf{O} + R^{\mathsf{T}}\mathbf{P}'`.
+
+Meaning of the model columns
+----------------------------
+
+The velocity model is the log of a vertical well at the origin of the dip:
+
+- ``Depth`` gives the vertical depth :math:`D_k` of the top of layer
+  :math:`k` at the origin.  The interface lies at the distance
+  :math:`\zeta_k = D_k\cos\delta` from :math:`\mathbf{O}` along the normal,
+  and at the vertical depth
+
+  .. math::
+     z_k(x, y) = D_k + \tan\delta\,\bigl((x - x_0)\cos\varphi
+     + (y - y_0)\sin\varphi\bigr)
+
+  at the point :math:`(x, y)`, which
+  :meth:`~laytracer.LayerDip.vertical_depth` gives.
+- ``dVp_dz`` and ``dVs_dz`` are the vertical gradients :math:`g_k` along
+  that well.  Along the normal, the gradient is
+  :math:`g'_k = g_k/\cos\delta`, so that the velocities of the log at the
+  origin do not change.
+- ``Vp``, ``Vs``, ``Rho``, ``Qp`` and ``Qs`` keep their meaning.  As for
+  horizontal layers, the first layer continues upward and the last layer
+  downward.
+
+The depths of an :class:`~laytracer.Interaction` and of the ``reflection``
+and ``refraction`` arguments are ``Depth`` values.
+
+Outputs
+-------
+
+Travel times, :math:`t^*`, spreading, interface coefficients, wavefront
+curvatures, branches, turning layers, KMAH indices and diagnostics do not
+depend on the frame.  The ray paths are in the frame of the user.  Four
+outputs refer to the frame of the layers:
+
+- ``ray_parameters`` is the component of the slowness along the layers, in
+  the plane of the ray.
+- :math:`X` in ``doffset_dray_parameter`` is the offset along the layers.
+- ``endpoint_cosines`` are the cosines of the angle between the ray and
+  :math:`\mathbf{n}`.
+- ``endpoint_directions`` is +1 where the ray moves toward the deeper layers
+  along :math:`\mathbf{n}`.
+
+``TraceResult.dip`` records the dip.  A pair that an itinerary cannot reach
+gets NaN outputs, an empty ray path and a ``failure_reason`` in its
+diagnostics, and the other pairs of the call keep their values.  This
+happens, for example, for a receiver beyond the line where an interface
+reaches the surface: the receiver lies below the interface, and a reflection
+from above cannot reach it.  Without ``dip``, such a pair raises a
+``ValueError``.
+
+Sensitivities
+-------------
+
+The records of :class:`~laytracer.RaySensitivity` give the derivatives with
+respect to the inputs of the user.  The chain rule turns the derivatives of
+the frame of the layers into
+
+.. math::
+   T_{\mathbf{P}} = R^{\mathsf{T}}\,T_{\mathbf{P}'}, \qquad
+   T_{D_k} = \cos\delta\,T_{\zeta_k}, \qquad
+   T_{g_k} = \frac{T_{g'_k}}{\cos\delta},
+
+for the source and the receiver, the interfaces and the gradients.  The
+derivatives with respect to the velocities do not change, and those of the
+ray parameter follow the same rules.  For the derivatives with respect to
+the angles, the interfaces turn about the vertical through the origin, where
+their ``Depth`` values stay fixed.  With the derivatives of the frame of the
+user,
+
+.. math::
+
+   T_\delta &= \sum_{\mathbf{P}} T_{\mathbf{P}} \cdot
+   R^{\mathsf{T}} R_\delta\,(\mathbf{P} - \mathbf{O})
+   + \tan\delta\,\Bigl(-\sum_{k \ge 1} D_k\,T_{D_k}
+   + D_0\,g_0\,T_{V_0} + \sum_k g_k\,T_{g_k}\Bigr), \\
+   T_\varphi &= \sum_{\mathbf{P}} T_{\mathbf{P}} \cdot
+   R^{\mathsf{T}} R_\varphi\,(\mathbf{P} - \mathbf{O}),
+
+where the sums over :math:`\mathbf{P}` run over the source and the receiver,
+and :math:`R_\delta` and :math:`R_\varphi` are the derivatives of :math:`R`.
+The first sum moves the endpoints in the frame of the layers.  The other
+terms move the interfaces along the normal, :math:`\partial\zeta_k/\partial
+\delta = -D_k\sin\delta`, and change the gradients along it,
+:math:`\partial g'_k/\partial\delta = g_k\sin\delta/\cos^2\delta`.  The term
+with :math:`D_0` moves the velocity line of the first layer, whose top is not
+an interface.  ``dtravel_time_ddip`` and ``dtravel_time_dazimuth`` hold
+these derivatives in s per degree, and ``dray_parameter_ddip`` and
+``dray_parameter_dazimuth`` the same forms for :math:`p`.  A dip of zero
+gives them too, with :math:`T_\varphi = 0`, so that an inversion for the dip
+can start from horizontal layers.
+
+Restrictions
+------------
+
+- All interfaces have one dip and one azimuth.  With different dips, a ray
+  leaves its plane, and the offset equation in :math:`q` does not apply; this
+  needs a three-dimensional two-point solver.
+- As for horizontal layers, the model continues above the ground.  Where an
+  interface crops out between the endpoints, a path can leave the ground;
+  LayTracer does not check this.
+- :func:`~laytracer.trace_all_direct_rays`,
+  :class:`~laytracer.TravelTimeApproximator` and
+  :func:`~laytracer.plot.ray_explorer` do not take ``dip``, and
+  :func:`~laytracer.plot.ray_explorer` refuses results with a dip.
+- :func:`~laytracer.plot.rays_2d` draws the layers where they cut the
+  vertical x-z plane through the origin, and :func:`~laytracer.plot.rays_3d`
+  draws the interfaces as planes.
+
+:ref:`sphx_glr_examples_08_dipping_layers.py` compares the reflection and the
+head wave of a dipping interface with exact solutions.
 
 ----
 
