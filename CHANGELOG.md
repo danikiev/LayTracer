@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - turning rays of the direct wave in models with velocity gradients: the direct wave is the earliest of all rays between its endpoints, also those that turn in a deeper or shallower layer, and ``trace_all_direct_rays`` returns all of them, with their sensitivities, the opt-in outputs ``turning_layers`` and ``kmah_indices`` and the diagnostics ``n_rays`` and ``branch_edge_distance``; ``first_arrival=True`` and head-wave interactions now work in these models and include the waves along an interface without a velocity jump or along the largest velocity of a gradient layer, and ``SolveDiagnostics.channel`` marks pairs in a low-velocity channel, where rays with more turning points can arrive earlier; the gallery example 07 shows these waves and reproduces Figures 12 and 14 of Fang & Chen (2019) (#29)
 - ``plot.ray_explorer``, an interactive HTML app that steps through the rays of a receiver line and shows the outputs of up to four waves at each receiver; it works in Jupyter, in the gallery examples and, with ``RayExplorer.save``, as a standalone page (#30)
 - support for Python 3.15, which the tests now cover
+- a PyPI badge in the README, which shows the latest released version
 
 ### Changed
 
