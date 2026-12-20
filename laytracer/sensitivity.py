@@ -7,7 +7,7 @@ They do not select ray branches or differentiate changes in path topology.
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Sequence
 
 import numpy as np
@@ -87,6 +87,14 @@ class RaySensitivity:
         the effect of a small gradient.
     dtravel_time_dvs_gradient, dray_parameter_dvs_gradient : numpy.ndarray
         The same derivatives with respect to ``dVs_dz``.
+    dtravel_time_ddip, dtravel_time_dazimuth : float
+        Derivatives of the traveltime (s/degree) with respect to the dip
+        angle and the azimuth of the ``dip`` of :func:`~laytracer.trace_rays`.
+        The interfaces turn about the vertical through the origin of the
+        dip, where their ``Depth`` values stay fixed.  NaN without ``dip``
+        and for an invalid record.
+    dray_parameter_ddip, dray_parameter_dazimuth : float
+        The same derivatives of the ray parameter (s/m per degree).
     ray_parameter : float
         Horizontal slowness :math:`p` of the solved ray (s/m).
     doffset_dray_parameter : float
@@ -110,6 +118,11 @@ class RaySensitivity:
     fold, :math:`X_p = 0` and the record is invalid.  The derivatives of
     :math:`p` grow without limit towards a fold; ``branch_edge_distance`` of
     :class:`~laytracer.SolveDiagnostics` gives the distance to it.
+
+    With the ``dip`` of :func:`~laytracer.trace_rays`, the derivatives are
+    taken with respect to the inputs of the user: the endpoint coordinates,
+    the ``Depth`` values and the vertical gradients.  :math:`p` and
+    :math:`X_p` are those of the frame of the layers.
     """
 
     vp_layer_indices: np.ndarray
@@ -133,6 +146,10 @@ class RaySensitivity:
     dray_parameter_dvp_gradient: np.ndarray = field(default_factory=lambda: np.empty(0))
     dtravel_time_dvs_gradient: np.ndarray = field(default_factory=lambda: np.empty(0))
     dray_parameter_dvs_gradient: np.ndarray = field(default_factory=lambda: np.empty(0))
+    dtravel_time_ddip: float = np.nan
+    dtravel_time_dazimuth: float = np.nan
+    dray_parameter_ddip: float = np.nan
+    dray_parameter_dazimuth: float = np.nan
 
 
 def _empty_sensitivity(valid: bool, reason: str | None = None) -> RaySensitivity:
@@ -164,6 +181,124 @@ def _empty_sensitivity(valid: bool, reason: str | None = None) -> RaySensitivity
 def _layer_index(depth: float, boundaries: np.ndarray) -> int:
     """Return the physical model-layer index at an interior point."""
     return max(int(np.searchsorted(boundaries, depth, side="right")) - 1, 0)
+
+
+def _sensitivity_with_dip(
+    record: RaySensitivity,
+    dip,
+    source: np.ndarray,
+    receiver: np.ndarray,
+    model: ModelArrays,
+) -> RaySensitivity:
+    r"""Return the record of a ray in dipping layers in the frame of the user.
+
+    *record* is that of the endpoints and the model in the frame of the
+    layers of *dip*, a :class:`~laytracer.LayerDip`; for a dip of zero, it
+    is already that of the frame of the user.  *source* and *receiver* are
+    the endpoints and *model* the model of the user.  With the rotation
+    :math:`R`, :math:`\zeta_k = D_k\cos\delta` and
+    :math:`g'_k = g_k/\cos\delta`, the chain rule gives
+
+    .. math::
+
+       T_{\mathbf{P}} = R^{\mathsf{T}}\,T_{\mathbf{P}'}, \qquad
+       T_{D_k} = \cos\delta\,T_{\zeta_k}, \qquad
+       T_{g_k} = T_{g'_k}/\cos\delta,
+
+    and, with these derivatives of the frame of the user,
+
+    .. math::
+
+       T_\delta &= \sum_{\mathbf{P}} T_{\mathbf{P}} \cdot
+       R^{\mathsf{T}} R_\delta\,(\mathbf{P} - \mathbf{O})
+       + \tan\delta\,\Big(-\sum_{k \ge 1} D_k\,T_{D_k}
+       + D_0\,g_0\,T_{V_0} + \sum_k g_k\,T_{g_k}\Big), \\
+       T_\varphi &= \sum_{\mathbf{P}} T_{\mathbf{P}} \cdot
+       R^{\mathsf{T}} R_\varphi\,(\mathbf{P} - \mathbf{O}),
+
+    where the sums over :math:`\mathbf{P}` run over the source and the
+    receiver, and :math:`R_\delta` and :math:`R_\varphi` are the
+    derivatives of :math:`R`.  The term with :math:`D_0` moves the velocity
+    line of the first layer, whose top is not an interface.  The same forms
+    give the derivatives of :math:`p`.  The angle derivatives are returned
+    per degree.  An invalid record is returned unchanged.
+    """
+    if not record.valid:
+        return record
+    dip_angle, azimuth = math.radians(dip.angle), math.radians(dip.azimuth)
+    cos_dip, sin_dip = math.cos(dip_angle), math.sin(dip_angle)
+    cos_azimuth, sin_azimuth = math.cos(azimuth), math.sin(azimuth)
+    rotation = dip.rotation()
+    if dip.angle != 0.0:
+        record = replace(
+            record,
+            dtravel_time_dsource=rotation.T @ record.dtravel_time_dsource,
+            dtravel_time_dreceiver=rotation.T @ record.dtravel_time_dreceiver,
+            dray_parameter_dsource=rotation.T @ record.dray_parameter_dsource,
+            dray_parameter_dreceiver=rotation.T @ record.dray_parameter_dreceiver,
+            dtravel_time_dinterface_depths=record.dtravel_time_dinterface_depths * cos_dip,
+            dray_parameter_dinterface_depths=record.dray_parameter_dinterface_depths * cos_dip,
+            dtravel_time_dvp_gradient=record.dtravel_time_dvp_gradient / cos_dip,
+            dray_parameter_dvp_gradient=record.dray_parameter_dvp_gradient / cos_dip,
+            dtravel_time_dvs_gradient=record.dtravel_time_dvs_gradient / cos_dip,
+            dray_parameter_dvs_gradient=record.dray_parameter_dvs_gradient / cos_dip,
+        )
+
+    rotation_ddip = np.array([
+        [-sin_dip * cos_azimuth, -sin_dip * sin_azimuth, cos_dip],
+        [0.0, 0.0, 0.0],
+        [-cos_dip * cos_azimuth, -cos_dip * sin_azimuth, -sin_dip],
+    ])
+    rotation_dazimuth = np.array([
+        [-cos_dip * sin_azimuth, cos_dip * cos_azimuth, 0.0],
+        [-cos_azimuth, -sin_azimuth, 0.0],
+        [sin_dip * sin_azimuth, -sin_dip * cos_azimuth, 0.0],
+    ])
+    origin = np.array([dip.origin[0], dip.origin[1], 0.0])
+    arms = [
+        [rotation.T @ change @ (np.asarray(point, dtype=np.float64) - origin)
+         for point in (source, receiver)]
+        for change in (rotation_ddip, rotation_dazimuth)
+    ]
+    per_degree = math.pi / 180.0
+
+    def _angle_derivatives(prefix: str) -> tuple[float, float]:
+        d_source = getattr(record, f"{prefix}_dsource")
+        d_receiver = getattr(record, f"{prefix}_dreceiver")
+        model_term = -float(np.dot(
+            model.depths[record.interface_indices],
+            getattr(record, f"{prefix}_dinterface_depths"),
+        ))
+        for name, indices, gradients in (
+            ("vp", record.vp_layer_indices, model.gp),
+            ("vs", record.vs_layer_indices, model.gs),
+        ):
+            if gradients is None or indices.size == 0:
+                continue
+            layer_gradients = gradients[indices]
+            model_term += float(np.dot(
+                layer_gradients, getattr(record, f"{prefix}_d{name}_gradient")
+            ))
+            first = indices == 0
+            model_term += float(model.depths[0]) * float(np.dot(
+                layer_gradients[first], getattr(record, f"{prefix}_d{name}")[first]
+            ))
+        d_dip = (
+            float(d_source @ arms[0][0] + d_receiver @ arms[0][1])
+            + math.tan(dip_angle) * model_term
+        )
+        d_azimuth = float(d_source @ arms[1][0] + d_receiver @ arms[1][1])
+        return d_dip * per_degree, d_azimuth * per_degree
+
+    time_ddip, time_dazimuth = _angle_derivatives("dtravel_time")
+    parameter_ddip, parameter_dazimuth = _angle_derivatives("dray_parameter")
+    return replace(
+        record,
+        dtravel_time_ddip=time_ddip,
+        dtravel_time_dazimuth=time_dazimuth,
+        dray_parameter_ddip=parameter_ddip,
+        dray_parameter_dazimuth=parameter_dazimuth,
+    )
 
 
 def compile_path_legs(

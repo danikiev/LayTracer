@@ -33,6 +33,7 @@ from .model import (
 from .sensitivity import (
     RaySensitivity,
     _empty_sensitivity,
+    _sensitivity_with_dip,
     compute_head_wave_sensitivity,
     compute_ray_sensitivity,
     compute_turning_ray_sensitivity,
@@ -1849,13 +1850,34 @@ def _layer_frame_model(velocity_df: pd.DataFrame, cos_dip: float) -> pd.DataFram
     return model
 
 
-def _in_user_frame(traced, dip: LayerDip):
-    """Record *dip* in the results and return their ray paths to the frame of the user."""
+def _in_user_frame(
+    traced,
+    dip: LayerDip,
+    sources: np.ndarray,
+    receivers: np.ndarray,
+    velocity_df: pd.DataFrame,
+):
+    """Record *dip* in the results, and return their paths and sensitivities to the user.
+
+    *sources*, *receivers* and *velocity_df* are the inputs of the user.
+    The sensitivity records get the derivatives with respect to the angles
+    of *dip*, also for a dip of zero (see :func:`_sensitivity_with_dip`).
+    """
+    model = None
+    n_rcv = len(receivers)
     for result in traced.values() if isinstance(traced, dict) else (traced,):
         result.dip = dip
         if dip.angle != 0.0 and result.rays is not None:
             result.rays = [
                 None if ray is None else _to_user_frame(dip, ray) for ray in result.rays
+            ]
+        if result.sensitivities is not None:
+            model = model or ModelArrays.from_dataframe(velocity_df)
+            result.sensitivities = [
+                None if record is None else _sensitivity_with_dip(
+                    record, dip, sources[k // n_rcv], receivers[k % n_rcv], model
+                )
+                for k, record in enumerate(result.sensitivities)
             ]
     return traced
 
@@ -2081,7 +2103,13 @@ def trace_rays(
     such a pair raises a ``ValueError``. As for horizontal layers, the model
     continues above the ground, so a path can leave the ground where an
     interface crops out between the endpoints. A dip of zero gives the
-    results of horizontal layers.
+    results of horizontal layers. The sensitivities are derivatives with
+    respect to the inputs of the user: the endpoint coordinates, the
+    ``Depth`` values and the vertical gradients. Their fields
+    ``dtravel_time_ddip`` and ``dtravel_time_dazimuth`` give the
+    derivatives with respect to the angles of the dip (s per degree), also
+    for a dip of zero; the interfaces then turn about the vertical through
+    the origin of the dip.
 
     Above ``sequential_limit`` the source-receiver matrix is split into
     tiles of at most ``rays_per_chunk`` rays. Each task writes its rays into
@@ -2203,10 +2231,9 @@ def trace_rays(
     if common:
         raise ValueError(f"Cannot strictly reflect and refract at the same depth(s): {common}")
 
+    user_inputs = (sources, receivers, velocity_df)
     if dip is not None and dip.angle != 0.0:
-        if need_sensitivities:
-            raise ValueError("Sensitivities are not yet available with dip.")
-        # Trace in the frame of the layers; _finish returns the paths.
+        # Trace in the frame of the layers; _finish returns the results to the user.
         cos_dip = math.cos(math.radians(dip.angle))
         velocity_df = _layer_frame_model(velocity_df, cos_dip)
         sources = _to_layer_frame(dip, sources)
@@ -2220,7 +2247,7 @@ def trace_rays(
             )
 
     def _finish(traced):
-        return traced if dip is None else _in_user_frame(traced, dip)
+        return traced if dip is None else _in_user_frame(traced, dip, *user_inputs)
 
     ma = ModelArrays.from_dataframe(velocity_df)
     if ma.has_gradients:

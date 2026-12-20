@@ -425,12 +425,157 @@ def test_zero_dip_gives_the_results_of_horizontal_layers():
         {"reflection": [(900.0, "P")]},
         {"sequential_limit": 1, "n_jobs": 2, "backend": "threading"},
     ]
+    angle_fields = {
+        "dip", "dtravel_time_ddip", "dtravel_time_dazimuth", "dray_parameter_ddip",
+        "dray_parameter_dazimuth",
+    }
     for kw in calls:
         flat = _trace(sources, receivers, model, None, requested=ALL_OUTPUTS, **kw)
         tilted = _trace(sources, receivers, model, zero, requested=ALL_OUTPUTS, **kw)
         for result in tilted.values() if isinstance(tilted, dict) else (tilted,):
             assert result.dip == zero
-        _assert_same(flat, tilted, skip={"dip"})
+        _assert_same(flat, tilted, skip=angle_fields)
+        for result in flat.values() if isinstance(flat, dict) else (flat,):
+            assert all(np.isnan(record.dtravel_time_ddip) for record in result.sensitivities)
+
+
+# -- Sensitivities ------------------------------------------------------------
+
+
+def _one_ray(model, dip, source, receiver, plan=(), phase="P"):
+    """Travel time, ray parameter and sensitivity record of one ray.
+
+    *plan* lists the interactions as ``(row, kind, outgoing phase)``; their
+    depths come from the ``Depth`` column of *model*.
+    """
+    itinerary = None
+    if plan:
+        itinerary = laytracer.RayItinerary(phase, [
+            laytracer.Interaction(float(model["Depth"].iloc[row]), kind, outgoing)
+            for row, kind, outgoing in plan
+        ])
+    result = laytracer.trace_rays(
+        np.asarray(source, dtype=float)[None], np.asarray(receiver, dtype=float)[None], model,
+        source_phase=phase, itinerary=itinerary, dip=dip, verbose=False, n_jobs=1, tol=1e-12,
+        requested=["travel_times", "ray_parameters", "sensitivities"],
+    )
+    return result.travel_times[0], result.ray_parameters[0], result.sensitivities[0]
+
+
+def _tilted(dip, angle, azimuth):
+    """A dip with other angles; a negative angle dips toward the opposite azimuth."""
+    if angle < 0.0:
+        angle, azimuth = -angle, azimuth + 180.0
+    return laytracer.LayerDip(angle, azimuth, dip.origin)
+
+
+def _assert_derivatives(model, dip, source, receiver, plan=(), phase="P"):
+    """Every derivative of the record agrees with central differences within 1e-6."""
+    source, receiver = np.asarray(source, dtype=float), np.asarray(receiver, dtype=float)
+    _, _, record = _one_ray(model, dip, source, receiver, plan, phase)
+    assert record.valid, record.reason
+    n = len(model)
+
+    def full(indices, values):
+        array = np.zeros(n)
+        array[indices] = values
+        return array
+
+    def column(name, row, step):
+        changed = model.copy()
+        changed.loc[row, name] = changed.loc[row, name] + step
+        return changed, dip, source, receiver
+
+    families = {
+        "source": ([record.dtravel_time_dsource, record.dray_parameter_dsource], [
+            lambda s, i=i: (model, dip, source + s * np.eye(3)[i], receiver) for i in range(3)
+        ], 1e-2),
+        "receiver": ([record.dtravel_time_dreceiver, record.dray_parameter_dreceiver], [
+            lambda s, i=i: (model, dip, source, receiver + s * np.eye(3)[i]) for i in range(3)
+        ], 1e-2),
+        "Vp": ([full(record.vp_layer_indices, record.dtravel_time_dvp),
+                full(record.vp_layer_indices, record.dray_parameter_dvp)],
+               [lambda s, k=k: column("Vp", k, s) for k in range(n)], 1e-2),
+        "Vs": ([full(record.vs_layer_indices, record.dtravel_time_dvs),
+                full(record.vs_layer_indices, record.dray_parameter_dvs)],
+               [lambda s, k=k: column("Vs", k, s) for k in range(n)], 1e-2),
+        "Depth": ([full(record.interface_indices, record.dtravel_time_dinterface_depths)[1:],
+                   full(record.interface_indices, record.dray_parameter_dinterface_depths)[1:]],
+                  [lambda s, k=k: column("Depth", k, s) for k in range(1, n)], 1e-2),
+        "angles": ([np.array([record.dtravel_time_ddip, record.dtravel_time_dazimuth]),
+                    np.array([record.dray_parameter_ddip, record.dray_parameter_dazimuth])], [
+            lambda s: (model, _tilted(dip, dip.angle + s, dip.azimuth), source, receiver),
+            lambda s: (model, _tilted(dip, dip.angle, dip.azimuth + s), source, receiver),
+        ], 1e-4),
+    }
+    for name, prefix in (("dVp_dz", "vp"), ("dVs_dz", "vs")):
+        if name in model.columns:
+            indices = getattr(record, f"{prefix}_layer_indices")
+            families[name] = (
+                [full(indices, getattr(record, f"dtravel_time_d{prefix}_gradient")),
+                 full(indices, getattr(record, f"dray_parameter_d{prefix}_gradient"))],
+                [lambda s, k=k, name=name: column(name, k, s) for k in range(n)], 1e-5,
+            )
+
+    for family, (analytic, changes, step) in families.items():
+        differences = np.zeros((2, len(changes)))
+        for j, change in enumerate(changes):
+            plus = _one_ray(*change(step), plan, phase)
+            minus = _one_ray(*change(-step), plan, phase)
+            differences[:, j] = [(plus[i] - minus[i]) / (2.0 * step) for i in range(2)]
+        for kind, values, expected in zip(("time", "parameter"), differences, analytic):
+            scale = max(float(np.max(np.abs(expected))), 1e-300)
+            np.testing.assert_allclose(
+                values, expected, rtol=1e-6, atol=1e-7 * scale,
+                err_msg=f"{family} derivatives of the {kind}",
+            )
+    return record
+
+
+def test_sensitivities_of_a_reflection_through_a_dipping_layer():
+    model = _layers([0.0, 300.0, 750.0], [1900.0, 2600.0, 3400.0])
+    dip = laytracer.LayerDip(20.0, 30.0, (50.0, -40.0))
+    record = _assert_derivatives(model, dip, [-100.0, 60.0, 40.0], [900.0, 500.0, 0.0],
+                                 plan=[(1, "transmit", "P"), (2, "reflect", "P"),
+                                       (1, "transmit", "P")])
+    assert record.interface_indices.tolist() == [1, 2]
+    assert record.dtravel_time_ddip != 0.0 and record.dtravel_time_dazimuth != 0.0
+
+
+def test_sensitivities_of_a_converted_reflection():
+    model = _layers([0.0, 400.0, 900.0], [2000.0, 3000.0, 3600.0])
+    dip = laytracer.LayerDip(15.0, -60.0, (0.0, 100.0))
+    record = _assert_derivatives(model, dip, [0.0, 0.0, 20.0], [-500.0, 700.0, 0.0],
+                                 plan=[(1, "reflect", "SV")])
+    assert record.vp_layer_indices.tolist() == [0] and record.vs_layer_indices.tolist() == [0]
+
+
+def test_sensitivities_of_a_head_wave_along_a_dipping_interface():
+    dip = laytracer.LayerDip(15.0, -40.0, (30.0, 30.0))
+    record = _assert_derivatives(_two_layers(400.0), dip, [0.0, 0.0, 10.0],
+                                 [1500.0, -1300.0, 0.0], plan=[(1, "head", "P")])
+    assert np.isinf(record.doffset_dray_parameter)
+
+
+def test_sensitivities_in_gradient_layers_below_a_first_depth_that_is_not_zero():
+    model = pd.DataFrame({
+        "Depth": [-120.0, 300.0, 800.0], "Vp": [1700.0, 2600.0, 3300.0],
+        "Vs": [900.0, 1400.0, 1800.0], "Rho": [2100.0, 2300.0, 2500.0],
+        "dVp_dz": [0.6, 0.0, 0.4], "dVs_dz": [0.3, 0.0, 0.2],
+    })
+    dip = laytracer.LayerDip(25.0, 110.0, (30.0, 20.0))
+    record = _assert_derivatives(model, dip, [0.0, 0.0, 10.0], [600.0, -400.0, 1300.0])
+    assert 0 in record.vp_layer_indices.tolist()
+    assert record.interface_indices.tolist() == [1, 2]
+
+
+@pytest.mark.parametrize("plan", [[(1, "reflect", "P")], [(1, "head", "P")]])
+def test_dip_derivatives_at_a_dip_of_zero(plan):
+    dip = laytracer.LayerDip(0.0, 30.0, (100.0, -50.0))
+    record = _assert_derivatives(_two_layers(500.0), dip, [0.0, 0.0, 0.0],
+                                 [1800.0, 900.0, 0.0], plan=plan)
+    assert record.dtravel_time_ddip != 0.0
+    assert abs(record.dtravel_time_dazimuth) < 1e-15
 
 
 # -- Pairs without a path -----------------------------------------------------
