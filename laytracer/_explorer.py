@@ -574,6 +574,7 @@ function draw(){
   el("polyline",{points:pts(P),style:"fill:none;stroke:var(--lt-ink2);stroke-width:1;opacity:.35"},g);});
  (D.markers||[]).forEach(function(m){if(m[1]<x0||m[1]>x1){return;}
   el("line",{x1:px(m[1]),x2:px(m[1]),y1:mt,y2:mt+ph,style:"stroke:var(--lt-ink2);stroke-width:1.5;stroke-dasharray:6 4"},g);});
+ D.receivers.forEach(function(r){el("circle",{cx:px(r[0]),cy:pz(r[1]),r:1.4,style:"fill:var(--lt-ink2)"},g);});
  var first=W.length>1?earliest(cur):-1;
  W.forEach(function(w,k){var P=w.paths[cur];if(!P){return;}
   el("polyline",{points:pts(P),style:"fill:none;stroke:"+wcol(k)+";stroke-width:"+(k===first?3.5:2.5)+";stroke-linejoin:round;stroke-linecap:round"},g);
@@ -594,7 +595,6 @@ function draw(){
  txt(svg,ml+pw/2,H-4,"Offset ("+UN+")","lt-rx-tk","middle");
  var yl=txt(svg,14,mt+ph/2,"Depth ("+UN+")","lt-rx-tk","middle");yl.setAttribute("transform","rotate(-90 14 "+(mt+ph/2)+")");
  if(Math.abs(ve-1)>0.01){txt(svg,ml+pw,H-4,"Vertical scale "+TIMES+(Math.round(ve*10)/10),"lt-rx-tk","end");}
- D.receivers.forEach(function(r){el("circle",{cx:px(r[0]),cy:pz(r[1]),r:1.4,style:"fill:var(--lt-ink2)"},svg);});
  var R=D.receivers[cur],rx=px(R[0]),rz=pz(R[1]);
  el("polygon",{points:(rx-7)+","+(rz-13)+" "+(rx+7)+","+(rz-13)+" "+rx+","+(rz-1),style:"fill:var(--lt-ink)"},svg);
  var sxp=px(D.source[0]),szp=pz(D.source[1]),star=[];
