@@ -10,7 +10,8 @@ wave and the direct wave, receiver by receiver. The example then compares
 the reflection and the head wave of a dipping interface with exact
 solutions, shows the error when the dip is ignored, draws the rays in a
 vertical section and in 3-D, and gives the derivatives of the travel times
-with respect to the dip.
+with respect to the dip. Last, it traces the reflections from three
+interfaces with a smaller dip, also with a velocity gradient in one layer.
 """
 
 ###############################################################################
@@ -298,6 +299,147 @@ ax.axvline(outcrop / 1000, color="0.4", ls=":", lw=1.0)
 ax.set_xlabel("x (km)")
 ax.set_ylabel("dT/d(dip) of the\nreflection (ms/degree)")
 ax.grid(alpha=0.3)
+fig.tight_layout()
+plt.show()
+
+###############################################################################
+# Reflections from several dipping layers
+# ---------------------------------------
+#
+# The next model has three interfaces, at 400, 1000 and 1700 m below the
+# origin, and a smaller dip of 10 degrees, again toward +x. The first
+# interface reaches the surface at x = -400 m / tan 10 deg = -2268 m, beyond
+# the receivers, so each interface has a reflection to every receiver. In
+# ``reflection``, the depth of an interface is its ``Depth`` value.
+#
+# The travel time of a reflection is smallest at a receiver up the dip from
+# the source. For the first interface, the image source of the exact solution
+# above puts this point at :math:`x = -D \sin 2\delta` = -137 m, between the
+# receivers at -150 and -100 m. For the deeper interfaces, it lies farther up
+# the dip.
+
+layers_df = pd.DataFrame({
+    "Depth": [0.0, 400.0, 1000.0, 1700.0],
+    "Vp":    [1800.0, 2400.0, 3300.0, 4200.0],
+    "Vs":    [1000.0, 1350.0, 1850.0, 2400.0],
+})
+gentle_dip = lt.LayerDip(angle=10.0)
+interfaces = layers_df["Depth"].to_numpy()[1:]
+
+
+def trace_reflections(model):
+    """Trace the reflection from each interface of *model* to all receivers."""
+    return [lt.trace_rays(source, receivers, model, reflection=[(depth, "P")],
+                          dip=gentle_dip, verbose=False,
+                          requested=("travel_times", "rays", "diagnostics"))
+            for depth in interfaces]
+
+
+constant = trace_reflections(layers_df)
+for depth, wave in zip(interfaces, constant):
+    print(f"Reflection from {depth:.0f} m: earliest at "
+          f"x = {x[np.nanargmin(wave.travel_times)]:.0f} m")
+
+###############################################################################
+# Add a velocity gradient
+# -----------------------
+#
+# In the second layer, the velocity now increases with depth, by ``dVp_dz`` =
+# 1 m/s per metre, from 2400 m/s at its top to 3000 m/s at its base. Like
+# ``Depth``, the gradient is that of the vertical well at the origin. In every
+# vertical, the velocity then increases by 1 m/s per metre below the top of
+# the layer, and along the layer it does not change.
+#
+# As the offset grows, the rays meet the base of this layer at a larger angle
+# to its normal, and at about x = 4.8 km, they meet it parallel to the layers.
+# A ray to a receiver farther away would have to turn in the layer before it
+# reaches the base, as the turning waves of
+# :ref:`sphx_glr_examples_07_turning_waves.py` do. The reflection from 1000 m
+# has no ray to these receivers, and their outputs are NaN. The reason in the
+# diagnostics gives the offsets along the layers, x cos 10 deg.
+
+graded_df = layers_df.assign(dVp_dz=[0.0, 1.0, 0.0, 0.0])
+graded = trace_reflections(graded_df)
+lost = np.isnan(graded[1].travel_times)
+print(f"Reflection from 1000 m: last ray at x = {x[~lost][-1]:.0f} m, "
+      f"no ray to {lost.sum()} receivers:")
+print(graded[1].diagnostics[np.flatnonzero(lost)[0]].failure_reason)
+
+###############################################################################
+# Draw the reflected rays
+# -----------------------
+#
+# The rays go to a receiver every kilometre, and their colour gives the
+# interface. In both models, a ray meets its interface at equal angles to the
+# normal. In the gradient layer, the rays bend: on the way down, they turn
+# away from the normal of the layers, and on the way up, back toward it. In
+# the lower panel, the receivers at 5 and 6 km have no ray from 1000 m.
+
+colors = ["C9", "C1", "C6"]  # light colours stand out on the dark top layer
+every_km = np.arange(0, len(x), 20)
+fig, axes = plt.subplots(2, 1, figsize=(9, 7.4), sharex=True)
+for ax, model, result, title in (
+        (axes[0], layers_df, constant, "Constant velocity in each layer"),
+        (axes[1], graded_df, graded, "Velocity gradient in the second layer")):
+    lt.plot.rays_2d(model, [], ax=ax, dip=gentle_dip, sources=source,
+                    receivers=receivers[every_km], xlim=(x[0], x[-1]),
+                    ylim=(3000, -100), add_colorbar=True)
+    for color, wave in zip(colors, result):
+        rays = [wave.rays[i] for i in every_km if wave.rays[i].size]
+        lt.plot.rays_2d(model, rays, ax=ax, plot_model=False, ray_color=color,
+                        ray_alpha=1.0, ray_linewidth=1.0)
+    ax.set_title(title)
+axes[0].set_xlabel("")
+handles = [plt.Line2D([], [], color=color, label=f"{depth:.0f} m")
+           for color, depth in zip(colors, interfaces)]
+axes[0].legend(handles=handles, title="Reflection from", loc="lower left")
+fig.tight_layout()
+plt.show()
+
+###############################################################################
+# Compare the travel times
+# ------------------------
+#
+# The upper panel gives the travel times in the model of constant layers
+# (solid) and with the gradient (dashed). A dot marks the earliest arrival of
+# each reflection. Far down the dip, the reflection from 400 m arrives last:
+# its rays stay in the slowest layer, while the rays of the deeper reflections
+# run a long way through faster layers.
+#
+# The lower panel gives the change by the gradient. The reflection from 400 m
+# stays in the first layer, so its time does not change. At the source, the
+# other two rays cross the second layer twice along its normal, and both
+# arrive 53 ms earlier. With the offset, the rays run a longer way through the
+# second layer, and the change grows. The dashed curve of the reflection from
+# 1000 m ends at x = 4.8 km. There, its rays run nearly parallel to the base
+# of the layer, where the velocity is largest, and the change is largest too.
+
+at_source = x == 0.0
+for depth, const, grad in zip(interfaces, constant, graded):
+    change = 1000 * (grad.travel_times - const.travel_times)
+    print(f"Reflection from {depth:.0f} m: {change[at_source][0]:.1f} ms at "
+          f"the source, {np.nanmin(change):.1f} ms at x = "
+          f"{x[np.nanargmin(change)]:.0f} m")
+
+fig, (ax_t, ax_d) = plt.subplots(2, 1, figsize=(9, 7), sharex=True)
+for color, depth, const, grad in zip(colors, interfaces, constant, graded):
+    for wave, style in ((const, "-"), (grad, "--")):
+        i = np.nanargmin(wave.travel_times)
+        ax_t.plot(x / 1000, wave.travel_times, color=color, ls=style)
+        ax_t.plot(x[i] / 1000, wave.travel_times[i], "o", color=color)
+    ax_d.plot(x / 1000, 1000 * (grad.travel_times - const.travel_times),
+              color=color, label=f"Reflection from {depth:.0f} m")
+ax_t.plot([], [], color="0.3", label="Constant velocity")
+ax_t.plot([], [], color="0.3", ls="--", label="Gradient in the second layer")
+ax_t.set_ylabel("Travel time (s)")
+ax_t.legend(loc="upper left")
+ax_d.axhline(0.0, color="0.5", lw=0.8)
+ax_d.set_ylabel("Gradient minus\nconstant (ms)")
+ax_d.set_xlabel("x (km)")
+ax_d.legend(loc="lower left")
+for ax in (ax_t, ax_d):
+    ax.axvline(0.0, color="0.4", ls=":", lw=1.0)
+    ax.grid(alpha=0.3)
 fig.tight_layout()
 plt.show()
 

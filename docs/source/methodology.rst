@@ -1517,7 +1517,9 @@ Restrictions
   draws the interfaces as planes.
 
 :ref:`sphx_glr_examples_08_dipping_layers.py` compares the reflection and the
-head wave of a dipping interface with exact solutions.
+head wave of a dipping interface with exact solutions.  It also traces the
+reflections from three dipping interfaces, with and without a velocity
+gradient in one layer.
 
 ----
 
