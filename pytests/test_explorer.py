@@ -204,6 +204,85 @@ def test_ray_explorer_picks_the_nearest_receivers_for_presets_and_start():
     assert started["start"] == 2
 
 
+def test_ray_explorer_draws_dipping_layers_along_the_dip():
+    model = _two_layers()
+    dip = lt.LayerDip(20.0, 0.0, (300.0, 0.0))
+    source = np.zeros(3)
+    x = np.arange(-1000.0, 3001.0, 250.0)
+    receivers = _surface_line(x)
+    itinerary = lt.RayItinerary("P", [lt.Interaction(1000.0, "reflect", "P")])
+    result = lt.trace_rays(source, receivers, model, itinerary=itinerary, dip=dip,
+                           requested=REQUESTED, verbose=False)
+
+    data = lt.plot.ray_explorer(model, source, receivers, result).data
+
+    # The section runs along +x through the source, so the offsets are the x
+    # coordinates and the interfaces lie at Depth + tan(dip) (x - 300).
+    slope = np.tan(np.radians(20.0))
+    np.testing.assert_allclose(data["tilt"], [slope, -300.0 * slope], rtol=1e-6)
+    wave = data["waves"][0]
+    for k, path in enumerate(wave["paths"]):
+        path = np.reshape(path, (-1, 2))
+        bottom = result.rays[k][np.argmax(result.rays[k][:, 2])]
+        np.testing.assert_allclose(path[np.argmax(path[:, 1])], bottom[[0, 2]], atol=0.5)
+        # A reflection point is on the interface, not a turning point.
+        assert wave["turn"][k] is None
+    # The ray to the receiver at 250 m reflects up the dip, behind the source.
+    near = np.reshape(wave["paths"][5], (-1, 2))
+    assert near[np.argmax(near[:, 1]), 0] < -100.0
+
+
+def test_ray_explorer_marks_where_a_ray_runs_parallel_to_dipping_layers():
+    model = _gradient_model()
+    dip = lt.LayerDip(15.0, 180.0)
+    source = np.array([0.0, 0.0, 300.0])
+    receivers = _surface_line([-3000.0, -1500.0])
+    result = lt.trace_rays(source, receivers, model, dip=dip, requested=REQUESTED,
+                           verbose=False)
+
+    wave = lt.plot.ray_explorer(model, source, receivers, result).data["waves"][0]
+
+    # The section runs along -x, toward the farthest receiver, and down the dip.
+    ray = result.rays[0]
+    above_layers = ray[:, 2] - dip.vertical_depth(0.0, ray[:, 0], ray[:, 1])
+    turning = ray[np.argmax(above_layers)]
+    np.testing.assert_allclose(wave["turn"][1], [-turning[0], turning[2]], rtol=1e-6)
+    assert turning[2] < ray[:, 2].max() - 10.0
+
+
+def test_ray_explorer_needs_one_dip_and_the_plane_of_the_dip():
+    model = _two_layers()
+    dip = lt.LayerDip(20.0, 30.0)
+    source = np.zeros(3)
+    toward = [np.cos(np.radians(30.0)), np.sin(np.radians(30.0)), 0.0]
+    along = np.outer([500.0, 1000.0, 1500.0], toward)
+    tilted = lt.trace_rays(source, along, model, dip=dip, requested=REQUESTED, verbose=False)
+    assert "tilt" in lt.plot.ray_explorer(model, source, along, tilted).data
+
+    across = along[:, [1, 0, 2]]
+    off_plane = lt.trace_rays(source, across, model, dip=dip, requested=REQUESTED,
+                              verbose=False)
+    with pytest.raises(ValueError, match="plane through the source along the dip"):
+        lt.plot.ray_explorer(model, source, across, off_plane)
+    flat = lt.trace_rays(source, along, model, requested=REQUESTED, verbose=False)
+    with pytest.raises(ValueError, match="same dip"):
+        lt.plot.ray_explorer(model, source, along, {"Dip": tilted, "Flat": flat})
+
+
+def test_ray_explorer_draws_a_zero_dip_as_horizontal_layers():
+    model = _two_layers()
+    source = np.array([0.0, 0.0, 600.0])
+    receivers = _surface_line([500.0, 1500.0, 2500.0])
+    flat = lt.trace_rays(source, receivers, model, requested=REQUESTED, verbose=False)
+    zero = lt.trace_rays(source, receivers, model, dip=lt.LayerDip(0.0),
+                         requested=REQUESTED, verbose=False)
+
+    data = lt.plot.ray_explorer(model, source, receivers, zero).data
+
+    assert "tilt" not in data
+    assert data == lt.plot.ray_explorer(model, source, receivers, flat).data
+
+
 def test_ray_explorer_html_is_self_contained(tmp_path):
     model = _two_layers()
     source = np.array([0.0, 0.0, 600.0])

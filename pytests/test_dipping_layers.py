@@ -626,11 +626,3 @@ def test_parallel_tracing_gives_the_sequential_results():
         _assert_same(sequential, parallel)
         first = sequential if not isinstance(sequential, dict) else sequential["P"]
         assert np.any(np.isfinite(first.travel_times))
-
-
-def test_ray_explorer_refuses_dipping_layers():
-    dip = laytracer.LayerDip(20.0)
-    receivers = np.array([[x, 0.0, 0.0] for x in (500.0, 1000.0, 1500.0)])
-    result = _trace(np.zeros(3), receivers, _two_layers(), dip)
-    with pytest.raises(ValueError, match="dipping"):
-        laytracer.plot.ray_explorer(_two_layers(), np.zeros(3), receivers, result)

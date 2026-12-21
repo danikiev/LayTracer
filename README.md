@@ -380,8 +380,9 @@ reaches the surface at x = -1374 m, so the receiver at -2 km lies below it:
 the reflection has no path to it, and its outputs are NaN, while the other
 receivers keep their values. ``dtravel_time_ddip`` and
 ``dtravel_time_dazimuth`` give the derivatives with respect to the dip and its
-azimuth. ``trace_all_direct_rays()``, the traveltime approximator and the ray
-explorer do not take ``dip``.
+azimuth. ``trace_all_direct_rays()`` and the traveltime approximator do not
+take ``dip``. The ray explorer draws dipping layers for receivers on a line
+along the dip direction.
 
 ### Approximate a dense traveltime table from exact anchors
 
@@ -663,7 +664,7 @@ Test modules:
 - `test_interface_waves.py` — waves along interfaces, first arrivals and low-velocity channels in gradient models
 - `test_dipping_layers.py` — parallel dipping layers against exact solutions: reflections, head waves, transmissions, gradient layers, pairs without a path, outputs and sensitivities
 - `test_plot.py` — plotting helpers and visualisation options
-- `test_explorer.py` — interactive ray explorer: its data, missing rays and HTML page
+- `test_explorer.py` — interactive ray explorer: its data, missing rays, dipping layers and HTML page
 - `test_symmetry.py` — reciprocity and physical consistency checks
 - `test_docstrings.py` — documentation of every public parameter, return value and field
 - `test_source_ascii.py` — plain ASCII in the package source

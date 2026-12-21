@@ -1507,10 +1507,11 @@ Restrictions
 - As for horizontal layers, the model continues above the ground.  Where an
   interface crops out between the endpoints, a path can leave the ground;
   LayTracer does not check this.
-- :func:`~laytracer.trace_all_direct_rays`,
-  :class:`~laytracer.TravelTimeApproximator` and
-  :func:`~laytracer.plot.ray_explorer` do not take ``dip``, and
-  :func:`~laytracer.plot.ray_explorer` refuses results with a dip.
+- :func:`~laytracer.trace_all_direct_rays` and
+  :class:`~laytracer.TravelTimeApproximator` do not take ``dip``.
+- :func:`~laytracer.plot.ray_explorer` draws results with a dip only when
+  the source and the receivers lie in the vertical plane along the dip
+  direction.  Only there does each ray stay in the drawn section.
 - :func:`~laytracer.plot.rays_2d` draws the layers where they cut the
   vertical x-z plane through the origin, and :func:`~laytracer.plot.rays_3d`
   draws the interfaces as planes.

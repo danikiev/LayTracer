@@ -5,10 +5,12 @@ r"""
 This example traces rays in a model whose interfaces all dip by the same
 angle. In a frame that turns with the layers, such a model is horizontally
 layered, so the ``dip`` argument of :func:`~laytracer.trace_rays` gives exact
-rays. The example compares the reflection and the head wave of a dipping
-interface with exact solutions, shows the error when the dip is ignored,
-draws the rays in a vertical section and in 3-D, and gives the derivatives of
-the travel times with respect to the dip.
+rays. An interactive explorer first steps through the reflection, the head
+wave and the direct wave, receiver by receiver. The example then compares
+the reflection and the head wave of a dipping interface with exact
+solutions, shows the error when the dip is ignored, draws the rays in a
+vertical section and in 3-D, and gives the derivatives of the travel times
+with respect to the dip.
 """
 
 ###############################################################################
@@ -19,6 +21,8 @@ import laytracer as lt
 import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
+
+# sphinx_gallery_thumbnail_number = 2
 
 ###############################################################################
 # Define the model and the dip
@@ -49,6 +53,41 @@ print("Depth of the interface at x = 0, 1000 and 2000 m:",
 source = np.zeros(3)
 x = np.arange(-2000.0, 6001.0, 50.0)
 receivers = np.column_stack([x, np.zeros_like(x), np.zeros_like(x)])
+
+###############################################################################
+# Step through the rays
+# ---------------------
+#
+# The explorer below shows the reflection, the head wave and the direct wave
+# to each receiver. The receivers lie on a line along the dip direction, so
+# each ray stays in the vertical plane of this line, and the explorer draws
+# the interface where it cuts this plane. The table gives the outputs of the
+# rays and marks the wave that arrives first. Its ray parameters and cosines
+# refer to the frame of the layers. Move the slider, press *Play*, or press a
+# button to go to a crossover distance, where another wave becomes the first
+# arrival. Beyond the outcrop, the receivers lie below the interface, where
+# the reflection and the head wave have no ray. Near the source, the head wave
+# has no ray either.
+#
+# .. only:: latex
+#
+#    The explorer is interactive, and only the HTML documentation shows it.
+
+shown = ["travel_times", "rays", "ray_parameters", "diagnostics",
+         "endpoint_cosines"]
+waves = {}
+for name, kind in (("Reflection", "reflect"), ("Head wave", "head")):
+    waves[name] = lt.trace_rays(
+        source, receivers, vel_df, dip=dip, requested=shown, verbose=False,
+        itinerary=lt.RayItinerary("P", [lt.Interaction(500.0, kind, "P")]))
+waves["Direct wave"] = lt.trace_rays(source, receivers, vel_df, dip=dip,
+                                     requested=shown, verbose=False)
+times = np.vstack([wave.travel_times for wave in waves.values()])
+crossovers = x[np.flatnonzero(np.diff(np.nanargmin(times, axis=0))) + 1]
+print("Crossover distances (m):", crossovers)
+lt.plot.ray_explorer(vel_df, source, receivers, waves,
+                     markers={"outcrop": outcrop}, presets=crossovers,
+                     start=crossovers[-1])
 
 ###############################################################################
 # Trace the reflection and the head wave
@@ -270,6 +309,8 @@ plt.show()
 # leaves its plane, which needs a three-dimensional two-point solver. The model
 # continues above the ground, as for horizontal layers, so a path can leave the
 # ground where an interface crops out between the endpoints.
-# :func:`~laytracer.plot.ray_explorer`, :func:`~laytracer.trace_all_direct_rays`
-# and :class:`~laytracer.TravelTimeApproximator` do not take ``dip``. See
-# :ref:`dipping-layers` in the methodology.
+# :func:`~laytracer.trace_all_direct_rays` and
+# :class:`~laytracer.TravelTimeApproximator` do not take ``dip``.
+# :func:`~laytracer.plot.ray_explorer` draws dipping layers only for receivers
+# in the vertical plane through the source along the dip direction, as here.
+# See :ref:`dipping-layers` in the methodology.

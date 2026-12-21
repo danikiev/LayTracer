@@ -111,6 +111,7 @@ def build(
         raise ValueError(f"unit must be 'm', 'km' or None, got {unit!r}.")
 
     waves = _waves(results)
+    dips = []
     for label, result in waves:
         if len(result.travel_times) != n:
             raise ValueError(
@@ -118,25 +119,39 @@ def build(
             )
         if result.rays is None:
             raise ValueError(f"{label!r} was traced without ray paths: request 'rays'.")
-        if getattr(result, "dip", None) is not None and result.dip.angle != 0.0:
-            raise ValueError(
-                f"{label!r} was traced with dipping layers, which ray_explorer cannot draw."
-            )
+        dip = getattr(result, "dip", None)
+        dips.append(None if dip is None or dip.angle == 0.0 else dip)
+    dip = dips[0]
+    if any(other != dip for other in dips[1:]):
+        raise ValueError("ray_explorer needs all waves traced with the same dip.")
 
     # Signed horizontal coordinate along the receiver line.
     horizontal = rec[:, :2] - src[:2]
     distance = np.hypot(horizontal[:, 0], horizontal[:, 1])
     farthest = int(np.argmax(distance))
-    direction = (
-        horizontal[farthest] / distance[farthest]
-        if distance[farthest] > 0.0
-        else np.array([1.0, 0.0])
-    )
+    down = None
+    if dip is not None:
+        # A ray in dipping layers stays in the plane of its endpoints and the normal
+        # of the layers, which is the drawn section only along the dip direction.
+        azimuth = np.radians(dip.azimuth)
+        down = np.array([np.cos(azimuth), np.sin(azimuth)])
+        across = horizontal @ np.array([-down[1], down[0]])
+        if np.any(np.abs(across) > 1e-6 * max(float(distance[farthest]), 1.0)):
+            raise ValueError(
+                "With dipping layers, ray_explorer needs the receivers in the vertical "
+                "plane through the source along the dip direction."
+            )
+    if distance[farthest] > 0.0:
+        direction = horizontal[farthest] / distance[farthest]
+    else:
+        direction = np.array([1.0, 0.0]) if down is None else down
     sign = np.where(horizontal @ direction < 0.0, -1.0, 1.0)
     offset = sign * distance
     order = np.lexsort((rec[:, 2], offset))
 
-    paths = [[_project(result.rays[k], src, sign[k]) for k in order] for _, result in waves]
+    line = None if dip is None else direction
+    paths = [[_project(result.rays[k], src, sign[k], line) for k in order]
+             for _, result in waves]
 
     xs = [offset, [0.0]]
     zs = [rec[:, 2], [src[2], 0.0]]
@@ -154,6 +169,14 @@ def build(
     z0, z1 = z_lo - 0.04 * depth_span, z_hi + 0.08 * depth_span
 
     interfaces = np.asarray(vel_df["Depth"], dtype=float)
+    # Dipping interfaces lie at Depth + slope * offset + shift in the section.
+    tilt = None
+    window = (z0, z1)
+    if dip is not None:
+        tilt = (np.tan(np.radians(dip.angle)) * float(direction @ down),
+                float(dip.vertical_depth(0.0, src[0], src[1])))
+        edges = (tilt[1] + tilt[0] * x0, tilt[1] + tilt[0] * x1)
+        window = (z0 - max(edges), z1 - min(edges))
 
     if unit is None:
         unit = "km" if x1 - x0 >= 20000.0 else "m"
@@ -179,7 +202,7 @@ def build(
         "ve": float(vertical_exaggeration),
         "view": [_r(x0), _r(x1), _r(z0), _r(z1)],
         "vel": vel_type,
-        "layers": _layers(vel_df, vel_type, z1),
+        "layers": _layers(vel_df, vel_type, window[1]),
         "source": [0.0, _r(src[2])],
         "receivers": [[_r(sorted_offsets[i]), _r(rec[order[i], 2])] for i in range(n)],
         "markers": [[str(label), _r(value)] for label, value in (markers or {}).items()],
@@ -188,8 +211,10 @@ def build(
         "fan": _fan(paths[0], fan),
         "waves": [],
     }
-    lo, hi = _velocity_range(data["layers"], z0, z1)
+    lo, hi = _velocity_range(data["layers"], *window, open_top=tilt is not None)
     data["vrange"] = [_r(lo), _r(hi)]
+    if tilt is not None:
+        data["tilt"] = [_r(tilt[0]), _r(tilt[1])]
 
     for (label, result), wave_paths in zip(waves, paths):
         wave = {"label": str(label), "paths": [], "turn": [], "fields": {}}
@@ -198,7 +223,7 @@ def build(
                 wave["paths"].append(None)
                 wave["turn"].append(None)
                 continue
-            wave["turn"].append(_turning_point(path, interfaces, tolerance / stretch))
+            wave["turn"].append(_turning_point(path, interfaces, tolerance / stretch, tilt))
             wave["paths"].append(_quantize(_thin(path, tolerance, stretch).ravel(), quantum))
         wave["fields"] = _fields(result, order)
         data["waves"].append(wave)
@@ -217,14 +242,23 @@ def _waves(results) -> list:
     return waves
 
 
-def _project(ray, src: np.ndarray, sign: float) -> np.ndarray | None:
-    """Ray path as signed horizontal distance from the source and depth."""
+def _project(ray, src: np.ndarray, sign: float, line=None) -> np.ndarray | None:
+    """Ray path as signed horizontal distance from the source and depth.
+
+    Without *line*, the path is unfolded about the vertical through the source
+    and takes the sign of its receiver.  *line* is the horizontal unit vector of
+    a vertical section that holds the whole path; the distance is then the
+    projection on it, which is negative where the path passes behind the source.
+    """
     if ray is None:
         return None
     ray = np.asarray(ray, dtype=float)
     if ray.ndim != 2 or len(ray) == 0 or not np.all(np.isfinite(ray)):
         return None
-    r = sign * np.hypot(ray[:, 0] - src[0], ray[:, 1] - src[1])
+    if line is None:
+        r = sign * np.hypot(ray[:, 0] - src[0], ray[:, 1] - src[1])
+    else:
+        r = (ray[:, :2] - src[:2]) @ line
     return np.column_stack([r, ray[:, 2]])
 
 
@@ -260,15 +294,20 @@ def _thin(path: np.ndarray, tolerance: float, stretch: float = 1.0) -> np.ndarra
     return path[keep]
 
 
-def _turning_point(path: np.ndarray, interfaces: np.ndarray, tolerance: float):
-    """Deepest or shallowest point of a path when it lies inside a layer, else None."""
-    for index in (int(np.argmax(path[:, 1])), int(np.argmin(path[:, 1]))):
+def _turning_point(path: np.ndarray, interfaces: np.ndarray, tolerance: float, tilt=None):
+    """Deepest or shallowest point of a path when it lies inside a layer, else None.
+
+    With the *tilt* of dipping layers, the depths are taken from the plane of the
+    layers through the origin of the dip, so that the point is where the ray runs
+    parallel to the layers.
+    """
+    depths = path[:, 1] if tilt is None else path[:, 1] - (tilt[0] * path[:, 0] + tilt[1])
+    for index in (int(np.argmax(depths)), int(np.argmin(depths))):
         if index == 0 or index == len(path) - 1:
             continue
-        depth = path[index, 1]
-        if np.any(np.abs(interfaces - depth) <= tolerance):
+        if np.any(np.abs(interfaces - depths[index]) <= tolerance):
             continue
-        return [_r(path[index, 0]), _r(depth)]
+        return [_r(path[index, 0]), _r(path[index, 1])]
     return None
 
 
@@ -290,10 +329,13 @@ def _layers(vel_df: pd.DataFrame, vel_type: str, z_bottom: float) -> list:
     return layers
 
 
-def _velocity_range(layers: list, z0: float, z1: float) -> tuple[float, float]:
+def _velocity_range(layers: list, z0: float, z1: float,
+                    open_top: bool = False) -> tuple[float, float]:
+    """Smallest and largest velocity between z0 and z1; with *open_top*, the
+    first layer continues upward with its gradient, as it does in dipping layers."""
     values = []
-    for top, bottom, velocity, gradient in layers:
-        upper = max(top, z0)
+    for k, (top, bottom, velocity, gradient) in enumerate(layers):
+        upper = z0 if open_top and k == 0 else max(top, z0)
         lower = z1 if bottom is None else min(bottom, z1)
         if lower < upper:
             continue
@@ -429,7 +471,8 @@ var D=JSON.parse(root.querySelector("script.lt-rx-data").textContent);
 var NS="http://www.w3.org/2000/svg",MINUS="\u2212",TIMES="\u00d7",NDASH="\u2013";
 var SUP={"-":"\u207b","0":"\u2070","1":"\u00b9","2":"\u00b2","3":"\u00b3","4":"\u2074","5":"\u2075","6":"\u2076","7":"\u2077","8":"\u2078","9":"\u2079"};
 var N=D.receivers.length,W=D.waves,KM=D.unit==="km",SC=KM?1000:1,UN=KM?"km":"m";
-var VIEW=D.view,cur=Math.min(Math.max(D.start||0,0),N-1),lastW=0;
+var VIEW=D.view,cur=Math.min(Math.max(D.start||0,0),N-1),lastW=0,T=D.tilt||null;
+function zi(d,x){return d+T[0]*x+T[1];}
 function sup(s){s=String(s);var o="";for(var i=0;i<s.length;i++){o+=SUP[s.charAt(i)]||s.charAt(i);}return o;}
 function neg(s){s=String(s);return s.charAt(0)==="-"?MINUS+s.slice(1):s;}
 function fin(v){return v!==null&&v!==undefined&&isFinite(v);}
@@ -498,7 +541,26 @@ function draw(){
  var defs=el("defs",{},svg),clip=root.id+"-c";
  var cp=el("clipPath",{id:clip},defs);el("rect",{x:ml,y:mt,width:pw,height:ph},cp);
  var g=el("g",{"clip-path":"url(#"+clip+")"},svg);
- D.layers.forEach(function(L,k){
+ if(T){var W0=z0-Math.max(zi(0,x0),zi(0,x1)),W1=z1-Math.min(zi(0,x0),zi(0,x1));
+  D.layers.forEach(function(L,k){
+  var t=L[0],last=L[1]===null,ct=k?t:Math.min(t,W0),cb=last?Math.max(t,W1):L[1];
+  var va=L[2]+L[3]*(ct-t),vb=L[2]+L[3]*(cb-t),fill;
+  var tl=k?zi(t,x0):z0,tr=k?zi(t,x1):z0,bl=last?z1:zi(L[1],x0),br=last?z1:zi(L[1],x1);
+  if(Math.abs(vb-va)>1e-9*Math.abs(va)){
+   var X=px(x0),Y=pz(zi(ct,x0)),dy=pz(zi(ct,x1))-Y,len=Math.sqrt(pw*pw+dy*dy);
+   var ux=pw/len,uy=dy/len,d=(cb-ct)*sz*ux,gid=root.id+"-g"+k;
+   var lg=el("linearGradient",{id:gid,gradientUnits:"userSpaceOnUse",
+    x1:X,y1:Y,x2:X-uy*d,y2:Y+ux*d},defs);
+   el("stop",{offset:0,style:"stop-color:"+vcol(va)},lg);
+   el("stop",{offset:1,style:"stop-color:"+vcol(vb)},lg);fill="url(#"+gid+")";}
+  else{fill=vcol(va);}
+  var q=[[x0,tl],[x1,tr],[x1,br],[x0,bl]].map(function(c){
+   return px(c[0]).toFixed(1)+","+pz(c[1]).toFixed(1);});
+  var p=el("polygon",{points:q.join(" ")},g);p.style.fill=fill;
+  if(k){el("line",{x1:px(x0),x2:px(x1),y1:pz(tl),y2:pz(tr),
+   style:"stroke:var(--lt-axis);stroke-width:1"},g);}
+ });}
+ else{D.layers.forEach(function(L,k){
   var top=L[0],bot=L[1]===null?z1:L[1];var a=Math.max(top,z0),b=Math.min(bot,z1);if(b<=a){return;}
   var va=L[2]+L[3]*(a-top),vb=L[2]+L[3]*(b-top),fill;
   if(Math.abs(vb-va)>1e-9*Math.abs(va)){var gid=root.id+"-g"+k;var lg=el("linearGradient",{id:gid,x1:0,y1:0,x2:0,y2:1},defs);
@@ -506,7 +568,7 @@ function draw(){
   else{fill=vcol(va);}
   var r=el("rect",{x:ml,y:pz(a),width:pw,height:Math.max(0,pz(b)-pz(a))},g);r.style.fill=fill;
   if(top>z0&&top<z1){el("line",{x1:ml,x2:ml+pw,y1:pz(top),y2:pz(top),style:"stroke:var(--lt-axis);stroke-width:1"},g);}
- });
+ });}
  if(0>z0&&0<z1){el("line",{x1:ml,x2:ml+pw,y1:pz(0),y2:pz(0),style:"stroke:var(--lt-axis);stroke-width:1"},g);}
  (D.fan||[]).forEach(function(i){var P=W[0].paths[i];if(!P){return;}
   el("polyline",{points:pts(P),style:"fill:none;stroke:var(--lt-ink2);stroke-width:1;opacity:.35"},g);});
@@ -516,10 +578,15 @@ function draw(){
  W.forEach(function(w,k){var P=w.paths[cur];if(!P){return;}
   el("polyline",{points:pts(P),style:"fill:none;stroke:"+wcol(k)+";stroke-width:"+(k===first?3.5:2.5)+";stroke-linejoin:round;stroke-linecap:round"},g);
   var tp=w.turn[cur];if(tp){el("circle",{cx:px(tp[0]),cy:pz(tp[1]),r:4.5,style:"fill:"+wcol(k)+";stroke:var(--lt-bg);stroke-width:2"},g);}});
- D.layers.forEach(function(L){var top=L[0],bot=L[1]===null?z1:L[1];var a=Math.max(top,z0),b=Math.min(bot,z1);
-  if(pz(b)-pz(a)<15){return;}var va=L[2]+L[3]*(a-top),vb=L[2]+L[3]*(b-top);
+ D.layers.forEach(function(L,k){var best=null;
+  (T?[x1,x0]:[x1]).forEach(function(xe){
+   var top=T?zi(L[0],xe):L[0],bot=L[1]===null?z1:(T?zi(L[1],xe):L[1]);
+   var a=Math.max(T&&!k?z0:top,z0),b=Math.min(bot,z1),h=pz(b)-pz(a);
+   if(!best||h>best[3]+0.5){best=[xe,a,b,h,top];}});
+  if(best[3]<15){return;}var a=best[1],b=best[2],top=best[4],right=best[0]===x1;
+  var va=L[2]+L[3]*(a-top),vb=L[2]+L[3]*(b-top);
   var s=Math.abs(vb-va)>1e-9*Math.abs(va)?vel(va)+NDASH+vel(vb):vel(va);
-  txt(svg,ml+pw-6,(pz(a)+pz(b))/2+4,s+" "+UN+"/s","lt-rx-lb","end");});
+  txt(svg,right?ml+pw-6:ml+6,(pz(a)+pz(b))/2+4,s+" "+UN+"/s","lt-rx-lb",right?"end":"start");});
  (D.markers||[]).forEach(function(m){if(m[1]<x0||m[1]>x1){return;}txt(svg,px(m[1]),mt-8,m[0],"lt-rx-lb","middle");});
  el("rect",{x:ml,y:mt,width:pw,height:ph,style:"fill:none;stroke:var(--lt-axis);stroke-width:1"},svg);
  ticks(z0,z1,5).forEach(function(z){txt(svg,ml-6,pz(z)+4,grp(z/SC,KM&&step(z1-z0,5)<SC?1:0),"lt-rx-tk","end");});

@@ -817,6 +817,11 @@ def ray_explorer(
     marks a turning point inside a layer.  Where a wave has no ray, the app
     gives ``SolveDiagnostics.failure_reason``.
 
+    Results traced with a nonzero ``dip`` (:class:`~laytracer.LayerDip`) need
+    the source and the receivers in the vertical plane along the dip
+    direction.  Each ray then stays in this plane, and the app draws the
+    interfaces where they cut it, with their apparent dip.
+
     The app is one self-contained HTML fragment without external files.
     It shows in Jupyter and in a Sphinx-Gallery example when the returned
     object is the last expression of a cell or code block, and
@@ -873,8 +878,10 @@ def ray_explorer(
     ------
     ValueError
         If the sources differ, a result has another number of rays than
-        there are receivers, has no ray paths or was traced with a nonzero
-        ``dip``, or there are more than four waves.
+        there are receivers or has no ray paths, the results were traced
+        with different dips, a nonzero dip has a receiver outside the
+        vertical plane through the source along the dip direction, or there
+        are more than four waves.
     """
     from ._explorer import build
 
