@@ -214,7 +214,8 @@ def _horizontal_path_sensitivity(
         return _empty_sensitivity(False, "Sensitivity is undefined for coincident endpoints.")
 
     phase = normalize_phase(source_phase)
-    layer_index = _layer_index(float(source[2]), model.depths)
+    # As in the solver, the ray runs in the layer of the shallower endpoint.
+    layer_index = _layer_index(min(float(source[2]), float(receiver[2])), model.depths)
     velocity = float(model.vp[layer_index] if phase == "P" else model.vs[layer_index])
     unit = delta[:2] / horizontal
     dtime_source = np.array([-unit[0] / velocity, -unit[1] / velocity, 0.0])

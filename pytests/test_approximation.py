@@ -416,3 +416,24 @@ def test_anchor_a_rounding_error_below_an_interface_serves_the_layer_above(depth
     assert prediction.valid_mask.tolist() == [True, False]
     exact = np.hypot(1000.0, 295.0) / 2000.0
     assert prediction.travel_times[0] == pytest.approx(exact, abs=1e-5)
+
+
+@pytest.mark.parametrize("z_src, z_rcv", [
+    (300.0, np.nextafter(300.0, 0.0)), (np.nextafter(300.0, 0.0), 300.0),
+])
+def test_horizontal_anchor_between_both_sides_of_an_interface(z_src, z_rcv):
+    """The anchor ray runs in the upper layer, so it covers no ray in the lower one."""
+    model = pd.DataFrame({
+        "Depth": [0.0, 300.0], "Vp": [2000.0, 5000.0], "Vs": [1100.0, 2800.0],
+    })
+    approximator = laytracer.TravelTimeApproximator.fit(
+        np.array([[0.0, 0.0, z_src]]), np.array([[1000.0, 0.0, z_rcv]]), model,
+        source_max_distance=20.0, receiver_max_distance=20.0, n_jobs=1,
+    )
+    above, below = (
+        approximator.predict(np.array([[0.0, 0.0, z]]), np.array([[1000.0, 0.0, z]]))
+        for z in (295.0, 310.0)
+    )
+    assert above.valid_mask[0]
+    assert above.travel_times[0] == pytest.approx(0.5, rel=1e-14)
+    assert not below.valid_mask[0]
