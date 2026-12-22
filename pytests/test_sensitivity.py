@@ -1,5 +1,7 @@
 """Analytic fixed-topology sensitivity tests."""
 
+import dataclasses
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -99,6 +101,36 @@ def test_grazing_sensitivities_match_q_evaluation():
     assert abs(sensitivity.dtravel_time_dsource[2]) == pytest.approx(
         c[2] / v[2], rel=1e-11
     )
+
+
+@pytest.mark.parametrize("end", ["source", "receiver"])
+@pytest.mark.parametrize("phase", ["P", "SV"])
+@pytest.mark.parametrize("beyond", [np.spacing(300.0), 5e-10])
+def test_endpoint_a_rounding_error_beyond_an_interface(beyond, phase, end):
+    """A leg too thin for the solver adds nothing to the derivatives either."""
+    model = pd.DataFrame({
+        "Depth": [0.0, 300.0], "Vp": [2000.0, 5000.0], "Vs": [1100.0, 2800.0],
+    })
+
+    def trace(depth):
+        points = [np.array([0.0, 0.0, depth]), np.array([1000.0, 0.0, 0.0])]
+        if end == "receiver":
+            points.reverse()
+        return _trace(*points, model, source_phase=phase,
+                      requested={"travel_times", "sensitivities"}).sensitivities[0]
+
+    on_interface, beyond_it = trace(300.0), trace(300.0 + beyond)
+    assert beyond_it.valid
+    for field in dataclasses.fields(on_interface):
+        if field.name not in ("valid", "reason"):
+            np.testing.assert_allclose(
+                getattr(beyond_it, field.name), getattr(on_interface, field.name),
+                rtol=1e-9, atol=1e-16, err_msg=field.name,
+            )
+    # The ray is a straight line in the upper layer: T = D / v
+    velocity = 2000.0 if phase == "P" else 1100.0
+    derivative = beyond_it.dtravel_time_dvp if phase == "P" else beyond_it.dtravel_time_dvs
+    np.testing.assert_allclose(derivative, [-np.hypot(1000.0, 300.0) / velocity**2], rtol=1e-9)
 
 
 def test_mixed_reflection_sensitivities_match_finite_differences():

@@ -137,16 +137,17 @@ def compile_path_legs(
     model: ModelArrays,
     segments: Sequence[dict],
 ) -> list[PathLeg]:
-    """Split monotonic phase segments into physical-layer traversals."""
+    """Split monotonic phase segments into physical-layer traversals.
+
+    Legs of 1e-9 m or less are left out, as in the solver. An endpoint a
+    rounding error beyond an interface thus has no leg in the next layer.
+    """
     legs: list[PathLeg] = []
     boundaries = model.depths
 
     for segment in segments:
         z_start = float(segment["start_z"])
         z_end = float(segment["end_z"])
-        if np.isclose(z_start, z_end, rtol=0.0, atol=1e-12):
-            continue
-
         phase = normalize_phase(segment["phase"])
         z_lo, z_hi = sorted((z_start, z_end))
         internal = boundaries[(boundaries > z_lo) & (boundaries < z_hi)]
@@ -156,6 +157,8 @@ def compile_path_legs(
             points = np.concatenate(([z_start], internal[::-1], [z_end]))
 
         for leg_start, leg_end in zip(points[:-1], points[1:]):
+            if abs(leg_end - leg_start) <= 1e-9:
+                continue
             midpoint = 0.5 * (leg_start + leg_end)
             layer_index = _layer_index(midpoint, boundaries)
             velocity = (
@@ -405,7 +408,7 @@ def compute_head_wave_sensitivity(
 
     def _legs(z_start, z_end):
         segment = {"start_z": z_start, "end_z": z_end, "phase": phase}
-        return [leg for leg in compile_path_legs(model, [segment]) if leg.thickness > 1e-9]
+        return compile_path_legs(model, [segment])
 
     source_legs = _legs(float(source[2]), depth)
     receiver_legs = _legs(depth, float(receiver[2]))
