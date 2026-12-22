@@ -41,6 +41,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - the wheel holds only the ``laytracer`` package; ``docs``, ``examples`` and ``branding`` are no longer installed as top-level packages next to it (#27)
 - the DOI badges link to the DOI of all versions, which resolves to the latest one; Zenodo's ``badge/latestdoi`` addresses return 404 since November 2026
 - prescribed reflections, conversions and transmissions take their coefficients from the right layers also when the given depth is slightly off its interface, which gave a coefficient of 0 or an infinite travel time, and when the ray comes from below and the layer above the interface is thinner than 1 m (#33)
+- the geometrical spreading is right when the offset is only a rounding error, as for a source exactly below a receiver in UTM coordinates; it was too small there, for example 20 times for a source at 5 km depth (#34)
 
 ## [v0.5.0] - 2026-10-12
 

@@ -290,6 +290,41 @@ class TestTraceRays:
         assert np.isfinite(result.spreading[0])
         assert np.isfinite(result.trans_product[0])
 
+    @pytest.mark.parametrize("offset", [1e-10, 1e-9, 1e-8, 1e-7, 1e-6, 1e-3])
+    @pytest.mark.parametrize("reflection", [None, [(2000.0, "P")]])
+    def test_spreading_with_a_rounding_error_offset(self, reflection, offset):
+        """An almost vertical ray has the spreading of the vertical ray."""
+        model = _simple_model()
+        z_src, z_rcv = (2500.0, 0.0) if reflection is None else (100.0, 0.0)
+        source = np.array([0.0, 0.0, z_src])
+
+        def spreading(*offsets):
+            receivers = np.array([[x, 0.0, z_rcv] for x in offsets])
+            return laytracer.trace_rays(
+                source, receivers, model, reflection=reflection, verbose=False,
+                requested={"travel_times", "spreading"},
+            ).spreading
+
+        vertical = spreading(0.0)[0]
+        assert vertical > 0.0
+        np.testing.assert_allclose(spreading(offset), [vertical], rtol=1e-9)
+        # The same in one call with other rays
+        np.testing.assert_allclose(spreading(offset, 500.0)[0], vertical, rtol=1e-9)
+
+    def test_spreading_below_a_receiver_in_utm_coordinates(self):
+        """Large coordinates turn a zero offset into a rounding error."""
+        model = _simple_model()
+        north = 5_543_210.1 + 0.1 * 3
+        source = np.array([432_100.0, 5_543_210.4, 2500.0])
+        receiver = np.array([432_100.0, north, 0.0])
+        assert 1e-10 < abs(north - source[1]) < 1e-8
+        result = laytracer.trace_rays(
+            source, receiver, model, verbose=False,
+            requested={"travel_times", "spreading"},
+        )
+        expected = 1000.0 * 3000.0 + 1000.0 * 4500.0 + 500.0 * 6000.0      # sum of h v
+        assert result.spreading[0] == pytest.approx(expected, rel=1e-12)
+
     def test_same_point_degenerate(self):
         """Source and receiver at the exact same point."""
         df = _simple_model()

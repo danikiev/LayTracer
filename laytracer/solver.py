@@ -1123,10 +1123,12 @@ def solve(
         cos_is = math.sqrt(1.0 + (1.0 - (v_sourceside / vmax) ** 2) * q * q) / root_q
         cos_ir = math.sqrt(1.0 + (1.0 - (v_receiverside / vmax) ** 2) * q * q) / root_q
 
-        if need_spreading and p > 1e-15 and abs(dXdp) > 0:
-            # Relative geometrical spreading (Cerveny, 2001)
+        if need_spreading and abs(dXdp) > 0:
+            # Relative geometrical spreading (Cerveny, 2001). For an almost
+            # vertical ray, X / p tends to dX/dp and the cosines tend to 1.
             spreading_val = float(
                 np.sqrt(epicentral_dist * abs(dXdp) * cos_is * cos_ir / p)
+                if p > 1e-15 else abs(dXdp)
             )
 
         if need_wavefront:
