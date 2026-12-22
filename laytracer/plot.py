@@ -382,7 +382,8 @@ def rays_2d(
         Velocity model.
     rays : list of numpy.ndarray
         Each element is shape ``(M, 2)`` or ``(M, 3)``.  If 3-D, the
-        first two columns are treated as horizontal/depth.
+        first two columns are treated as horizontal/depth.  Empty rays, as
+        for a head wave that does not exist, are skipped.
     vel_type : str
         ``'Vp'`` or ``'Vs'``, used for layer colouring.
     sources, receivers : numpy.ndarray, optional
@@ -432,6 +433,7 @@ def rays_2d(
     n = len(depths)
     
     scale = 1000.0 if unit.lower() == "km" else 1.0
+    rays = [ray for ray in rays if len(ray)]
 
     # Determine x-range from rays (only if we need to plot model or set limits)
     if plot_model:

@@ -1,5 +1,8 @@
 r"""Tests of head waves and of the first-arrival mode against closed-form solutions."""
 
+import tracemalloc
+import warnings
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -295,6 +298,84 @@ def test_first_arrival_parallel_matches_sequential():
         for ray, expected_ray in zip(actual[phase].rays, expected[phase].rays):
             np.testing.assert_array_equal(ray, expected_ray)
         assert np.any(expected[phase].branches >= 0)
+
+
+@pytest.mark.parametrize("mode", [{"first_arrival": True}, {"itinerary": _head(1000.0)}])
+@pytest.mark.parametrize("v_above, v_below, z_src, z_rcv, row", [
+    (2000.0, 3000.0, 200.0, 0.0, 2),        # endpoints above the interface
+    (5000.0, 3000.0, 1200.0, 1100.0, 1),    # endpoints below it
+    (2000.0, 3000.0, 1000.0, 0.0, 2),       # source on it
+])
+def test_layer_without_thickness_carries_no_head_wave(v_above, v_below, z_src, z_rcv, row, mode):
+    """A repeated depth row changes no output, however fast its layer is."""
+    def model(depths, vp):
+        vp = np.array(vp)
+        return pd.DataFrame({"Depth": depths, "Vp": vp, "Vs": vp / 1.8, "Rho": vp / 2.0,
+                             "Qp": vp / 20.0, "Qs": vp / 40.0})
+
+    def trace(depths, vp):
+        return _trace([0.0, 0.0, z_src], [9000.0, 0.0, z_rcv], model(depths, vp),
+                      requested=ALL_OUTPUTS, **mode)
+
+    expected = trace([0.0, 1000.0], [v_above, v_below])
+    result = trace([0.0, 1000.0, 1000.0], [v_above, 6000.0, v_below])
+
+    assert expected.branches[0] == 1
+    assert result.branches[0] == row
+    for name in ("travel_times", "ray_parameters", "tstar", "endpoint_cosines",
+                 "wavefront_curvatures"):
+        np.testing.assert_allclose(
+            getattr(result, name), getattr(expected, name), rtol=1e-14, err_msg=name
+        )
+    np.testing.assert_allclose(result.rays[0], expected.rays[0], rtol=0.0, atol=1e-9)
+    actual, reference = result.sensitivities[0], expected.sensitivities[0]
+    for name in ("dtravel_time_dvp", "dray_parameter_dvp", "dtravel_time_dsource",
+                 "dtravel_time_dreceiver"):
+        np.testing.assert_allclose(
+            getattr(actual, name), getattr(reference, name), rtol=1e-13, atol=1e-18, err_msg=name
+        )
+    np.testing.assert_allclose(
+        actual.dtravel_time_dinterface_depths[actual.interface_indices == row],
+        reference.dtravel_time_dinterface_depths, rtol=1e-13,
+    )
+
+
+@pytest.mark.parametrize("vs, z_src, z_rcv, row", [
+    ([0.0, 1200.0, 2900.0], 500.0, 300.0, 2),      # fluid layer above the endpoints
+    ([800.0, 0.0, 2900.0], 50.0, 30.0, -1),        # between them and the fast layer
+])
+def test_first_arrival_of_s_waves_with_a_fluid_layer(vs, z_src, z_rcv, row):
+    """No S head wave runs in or crosses a fluid layer, and no warning is raised."""
+    model = pd.DataFrame({"Depth": [0.0, 100.0, 1000.0], "Vp": [1500.0, 2500.0, 5000.0],
+                          "Vs": vs})
+    x = 9000.0
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        result = _trace([0.0, 0.0, z_src], [x, 0.0, z_rcv], model, source_phase="S",
+                        first_arrival=True, requested={"travel_times", "branches"})
+    expected = (
+        np.hypot(x, z_src - z_rcv) / vs[0] if row < 0
+        else _closed_form_head_times(model, z_src, z_rcv, x, "SV")[row]
+    )
+    assert result.branches[0] == row
+    assert result.travel_times[0] == pytest.approx(expected, rel=1e-12)
+
+
+def test_head_waves_in_a_model_with_thousands_of_layers():
+    """The candidate interfaces are summed in blocks, which keeps the memory small."""
+    n_layers = 3000
+    vp = np.sort(np.random.default_rng(24).uniform(1500.0, 6000.0, n_layers))
+    model = pd.DataFrame({"Depth": 2.0 * np.arange(n_layers), "Vp": vp, "Vs": vp / 1.8})
+    tracemalloc.start()
+    times, _ = laytracer.solver._head_wave_times(model["Depth"], vp, 1.0, 0.0, 20000.0)
+    peak = tracemalloc.get_traced_memory()[1]
+    tracemalloc.stop()
+
+    expected = _closed_form_head_times(model, 1.0, 0.0, 20000.0, "P")
+    assert len(expected) > 1000
+    np.testing.assert_array_equal(1 + np.flatnonzero(np.isfinite(times)), list(expected))
+    np.testing.assert_allclose(times[np.isfinite(times)], list(expected.values()), rtol=1e-12)
+    assert peak < 50e6
 
 
 def test_branches_without_first_arrival():

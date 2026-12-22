@@ -1184,6 +1184,7 @@ def _head_wave_times(
     The head wave exists if every leg is slower than :math:`v_n` and
     :math:`X \ge X_{\mathrm{crit}}`.  An endpoint on the interface has a leg
     of zero length.  If both endpoints are on it, the faster side is taken.
+    A layer without thickness, from a repeated depth, carries no head wave.
 
     Parameters
     ----------
@@ -1234,9 +1235,10 @@ def _head_waves_below_endpoints(
 
     The interface in row ``j`` is the top of layer ``j``, and its head wave
     runs in that layer.  Returns the times for rows ``1, ..., L - 1``, with
-    ``inf`` where no head wave exists.  Only the rows that pass two O(L)
-    checks are summed: the layer below the interface must be faster than
-    every leg, and the lower bound :math:`\sum_k h_k v_k / v_n` of
+    ``inf`` where no head wave exists.  Only the rows that pass these O(L)
+    checks are summed: the layer below the interface must have a thickness
+    and be faster than every leg, no leg may have zero velocity (S waves in
+    a fluid), and the lower bound :math:`\sum_k h_k v_k / v_n` of
     :math:`X_{\mathrm{crit}}` must not exceed the offset.
     """
     depth_tolerance = 1e-9
@@ -1248,27 +1250,35 @@ def _head_waves_below_endpoints(
     v_legs = v[:-1]
     v_n = v[1:]
     fastest_leg = np.maximum.accumulate(np.where(legs, v_legs, 0.0))
+    slowest_leg = np.minimum.accumulate(np.where(legs, v_legs, np.inf))
     candidates = np.flatnonzero(
         (max(ends) <= tops[1:] + depth_tolerance)
+        & (bottoms[1:] - tops[1:] > depth_tolerance)
         & (v_n > fastest_leg)
-        & (np.cumsum(h * v_legs) / v_n <= epicentral_dist + roundoff)
+        & (slowest_leg > 0.0)
+        & (np.cumsum(h * v_legs) <= (epicentral_dist + roundoff) * v_n)
     )
     times = np.full(v_n.size, np.inf)
     if candidates.size == 0:
         return times
 
     # Rows: candidate interfaces; columns: the layers above the deepest of them.
-    n_columns = candidates[-1] + 1
-    v_k = v_legs[:n_columns]
-    v_c = v_n[candidates][:, None]
-    above = np.arange(n_columns) <= candidates[:, None]
-    h_c = np.where(above, h[:n_columns], 0.0)
-    on_leg = h_c > 0.0
-    root = np.sqrt(np.where(on_leg, (v_c - v_k) * (v_c + v_k), 1.0))
-    x_crit = np.sum(h_c * v_k / root, axis=1)
-    intercept = np.sum(h_c * root / (np.where(on_leg, v_k, 1.0) * v_c), axis=1)
-    exists = epicentral_dist >= x_crit - roundoff
-    times[candidates] = np.where(exists, epicentral_dist / v_c[:, 0] + intercept, np.inf)
+    # The candidates are taken in blocks, because the arrays of all of them
+    # would need about 1 GB for 5000 layers.
+    block = max(1, 200_000 // (candidates[-1] + 1))
+    for first in range(0, candidates.size, block):
+        rows = candidates[first:first + block]
+        n_columns = rows[-1] + 1
+        v_k = v_legs[:n_columns]
+        v_c = v_n[rows][:, None]
+        above = np.arange(n_columns) <= rows[:, None]
+        h_c = np.where(above, h[:n_columns], 0.0)
+        on_leg = h_c > 0.0
+        root = np.sqrt(np.where(on_leg, (v_c - v_k) * (v_c + v_k), 1.0))
+        x_crit = np.sum(h_c * v_k / root, axis=1)
+        intercept = np.sum(h_c * root / (np.where(on_leg, v_k, 1.0) * v_c), axis=1)
+        exists = epicentral_dist >= x_crit - roundoff
+        times[rows] = np.where(exists, epicentral_dist / v_c[:, 0] + intercept, np.inf)
     return times
 
 

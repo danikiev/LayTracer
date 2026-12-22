@@ -230,3 +230,19 @@ def test_rays_2d_uses_ray_extent_without_x_padding():
     assert ax.get_xlim() == (0.0, 1000.0)
 
     plt.close(fig)
+
+
+def test_rays_2d_skips_empty_rays():
+    """A head wave that does not exist has an empty ray path."""
+    vel_df = pd.DataFrame({
+        "Depth": [0.0, 1000.0],
+        "Vp": [2000.0, 3000.0],
+    })
+    ray = np.array([[0.0, 0.0, 0.0], [1000.0, 0.0, 1000.0]])
+    empty = np.empty((0, 3))
+
+    for rays, n_lines in (([empty, ray], 1), ([empty], 0)):
+        fig, ax = plt.subplots()
+        laytracer.plot.rays_2d(vel_df, rays=rays, ax=ax)
+        assert len(ax.lines) == n_lines
+        plt.close(fig)

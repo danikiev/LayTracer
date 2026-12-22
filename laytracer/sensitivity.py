@@ -373,6 +373,7 @@ def compute_head_wave_sensitivity(
     source_phase: str,
     interface_index: int,
     glide_layer: int,
+    side_layer: int,
 ) -> RaySensitivity:
     r"""Differentiate one head wave at fixed horizontal offset.
 
@@ -392,8 +393,8 @@ def compute_head_wave_sensitivity(
        L = X - \sum_j \frac{h_j p v_j}{c_j},
 
     where :math:`L` is the length of the path along the interface.  An
-    endpoint on the interface takes its depth derivative from the layer on
-    the side of the endpoints, where the head wave exists.
+    endpoint on the interface takes its depth derivative from *side_layer*,
+    the layer on the side of the endpoints, where the head wave exists.
     """
     source = np.asarray(source, dtype=np.float64)
     receiver = np.asarray(receiver, dtype=np.float64)
@@ -404,7 +405,6 @@ def compute_head_wave_sensitivity(
     depth = float(model.depths[interface_index])
     # +1 if the endpoints are above the interface, -1 if they are below it.
     side = 1.0 if glide_layer == interface_index else -1.0
-    endpoint_layer = interface_index - 1 if side > 0.0 else interface_index
 
     def _legs(z_start, z_end):
         segment = {"start_z": z_start, "end_z": z_end, "phase": phase}
@@ -433,7 +433,7 @@ def compute_head_wave_sensitivity(
     )
 
     # The legs of both endpoints end in the layer next to the interface.
-    v_end = float(velocities[endpoint_layer])
+    v_end = float(velocities[side_layer])
     eta_end = float(np.sqrt((v_n - v_end) * (v_n + v_end))) / (v_n * v_end)
     interface_indices: list[int] = []
     dtime_interfaces: list[float] = []

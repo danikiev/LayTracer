@@ -894,9 +894,12 @@ def _trace_one(
         ), res.q)
 
     if ordered_interactions and ordered_interactions[0].kind == "head":
-        row = 1 + int(np.argmin(np.abs(ma.depths[1:] - ordered_interactions[0].depth)))
         velocities = ma.vp if source_phase == "P" else ma.vs
         times, glide_layers = _head_wave_times(ma.depths, velocities, sz, rz, epic)
+        # A repeated depth gives several rows for one interface.
+        distance = np.abs(ma.depths[1:] - ordered_interactions[0].depth)
+        rows = 1 + np.flatnonzero(distance == distance.min())
+        row = int(rows[np.argmin(times[rows - 1])])
         glide_layer = int(glide_layers[row - 1]) if np.isfinite(times[row - 1]) else None
         return _result(_trace_head_wave(
             ma=ma,
@@ -1182,8 +1185,13 @@ def _trace_head_wave(
     ]
     velocities = ma.vp if source_phase == "P" else ma.vs
     q_factors = ma.qp if source_phase == "P" else ma.qs
-    # The layer next to the interface on the side of the endpoints.
-    side_layer = interface_index - 1 if glide_layer == interface_index else interface_index
+    # The layer next to the interface on the side of the endpoints, past any
+    # layer without thickness.
+    step = -1 if glide_layer == interface_index else 1
+    side_layer = glide_layer + step
+    while (0 < side_layer < len(ma.depths) - 1
+           and ma.depths[side_layer + 1] - ma.depths[side_layer] <= 1e-9):
+        side_layer += step
     res = _solve_head_wave(
         segments,
         source_phase,
@@ -1207,7 +1215,7 @@ def _trace_head_wave(
     )
     sensitivity = (
         compute_head_wave_sensitivity(
-            ma, src, rcv, source_phase, interface_index, glide_layer
+            ma, src, rcv, source_phase, interface_index, glide_layer, side_layer
         )
         if need_sensitivities else None
     )
