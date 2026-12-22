@@ -12,7 +12,7 @@ import math
 import sys
 import time
 import warnings
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Sequence
 
 import numpy as np
@@ -75,7 +75,8 @@ class Interaction:
     Parameters
     ----------
     depth : float
-        Model-interface depth (m, positive downward).
+        Model-interface depth (m, positive downward). ``trace_rays`` accepts
+        a depth within 1e-6 m of an interface and moves it onto the interface.
     kind : {"reflect", "transmit", "head"}
         Whether propagation reverses or retains its vertical direction.
         ``"head"`` is a head wave: the ray meets the interface at the
@@ -492,10 +493,15 @@ def _material_beyond_interaction(
         stack = build_layer_stack(ma, depth, depth + delta)
     else:
         stack = build_layer_stack(ma, depth - delta, depth)
+    # The layer next to the interface: the first row below it, or the last row
+    # above it. A window that ends at the interface has one more row, without
+    # thickness, for the layer below.
+    rows = np.flatnonzero(stack.h > 1e-9)
+    row = rows[0] if going_down else rows[-1]
     return {
-        "vp": float(stack.vp[0]),
-        "vs": float(stack.vs[0]),
-        "rho": float(stack.rho[0]) if stack.rho is not None else 0.0,
+        "vp": float(stack.vp[row]),
+        "vs": float(stack.vs[row]),
+        "rho": float(stack.rho[row]) if stack.rho is not None else 0.0,
     }
 
 
@@ -1012,21 +1018,9 @@ def _trace_one(
 
             is_major_turn = (sub_z == target_z) and (target_ph_after_turn is not None or target_z == rz)
 
-            def _get_material_props(z_int: float, is_down_interaction: bool) -> dict[str, float]:
-                delta = 1.0
-                if is_down_interaction:
-                    p_stack = build_layer_stack(ma, z_int, z_int + delta)
-                else:
-                    p_stack = build_layer_stack(ma, z_int - delta, z_int)
-                return {
-                    "vp": float(p_stack.vp[0]),
-                    "vs": float(p_stack.vs[0]),
-                    "rho": float(p_stack.rho[0]) if p_stack.rho is not None else 0.0,
-                }
-
             if is_major_turn:
                 if target_ph_after_turn is not None:
-                    props_beyond = _get_material_props(sub_z, going_down)
+                    props_beyond = _material_beyond_interaction(ma, sub_z, going_down)
                     seg_idx = len(ray_segments) - 1
                     if seg_idx < 0:
                         raise ValueError(f"Cannot reflect at the starting depth {sub_z} immediately.")
@@ -1043,7 +1037,7 @@ def _trace_one(
                     })
                     curr_ph = target_ph_after_turn
             else:
-                props_beyond = _get_material_props(sub_z, going_down)
+                props_beyond = _material_beyond_interaction(ma, sub_z, going_down)
                 seg_idx = len(ray_segments) - 1
                 if seg_idx < 0:
                     raise ValueError(f"Cannot refract at the starting depth {sub_z} immediately.")
@@ -1616,6 +1610,20 @@ def trace_rays(
                     f"Invalid head-wave depth {interaction.depth}. Must match a model "
                     f"interface below the top of the model: {model_depths[1:]}"
                 )
+
+    # A depth that is only close to its interface would leave a thin leg beyond
+    # it, or read the material on the wrong side.
+    def _on_interface(depth):
+        return float(model_depths[np.argmin(np.abs(model_depths - depth))])
+
+    refl_list = [(_on_interface(z), ph) for z, ph in refl_list]
+    refr_list = [(_on_interface(z), ph) for z, ph in refr_list]
+    if ordered_interactions is not None:
+        ordered_interactions = tuple(
+            replace(interaction, depth=_on_interface(interaction.depth))
+            for interaction in ordered_interactions
+        )
+
     for phase in source_phases:
         explicit_phases = (
             [(item.depth, item.outgoing_phase) for item in ordered_interactions]

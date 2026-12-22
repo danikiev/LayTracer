@@ -496,6 +496,86 @@ def test_explicit_transmission_matches_legacy_mode_conversion():
     np.testing.assert_allclose(explicit.rays[0], legacy.rays[0], atol=1e-12)
 
 
+INTERACTIONS = [
+    ("P", "reflect", "P"), ("P", "reflect", "SV"), ("SH", "reflect", "SH"),
+    ("P", "transmit", "SV"), ("SV", "transmit", "P"), ("SH", "transmit", "SH"),
+]
+
+
+@pytest.mark.parametrize("from_below", [False, True])
+@pytest.mark.parametrize("phase, kind, out", INTERACTIONS)
+def test_interaction_depth_slightly_off_its_interface(phase, kind, out, from_below):
+    """An accepted depth gives the same outputs as the exact depth of its interface."""
+    model = pd.DataFrame({
+        "Depth": [0.0, 120.0, 300.0, 480.0],
+        "Vp": [2000.0, 3100.0, 4300.0, 3600.0],
+        "Vs": [1100.0, 1650.0, 2500.0, 1900.0],
+        "Rho": [2000.0, 2300.0, 2600.0, 2400.0],
+    })
+    above, below = 40.0, 400.0
+    z_src = below if from_below else above
+    z_rcv = z_src + 20.0 if kind == "reflect" else (above if from_below else below)
+    source, receiver = np.array([0.0, 0.0, z_src]), np.array([900.0, 0.0, z_rcv])
+    legacy = {"reflect": "reflection", "transmit": "refraction"}[kind]
+
+    def trace(**interaction):
+        return laytracer.trace_rays(
+            source, receiver, model, source_phase=phase, verbose=False, **interaction,
+            requested={"travel_times", "rays", "trans_product", "complex_coefficient_product"},
+        )
+
+    exact = trace(**{legacy: [(300.0, out)]})
+    assert np.isfinite(exact.travel_times[0])
+    assert exact.trans_product[0] > 0.0
+    # From the round-off of 300 m to the largest accepted error, on both sides
+    errors = np.array([np.spacing(300.0), 1e-11, 1e-7, 9e-7])
+    for depth in 300.0 + np.concatenate((-errors, errors)):
+        itinerary = laytracer.RayItinerary(phase, [laytracer.Interaction(depth, kind, out)])
+        for result in (trace(**{legacy: [(depth, out)]}), trace(itinerary=itinerary)):
+            assert result.travel_times[0] == exact.travel_times[0]
+            assert result.trans_product[0] == exact.trans_product[0]
+            assert result.complex_coefficient_product[0] == exact.complex_coefficient_product[0]
+            np.testing.assert_array_equal(result.rays[0], exact.rays[0])
+
+
+@pytest.mark.parametrize("thickness", [0.3, 40.0])
+@pytest.mark.parametrize("phase, kind, out", INTERACTIONS)
+def test_interaction_from_below_matches_the_mirrored_model(phase, kind, out, thickness):
+    """In the model turned upside down, the same ray meets the interface from above."""
+    rng = np.random.default_rng(33)
+    # The interface lies below a layer of the given thickness
+    edges = np.array([0.0, 200.0, 200.0 + thickness, 500.0, 700.0])
+    for _ in range(10):
+        vp = rng.uniform(1500.0, 6000.0, 4)
+        columns = {"Vp": vp, "Vs": vp / rng.uniform(1.6, 2.4, 4),
+                   "Rho": rng.uniform(1900.0, 2900.0, 4)}
+        model = pd.DataFrame({"Depth": edges[:-1], **columns})
+        mirrored = pd.DataFrame({
+            "Depth": edges[-1] - edges[:0:-1],
+            **{name: values[::-1] for name, values in columns.items()},
+        })
+        z_src, z_rcv = 350.0, 400.0 if kind == "reflect" else 80.0
+        offset = rng.uniform(50.0, 900.0)
+
+        def trace(model, z_src, z_rcv, depth):
+            itinerary = laytracer.RayItinerary(phase, [laytracer.Interaction(depth, kind, out)])
+            return laytracer.trace_rays(
+                np.array([0.0, 0.0, z_src]), np.array([offset, 0.0, z_rcv]), model,
+                source_phase=phase, itinerary=itinerary, tol=1e-9, verbose=False,
+                requested={"travel_times", "trans_product", "complex_coefficient_product"},
+            )
+
+        up = trace(model, z_src, z_rcv, model["Depth"][2])
+        down = trace(mirrored, edges[-1] - z_src, edges[-1] - z_rcv, mirrored["Depth"][2])
+        np.testing.assert_allclose(up.travel_times, down.travel_times, rtol=1e-12)
+        np.testing.assert_allclose(up.trans_product, down.trans_product, rtol=1e-9)
+        # The sign of a converted wave depends on the vertical direction, its modulus does not
+        np.testing.assert_allclose(
+            np.abs(up.complex_coefficient_product), np.abs(down.complex_coefficient_product),
+            rtol=1e-9,
+        )
+
+
 def test_converted_reflection_obeys_reverse_itinerary_reciprocity():
     """Reversing endpoint phases and conversion direction preserves kinematics."""
     model = _simple_model()
