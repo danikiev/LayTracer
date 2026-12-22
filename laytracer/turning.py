@@ -57,6 +57,7 @@ from .model import (
     ModelArrays,
     _layer_index,
     _layer_with_thickness,
+    _lone_leg_layer,
     _segment_between,
     normalize_phase,
     velocity_key,
@@ -139,7 +140,7 @@ class TurningBranch:
         self.far = far
         # The leg in the turning layer that is adjacent to the edge in the
         # segment to the farther endpoint, if the edge lies inside the layer.
-        self.edge_inside = z_edge > top if below else z_edge < bottom
+        self.edge_inside = (z_edge - top if below else bottom - z_edge) > _DEPTH_TOL
         self._layer_values = {
             "depth": top,
             "vp": float(ma.vp[layer]),
@@ -648,9 +649,11 @@ def _build_branches(ma, z_s, z_d, phase, gradients):
     once = _segment_between(ma, z_s, z_d, phase)
     if _crosses_fluid(once):
         return []
+    # The arc between two endpoints in one layer covers the rays that turn there.
+    own = _lone_leg_layer(depths, z_s, z_d) if once is None or len(once["h"]) == 1 else None
     branches = []
     for m in range(l_d, n):
-        if gradients[m] > 0.0 and not m == l_s == l_d:
+        if gradients[m] > 0.0 and m != own:
             z_edge = max(float(depths[m]), z_d)
             z_end = float(depths[m + 1]) if m + 1 < n else math.inf
             twice = _segment_between(ma, z_d, z_edge, phase)
@@ -662,7 +665,7 @@ def _build_branches(ma, z_s, z_d, phase, gradients):
                 z_edge, z_end,
             ))
     for m in range(l_s, -1, -1):
-        if gradients[m] < 0.0 and not m == l_s == l_d:
+        if gradients[m] < 0.0 and m != own:
             z_end = float(depths[m]) if m > 0 else -math.inf
             z_edge = min(float(depths[m + 1]) if m + 1 < n else math.inf, z_s)
             twice = _segment_between(ma, z_edge, z_s, phase)
@@ -680,7 +683,7 @@ def _build_branches(ma, z_s, z_d, phase, gradients):
         if branch.start_smooth:
             step = -1 if branch.below else 1
             inner = _layer_with_thickness(depths, branch.layer + step, step)
-            if branch.z_edge == (z_d if branch.below else z_s) or inner == l_s == l_d:
+            if branch.z_edge == (z_d if branch.below else z_s) or inner == own:
                 branch.continues = "own"
             else:
                 branch.continues = by_layer.get((inner, branch.below))
@@ -1018,31 +1021,37 @@ def _channel(ma, z_s, z_d, phase) -> bool:
     def v(k, z):
         return float(velocity[k] + gradient[k] * (z - depths[k]))
 
-    layers = [k for k in range(n) if _layer_with_thickness(depths, k, 1) == k]
+    # Largest velocity between the endpoints.  Parts of a layer that are too
+    # thin for the solver do not count, here and below.
+    parts = [(k, max(z_s, depths[k]), min(z_d, depths[k + 1]) if k + 1 < n else z_d)
+             for k in range(l_s, l_d + 1)]
     between = max(
-        (max(v(k, max(z_s, depths[k])), v(k, min(z_d, depths[k + 1]) if k + 1 < n else z_d))
-         for k in layers if l_s <= k <= l_d), default=0.0,
+        (max(v(k, top), v(k, bottom)) for k, top, bottom in parts if bottom - top > _DEPTH_TOL),
+        default=v(_lone_leg_layer(depths, z_s, z_d), z_s),
     )
     # Ranges of the turning velocity below the deeper endpoint ...
     fluid = (velocity == 0.0) & (gradient == 0.0)
     below, fastest = [], between
-    for m in (k for k in layers if k >= l_d):
+    for m in range(l_d, n):
+        top, bottom = max(depths[m], z_d), depths[m + 1] if m + 1 < n else math.inf
+        if bottom - top <= _DEPTH_TOL:
+            continue
         if fluid[m]:
             break
-        fastest = max(fastest, v(m, max(depths[m], z_d)))
-        bottom = depths[m + 1] if m + 1 < n else math.inf
+        fastest = max(fastest, v(m, top))
         end = v(m, bottom) if math.isfinite(bottom) else math.inf
         if gradient[m] > 0.0 and fastest < end:
             below.append((fastest, end))
         fastest = max(fastest, end)
     # ... and above the shallower endpoint.
     above, fastest = [], between
-    for m in (k for k in reversed(layers) if k <= l_s):
+    for m in range(l_s, -1, -1):
+        bottom = min(depths[m + 1], z_s) if m + 1 < n else z_s
+        if m > 0 and bottom - depths[m] <= _DEPTH_TOL:
+            continue
         if fluid[m]:
-            if m == l_s and z_s - depths[m] <= _DEPTH_TOL:
-                continue
             break
-        fastest = max(fastest, v(m, min(depths[m + 1], z_s) if m + 1 < n else z_s))
+        fastest = max(fastest, v(m, bottom))
         end = v(m, depths[m]) if m > 0 else math.inf
         if gradient[m] < 0.0 and fastest < end:
             above.append((fastest, end))

@@ -476,6 +476,17 @@ def _layer_with_thickness(depths: np.ndarray, layer: int, step: int) -> int:
     return layer
 
 
+def _lone_leg_layer(depths: np.ndarray, z_src: float, z_rcv: float) -> int:
+    """Return the layer of a ray that runs in one layer between two depths.
+
+    An endpoint can lie on the interface at the end of the layer, or a
+    rounding error beyond it, so the middle of the leg decides.  Between
+    endpoints at one depth, the ray runs in the layer of the shallower one.
+    """
+    level = abs(z_rcv - z_src) <= 1e-9
+    return _layer_index(min(z_src, z_rcv) if level else 0.5 * (z_src + z_rcv), depths)
+
+
 def _segment_between(
     ma: ModelArrays,
     start_z: float,

@@ -24,8 +24,8 @@ from .model import (
     LayerDip,
     ModelArrays,
     _gradient_keys,
-    _layer_index,
     _layer_with_thickness,
+    _lone_leg_layer,
     _segment_between,
     build_layer_stack,
     normalize_phase,
@@ -541,14 +541,13 @@ def _project_ray_to_3d(
     return ray3d
 
 
-def _velocity_limit(ma: ModelArrays, depth: float, phase: str) -> float:
-    """Largest velocity of *phase* in the layer that contains *depth*.
+def _velocity_limit(ma: ModelArrays, k: int, phase: str) -> float:
+    """Largest velocity of *phase* in layer *k*.
 
     An arc between two points of a layer with a velocity gradient stays in
     the layer only if its turning velocity does not exceed this value.  It
     is infinite where the layer has no boundary on its faster side.
     """
-    k = _layer_index(depth, ma.depths)
     g = float(ma.gradient(phase)[k])
     v = float((ma.vp if velocity_key(phase) == "Vp" else ma.vs)[k])
     if g > 0.0:
@@ -572,7 +571,7 @@ def _set_velocity_limit(
     if len(segments) == 1 and len(segments[0]["h"]) == 1 and "g" in segments[0]:
         if segments[0]["g"][0] != 0.0:
             segments[0]["v_limit"] = _velocity_limit(
-                ma, 0.5 * (z_src + z_rcv), segments[0]["phase"]
+                ma, _lone_leg_layer(ma.depths, z_src, z_rcv), segments[0]["phase"]
             )
 
 
@@ -900,7 +899,7 @@ def _direct_rays(
                     branch_edge_distance=runs.own(epic, diagnostics.branch_edge_distance),
                     channel=channel,
                 )
-            layer = _layer_index(sz, ma.depths) if turned else -1
+            layer = _lone_leg_layer(ma.depths, sz, rz) if turned else -1
             rays.append((values[:7] + (diagnostics,) + values[8:] + (None, layer, 0), q))
             continue
         _, branch, s, iterations, s_initial, piece = ray

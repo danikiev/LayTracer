@@ -470,6 +470,36 @@ def _all_rays(source, receiver, model, **kw):
     )
 
 
+@pytest.mark.parametrize("error", [0.0, 2e-10, -2e-10])
+@pytest.mark.parametrize("model, z_src, layer", [
+    (_model([0, 300], [3000, 4000], [-1.0, 0.0]), 100.0, 0),
+    (_model([0, 300, 700], [2000, 2600, 3000], [0.0, 1.5, 0.0]), 500.0, 1),
+])
+def test_a_ray_that_ends_at_an_interface_is_found_once(model, z_src, layer, error):
+    """The arc in the layer of the leg covers the rays that turn there, so it is their only copy."""
+    rays = _all_rays([0.0, 0.0, z_src], [1500.0, 0.0, 300.0 + error], model)
+    inside = _all_rays([0.0, 0.0, z_src], [1500.0, 0.0, 299.999 if layer == 0 else 300.001], model)
+    assert rays.turning_layers.tolist() == inside.turning_layers.tolist() == [layer]
+    assert rays.diagnostics[0].n_rays == 1
+    np.testing.assert_allclose(rays.travel_times, inside.travel_times, atol=1e-6)
+
+
+@pytest.mark.parametrize("error", [2e-10, -2e-10])
+def test_a_turning_ray_that_ends_a_rounding_error_from_an_interface(error):
+    """Its outputs are those of a ray that ends on the interface."""
+    model = _model([0, 300, 700], [2000, 2600, 3800], [1.0, 1.5, 0.0])
+    result, expected = (
+        _trace([0.0, 0.0, 100.0], [1800.0, 0.0, depth], model) for depth in (300.0 + error, 300.0)
+    )
+    assert expected.turning_layers[0] == 1
+    for name in ("travel_times", "ray_parameters", "spreading", "tstar", "doffset_dray_parameter",
+                 "endpoint_cosines", "wavefront_curvatures", "turning_layers", "kmah_indices"):
+        np.testing.assert_allclose(getattr(result, name), getattr(expected, name), rtol=1e-8,
+                                   err_msg=name)
+    assert result.diagnostics[0].branch_edge_distance == pytest.approx(
+        expected.diagnostics[0].branch_edge_distance, rel=1e-4)
+
+
 @pytest.mark.parametrize("model, depth, offset, rays", TABLE_RAYS)
 def test_all_rays_of_the_tables(model, depth, offset, rays):
     """All rays of Tables 2 and 3, sorted by time; the first is the ray of trace_rays."""

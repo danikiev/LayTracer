@@ -391,7 +391,8 @@ def _horizontal_path_sensitivity(
         return _empty_sensitivity(False, "Sensitivity is undefined for coincident endpoints.")
 
     phase = normalize_phase(source_phase)
-    layer_index = _layer_index(float(source[2]), model.depths)
+    # As in the solver, the ray runs in the layer of the shallower endpoint.
+    layer_index = _layer_index(min(float(source[2]), float(receiver[2])), model.depths)
     gradients = model.gradient(phase) if model.has_gradients else None
     if gradients is not None and gradients[layer_index] != 0.0:
         return _arc_sensitivity(model, source, receiver, phase, layer_index)

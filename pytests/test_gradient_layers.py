@@ -582,3 +582,34 @@ def test_endpoint_a_rounding_error_from_an_interface_of_gradient_layers(error, z
                      "dtravel_time_dreceiver", "dtravel_time_dinterface_depths"):
             np.testing.assert_allclose(getattr(result, name), getattr(expected, name),
                                        rtol=1e-9, atol=1e-15, err_msg=name)
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("gradient, method", [(-1.0, "arc"), (0.0, "q_newton")])
+def test_level_endpoints_on_both_sides_of_an_interface(gradient, method, reverse):
+    """Rounding puts one endpoint above the interface: the ray runs in the upper layer."""
+    model = pd.DataFrame({
+        "Depth": [0.0, 300.0], "Vp": [3000.0, 2200.0], "Vs": [1700.0, 1250.0],
+        "dVp_dz": [gradient, 0.5], "dVs_dz": [0.5 * gradient, 0.3],
+    })
+    above = np.nextafter(300.0, 0.0)
+    names = ["travel_times", "ray_parameters", "doffset_dray_parameter", "wavefront_curvatures",
+             "endpoint_directions", "turning_layers"]
+
+    def trace(z_src, z_rcv):
+        return _trace([0.0, 0.0, z_src], [300.0, 0.0, z_rcv], model,
+                      requested=names + ["sensitivities", "diagnostics"])
+
+    result = trace(above, 300.0 + 2e-10) if reverse else trace(300.0 + 2e-10, above)
+    expected = trace(above, above)
+    assert result.diagnostics[0].method == expected.diagnostics[0].method == method
+    assert result.diagnostics[0].n_rays == expected.diagnostics[0].n_rays
+    for name in names:
+        np.testing.assert_allclose(getattr(result, name), getattr(expected, name),
+                                   rtol=1e-11, err_msg=name)
+    record, reference = result.sensitivities[0], expected.sensitivities[0]
+    assert record.valid
+    for name in ("vp_layer_indices", "dtravel_time_dvp", "dray_parameter_dvp",
+                 "dtravel_time_dvp_gradient", "ray_parameter"):
+        np.testing.assert_allclose(getattr(record, name), getattr(reference, name),
+                                   rtol=1e-11, err_msg=name)

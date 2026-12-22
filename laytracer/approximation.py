@@ -367,7 +367,8 @@ def _topology_key(
         return tuple((leg.layer_index, leg.phase, int(leg.direction)) for leg in legs)
 
     horizontal_distance = float(np.linalg.norm(receiver[:2] - source[:2]))
-    layer = int(_layer_indices(np.array([source_depth]), model.depths)[0])
+    # As in the solver, a horizontal ray runs in the layer of the shallower endpoint.
+    layer = int(_layer_indices(np.array([min(source_depth, receiver_depth)]), model.depths)[0])
     if horizontal_distance > tolerance:
         return ((layer, current_phase, 0),)
     return ((layer, current_phase, "coincident"),)
