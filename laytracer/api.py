@@ -25,6 +25,7 @@ from .model import (
     ModelArrays,
     _gradient_keys,
     _layer_index,
+    _layer_with_thickness,
     _segment_between,
     build_layer_stack,
     normalize_phase,
@@ -110,7 +111,9 @@ class Interaction:
     ----------
     depth : float
         Model-interface depth (m, positive downward): its value in the
-        ``Depth`` column, also with ``dip`` in :func:`trace_rays`.
+        ``Depth`` column, also with ``dip`` in :func:`trace_rays`, which
+        accepts a depth within 1e-6 m of an interface and moves it onto the
+        interface.
     kind : {"reflect", "transmit", "head"}
         Whether propagation reverses or retains its vertical direction.
         ``"head"`` is a head wave: the ray meets the interface at the
@@ -630,11 +633,16 @@ def _material_beyond_interaction(
         stack = build_layer_stack(ma, depth, depth + delta)
     else:
         stack = build_layer_stack(ma, depth - delta, depth)
+    # The layer next to the interface: the first row below it, or the last row
+    # above it. A window that ends at the interface has one more row, without
+    # thickness, for the layer below.
+    rows = np.flatnonzero(stack.h > 1e-9)
+    row = rows[0] if going_down else rows[-1]
     upper_bottom = not going_down and stack.vp_bottom is not None
     return {
-        "vp": float((stack.vp_bottom if upper_bottom else stack.vp)[0]),
-        "vs": float((stack.vs_bottom if upper_bottom else stack.vs)[0]),
-        "rho": float(stack.rho[0]) if stack.rho is not None else 0.0,
+        "vp": float((stack.vp_bottom if upper_bottom else stack.vp)[row]),
+        "vs": float((stack.vs_bottom if upper_bottom else stack.vs)[row]),
+        "rho": float(stack.rho[row]) if stack.rho is not None else 0.0,
     }
 
 
@@ -1190,16 +1198,21 @@ def _trace_one(
         ), res.q, res.turning_depth is not None)
 
     if ordered_interactions and ordered_interactions[0].kind == "head":
-        row = 1 + int(np.argmin(np.abs(ma.depths[1:] - ordered_interactions[0].depth)))
+        # A repeated depth gives several rows for one interface.
+        distance = np.abs(ma.depths[1:] - ordered_interactions[0].depth)
+        rows = 1 + np.flatnonzero(distance == distance.min())
         glide_velocity = above = None
         if ma.has_gradients:
-            waves = interface_waves(ma, sz, rz, source_phase, epic, row=row)
-            glide_layer = waves[0].glide_layer if waves else None
-            if waves:
-                glide_velocity, above = waves[0].velocity, waves[0].above
+            waves = interface_waves(ma, sz, rz, source_phase, epic, rows=rows)
+            wave = min(waves, key=lambda candidate: candidate.time, default=None)
+            row, glide_layer = int(rows[0]), None
+            if wave is not None:
+                row, glide_layer = wave.row, wave.glide_layer
+                glide_velocity, above = wave.velocity, wave.above
         else:
             velocities = ma.vp if source_phase == "P" else ma.vs
             times, glide_layers = _head_wave_times(ma.depths, velocities, sz, rz, epic)
+            row = int(rows[np.argmin(times[rows - 1])])
             glide_layer = int(glide_layers[row - 1]) if np.isfinite(times[row - 1]) else None
         return _result(_trace_head_wave(
             ma=ma,
@@ -1325,22 +1338,9 @@ def _trace_one(
 
             is_major_turn = (sub_z == target_z) and (target_ph_after_turn is not None or target_z == rz)
 
-            def _get_material_props(z_int: float, is_down_interaction: bool) -> dict[str, float]:
-                delta = 1.0
-                if is_down_interaction:
-                    p_stack = build_layer_stack(ma, z_int, z_int + delta)
-                else:
-                    p_stack = build_layer_stack(ma, z_int - delta, z_int)
-                upper_bottom = not is_down_interaction and p_stack.vp_bottom is not None
-                return {
-                    "vp": float((p_stack.vp_bottom if upper_bottom else p_stack.vp)[0]),
-                    "vs": float((p_stack.vs_bottom if upper_bottom else p_stack.vs)[0]),
-                    "rho": float(p_stack.rho[0]) if p_stack.rho is not None else 0.0,
-                }
-
             if is_major_turn:
                 if target_ph_after_turn is not None:
-                    props_beyond = _get_material_props(sub_z, going_down)
+                    props_beyond = _material_beyond_interaction(ma, sub_z, going_down)
                     seg_idx = len(ray_segments) - 1
                     if seg_idx < 0:
                         raise _UnreachableError(
@@ -1359,7 +1359,7 @@ def _trace_one(
                     })
                     curr_ph = target_ph_after_turn
             else:
-                props_beyond = _get_material_props(sub_z, going_down)
+                props_beyond = _material_beyond_interaction(ma, sub_z, going_down)
                 seg_idx = len(ray_segments) - 1
                 if seg_idx < 0:
                     raise _UnreachableError(
@@ -1517,12 +1517,14 @@ def _trace_head_wave(
     ]
     velocities = ma.vp if source_phase == "P" else ma.vs
     q_factors = ma.qp if source_phase == "P" else ma.qs
-    # The layer next to the interface on the side of the endpoints, and its
-    # velocity at the interface.
+    # The layer next to the interface on the side of the endpoints, past any
+    # layer without thickness, and its velocity at the interface.
     if above is None:
-        side_layer = interface_index - 1 if glide_layer == interface_index else interface_index
-    else:
-        side_layer = interface_index - 1 if above else interface_index
+        above = glide_layer == interface_index
+    side_layer = (
+        _layer_with_thickness(ma.depths, interface_index - 1, -1) if above
+        else _layer_with_thickness(ma.depths, interface_index, 1)
+    )
     if glide_velocity is None:
         glide_velocity = float(velocities[glide_layer])
     side_velocity = float(velocities[side_layer])
@@ -1553,7 +1555,7 @@ def _trace_head_wave(
     )
     sensitivity = (
         compute_head_wave_sensitivity(
-            ma, src, rcv, source_phase, interface_index, glide_layer,
+            ma, src, rcv, source_phase, interface_index, glide_layer, side_layer,
             glide_velocity=glide_velocity, above=above,
         )
         if need_sensitivities else None
@@ -2218,6 +2220,20 @@ def trace_rays(
                     f"Invalid head-wave depth {interaction.depth}. Must match a model "
                     f"interface below the top of the model: {model_depths[1:]}"
                 )
+
+    # A depth that is only close to its interface would leave a thin leg beyond
+    # it, or read the material on the wrong side.
+    def _on_interface(depth):
+        return float(model_depths[np.argmin(np.abs(model_depths - depth))])
+
+    refl_list = [(_on_interface(z), ph) for z, ph in refl_list]
+    refr_list = [(_on_interface(z), ph) for z, ph in refr_list]
+    if ordered_interactions is not None:
+        ordered_interactions = tuple(
+            replace(interaction, depth=_on_interface(interaction.depth))
+            for interaction in ordered_interactions
+        )
+
     for phase in source_phases:
         explicit_phases = (
             [(item.depth, item.outgoing_phase) for item in ordered_interactions]

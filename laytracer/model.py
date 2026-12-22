@@ -465,6 +465,17 @@ def _gradient_keys(stack: LayerStack, valid, phase: str) -> dict:
     }
 
 
+def _layer_with_thickness(depths: np.ndarray, layer: int, step: int) -> int:
+    """Return the first layer with a thickness from row *layer* on, going in steps of *step*.
+
+    A repeated depth gives a layer without thickness, which no ray enters.
+    The first and the last layer have no outer limit.
+    """
+    while 0 < layer < len(depths) - 1 and depths[layer + 1] - depths[layer] <= 1e-9:
+        layer += step
+    return layer
+
+
 def _segment_between(
     ma: ModelArrays,
     start_z: float,

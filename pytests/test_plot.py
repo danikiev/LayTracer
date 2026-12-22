@@ -327,3 +327,19 @@ def test_rays_3d_draws_dipping_interfaces_as_planes():
 
     flat = laytracer.plot.rays_3d(vel_df, rays=[ray])
     assert not any(trace.type == "surface" for trace in flat.data)
+
+
+def test_rays_2d_skips_empty_rays():
+    """A head wave that does not exist has an empty ray path."""
+    vel_df = pd.DataFrame({
+        "Depth": [0.0, 1000.0],
+        "Vp": [2000.0, 3000.0],
+    })
+    ray = np.array([[0.0, 0.0, 0.0], [1000.0, 0.0, 1000.0]])
+    empty = np.empty((0, 3))
+
+    for rays, n_lines in (([empty, ray], 1), ([empty], 0)):
+        fig, ax = plt.subplots()
+        laytracer.plot.rays_2d(vel_df, rays=rays, ax=ax)
+        assert len(ax.lines) == n_lines
+        plt.close(fig)

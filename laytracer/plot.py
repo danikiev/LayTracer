@@ -399,7 +399,8 @@ def rays_2d(
         Velocity model.
     rays : list of numpy.ndarray
         Each element is shape ``(M, 2)`` or ``(M, 3)``.  A 3-D ray is drawn
-        by its x and z coordinates, the first and the third column.
+        by its x and z coordinates, the first and the third column.  Empty
+        rays, as for a head wave that does not exist, are skipped.
     vel_type : str
         ``'Vp'`` or ``'Vs'``, used for layer colouring.
     sources, receivers : numpy.ndarray, optional
@@ -461,6 +462,7 @@ def rays_2d(
     n = len(depths)
 
     scale = 1000.0 if unit.lower() == "km" else 1.0
+    rays = [ray for ray in rays if len(ray)]
     # Depth of a dipping interface at x_lo and x_hi below its depth at the origin.
     rise = None
 

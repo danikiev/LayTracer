@@ -581,6 +581,28 @@ def test_dip_derivatives_at_a_dip_of_zero(plan):
 # -- Pairs without a path -----------------------------------------------------
 
 
+@pytest.mark.parametrize("kind, receiver", [
+    ("reflect", [700.0, 100.0, 20.0]), ("transmit", [700.0, 100.0, 900.0]),
+    ("head", [2500.0, 100.0, 20.0]),
+])
+def test_interaction_depth_slightly_off_its_interface(kind, receiver):
+    """An accepted depth gives the results of the exact depth of its interface."""
+    model, dip = _two_layers(), laytracer.LayerDip(12.0, 30.0, (100.0, -50.0))
+    names = ["travel_times", "rays", "ray_parameters", "trans_product"]
+
+    def trace(depth):
+        return _trace([0.0, 0.0, 50.0], receiver, model, dip, requested=names,
+                      itinerary=_itinerary(depth, kind))
+
+    expected = trace(500.0)
+    assert np.isfinite(expected.travel_times[0])
+    errors = np.array([np.spacing(500.0), 1e-11, 1e-7, 9e-7])
+    for depth in 500.0 + np.concatenate((-errors, errors)):
+        result = trace(depth)
+        for name in names:
+            np.testing.assert_array_equal(getattr(result, name), getattr(expected, name), name)
+
+
 def test_pairs_that_the_itinerary_cannot_reach_get_nan():
     dip = laytracer.LayerDip(20.0)
     model = _two_layers()

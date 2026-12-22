@@ -519,3 +519,66 @@ def test_gradient_fields_of_a_constant_model_give_the_effect_of_a_small_gradient
         fd_parameter = (values[0][1] - values[1][1]) / 2e-6
         assert record.dtravel_time_dvp_gradient[j] == pytest.approx(fd_time, rel=1e-6)
         assert record.dray_parameter_dvp_gradient[j] == pytest.approx(fd_parameter, rel=1e-6)
+
+
+@pytest.mark.parametrize("phase, kind, out", [
+    ("P", "reflect", "P"), ("SV", "reflect", "P"),
+    ("P", "transmit", "SV"), ("SH", "transmit", "SH"),
+])
+@pytest.mark.parametrize("thickness", [0.4, 60.0])
+def test_interaction_from_below_a_gradient_layer_matches_the_mirrored_model(
+    thickness, phase, kind, out
+):
+    """In the model turned upside down, the same ray meets the interface from above."""
+    edges = np.array([0.0, 200.0, 200.0 + thickness, 500.0, 700.0])
+    h = np.diff(edges)
+    # The thin layer has a strong gradient: 0.4 m change its velocity by 120 m/s
+    columns = {"Vp": np.array([2000.0, 3500.0, 2600.0, 4000.0]),
+               "Vs": np.array([1100.0, 1900.0, 1450.0, 2200.0])}
+    gradients = {"Vp": np.array([0.8, 120.0 / thickness, -0.6, 0.5]),
+                 "Vs": np.array([0.4, 70.0 / thickness, -0.3, 0.2])}
+    rho = np.array([2000.0, 2500.0, 2250.0, 2600.0])
+    model = pd.DataFrame({"Depth": edges[:-1], "Rho": rho})
+    mirrored = pd.DataFrame({"Depth": edges[-1] - edges[:0:-1], "Rho": rho[::-1]})
+    for name, top in columns.items():
+        model[name], model[f"d{name}_dz"] = top, gradients[name]
+        mirrored[name] = (top + gradients[name] * h)[::-1]
+        mirrored[f"d{name}_dz"] = -gradients[name][::-1]
+    z_src, z_rcv = 350.0, 400.0 if kind == "reflect" else 80.0
+
+    def trace(model, z_src, z_rcv, row):
+        itinerary = laytracer.RayItinerary(
+            phase, [laytracer.Interaction(model["Depth"].iat[row], kind, out)]
+        )
+        return _trace(
+            [0.0, 0.0, z_src], [150.0, 0.0, z_rcv], model, source_phase=phase,
+            itinerary=itinerary, requested=["travel_times", "complex_coefficient_product"],
+        )
+
+    up, down = trace(model, z_src, z_rcv, 2), trace(mirrored, 700.0 - z_src, 700.0 - z_rcv, 2)
+    np.testing.assert_allclose(up.travel_times, down.travel_times, rtol=1e-12)
+    modulus = np.abs(down.complex_coefficient_product)
+    assert modulus[0] > 0.01
+    np.testing.assert_allclose(np.abs(up.complex_coefficient_product), modulus, rtol=1e-9)
+
+
+@pytest.mark.parametrize("z_other", [40.0, 700.0])
+@pytest.mark.parametrize("error", [np.spacing(400.0), 8e-10])
+def test_endpoint_a_rounding_error_from_an_interface_of_gradient_layers(error, z_other):
+    """The sensitivities are those of an endpoint on the interface, on both sides of it."""
+    model = _fast_lid()
+    source = [0.0, 0.0, z_other]
+
+    def record(depth):
+        return _trace(source, [250.0, 0.0, depth], model,
+                      requested=["travel_times", "sensitivities"]).sensitivities[0]
+
+    expected = record(400.0)
+    for depth in (400.0 - error, 400.0 + error):
+        result = record(depth)
+        assert result.valid
+        for name in ("vp_layer_indices", "dtravel_time_dvp", "dray_parameter_dvp",
+                     "dtravel_time_dvp_gradient", "dtravel_time_dsource",
+                     "dtravel_time_dreceiver", "dtravel_time_dinterface_depths"):
+            np.testing.assert_allclose(getattr(result, name), getattr(expected, name),
+                                       rtol=1e-9, atol=1e-15, err_msg=name)

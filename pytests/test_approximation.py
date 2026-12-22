@@ -397,3 +397,22 @@ def test_second_order_predictor_handles_both_moving_reflected_endpoints():
     first_error = abs(first.travel_times[0] - exact.travel_times[0])
     second_error = abs(second.travel_times[0] - exact.travel_times[0])
     assert second_error < first_error / 100.0
+
+
+@pytest.mark.parametrize("depth", [300.0, np.nextafter(300.0, np.inf)])
+def test_anchor_a_rounding_error_below_an_interface_serves_the_layer_above(depth):
+    """The anchor ray runs in the upper layer, so the anchor covers no source below it."""
+    model = pd.DataFrame({
+        "Depth": [0.0, 300.0], "Vp": [2000.0, 5000.0], "Vs": [1100.0, 2800.0],
+    })
+    receiver = np.array([[1000.0, 0.0, 0.0]])
+    approximator = laytracer.TravelTimeApproximator.fit(
+        np.array([[0.0, 0.0, depth]]), receiver, model,
+        source_max_distance=20.0, receiver_max_distance=1.0, n_jobs=1,
+    )
+    sources = np.array([[0.0, 0.0, 295.0], [0.0, 0.0, 310.0]])
+    prediction = approximator.predict(sources, receiver)
+
+    assert prediction.valid_mask.tolist() == [True, False]
+    exact = np.hypot(1000.0, 295.0) / 2000.0
+    assert prediction.travel_times[0] == pytest.approx(exact, abs=1e-5)

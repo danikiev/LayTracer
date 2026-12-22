@@ -48,12 +48,19 @@ low-velocity channel (:func:`direct_channel`); it is not traced.
 from __future__ import annotations
 
 import math
-from typing import NamedTuple
+from typing import NamedTuple, Sequence
 
 import numpy as np
 import scipy.optimize as opt
 
-from .model import ModelArrays, _layer_index, _segment_between, normalize_phase, velocity_key
+from .model import (
+    ModelArrays,
+    _layer_index,
+    _layer_with_thickness,
+    _segment_between,
+    normalize_phase,
+    velocity_key,
+)
 from .solver import (
     _JUNCTION_RTOL,
     RayResult,
@@ -611,8 +618,9 @@ def direct_branches(
 ) -> list[TurningBranch]:
     """Branches of the turning rays of the direct wave between two depths.
 
-    Empty for a phase without velocity gradients.  The branches of each pair
-    of depths and phase are cached on *ma*.
+    Empty for a phase without velocity gradients.  S waves have no branch
+    beyond a fluid layer.  The branches of each pair of depths and phase are
+    cached on *ma*.
     """
     gradients = ma.gradient(phase)
     if gradients is None:
@@ -626,19 +634,30 @@ def direct_branches(
     return cache[key]
 
 
+def _crosses_fluid(segment: dict | None) -> bool:
+    """Whether a leg of *segment* has zero velocity, as S waves have in a fluid."""
+    return segment is not None and bool(
+        np.any((segment["v"] == 0.0) & (segment["v_bottom"] == 0.0))
+    )
+
+
 def _build_branches(ma, z_s, z_d, phase, gradients):
     depths = ma.depths
     n = len(depths)
     l_s, l_d = _layer_index(z_s, depths), _layer_index(z_d, depths)
     once = _segment_between(ma, z_s, z_d, phase)
+    if _crosses_fluid(once):
+        return []
     branches = []
     for m in range(l_d, n):
         if gradients[m] > 0.0 and not m == l_s == l_d:
             z_edge = max(float(depths[m]), z_d)
             z_end = float(depths[m + 1]) if m + 1 < n else math.inf
+            twice = _segment_between(ma, z_d, z_edge, phase)
+            if _crosses_fluid(twice):
+                break
             branches.append(TurningBranch(
-                ma, phase, m, True, once,
-                _segment_between(ma, z_d, z_edge, phase),
+                ma, phase, m, True, once, twice,
                 _segment_between(ma, z_s, z_edge, phase),
                 z_edge, z_end,
             ))
@@ -646,9 +665,11 @@ def _build_branches(ma, z_s, z_d, phase, gradients):
         if gradients[m] < 0.0 and not m == l_s == l_d:
             z_end = float(depths[m]) if m > 0 else -math.inf
             z_edge = min(float(depths[m + 1]) if m + 1 < n else math.inf, z_s)
+            twice = _segment_between(ma, z_edge, z_s, phase)
+            if _crosses_fluid(twice):
+                break
             branches.append(TurningBranch(
-                ma, phase, m, False, once,
-                _segment_between(ma, z_edge, z_s, phase),
+                ma, phase, m, False, once, twice,
                 _segment_between(ma, z_edge, z_d, phase),
                 z_edge, z_end,
             ))
@@ -657,7 +678,8 @@ def _build_branches(ma, z_s, z_d, phase, gradients):
     for index, branch in enumerate(branches):
         branch.index = index
         if branch.start_smooth:
-            inner = branch.layer - 1 if branch.below else branch.layer + 1
+            step = -1 if branch.below else 1
+            inner = _layer_with_thickness(depths, branch.layer + step, step)
             if branch.z_edge == (z_d if branch.below else z_s) or inner == l_s == l_d:
                 branch.continues = "own"
             else:
@@ -675,9 +697,11 @@ def _smooth_interface(ma: ModelArrays, phase: str, row: int) -> bool:
         return False
     velocity = ma.vp if velocity_key(phase) == "Vp" else ma.vs
     gradient = ma.gradient(phase)
-    above = float(velocity[row - 1] + gradient[row - 1] * (ma.depths[row] - ma.depths[row - 1]))
-    below = float(velocity[row])
-    g_above, g_below = float(gradient[row - 1]), float(gradient[row])
+    upper = _layer_with_thickness(ma.depths, row - 1, -1)
+    lower = _layer_with_thickness(ma.depths, row, 1)
+    above = float(velocity[upper] + gradient[upper] * (ma.depths[row] - ma.depths[upper]))
+    below = float(velocity[lower])
+    g_above, g_below = float(gradient[upper]), float(gradient[lower])
     return (
         abs(above - below) <= 1e-12 * max(abs(above), abs(below))
         and abs(g_above - g_below) <= 1e-12 * max(abs(g_above), abs(g_below))
@@ -847,10 +871,13 @@ def interface_glide(ma: ModelArrays, phase: str, row: int, above: bool) -> tuple
     tolerance 1e-12), it runs in the layer beyond the interface.  Returns
     ``(layer, v_i)``, or *None* if the velocity on that side increases away
     from the interface: rays that turn there arrive earlier at every offset.
+    Layers without thickness, from a repeated depth, are passed over.
     """
     velocity, gradient = _velocity_line(ma, phase)
     depth = ma.depths[row]
-    near, far, sign = (row - 1, row, 1.0) if above else (row, row - 1, -1.0)
+    upper = _layer_with_thickness(ma.depths, row - 1, -1)
+    lower = _layer_with_thickness(ma.depths, row, 1)
+    near, far, sign = (upper, lower, 1.0) if above else (lower, upper, -1.0)
     v_near = float(velocity[near] + gradient[near] * (depth - ma.depths[near]))
     v_far = float(velocity[far] + gradient[far] * (depth - ma.depths[far]))
     v_i = max(v_near, v_far)
@@ -886,7 +913,7 @@ def interface_waves(
     z_rcv: float,
     phase: str,
     X: float,
-    row: int | None = None,
+    rows: Sequence[int] | None = None,
 ) -> list[InterfaceWave]:
     r"""Waves along the interfaces of a model with velocity gradients.
 
@@ -906,14 +933,15 @@ def interface_waves(
     velocity that decreases away from the interface, the wave along an
     interface without a velocity jump, and the wave along the largest
     velocity of a gradient layer next to a slower layer.  Returns the waves
-    that exist for the endpoints, for every interface or only for *row*,
+    that exist for the endpoints, for every interface or only for *rows*,
     sorted by row.  An endpoint on an interface can see it from both sides;
-    the earlier wave is kept.
+    the earlier wave is kept.  Of the rows at a repeated depth, the wave gets
+    the one next to the layer beyond the interface.
     """
     velocity, gradient = _velocity_line(ma, phase)
     depths = ma.depths
     ends = (float(z_src), float(z_rcv))
-    rows = range(1, len(depths)) if row is None else (row,)
+    rows = range(1, len(depths)) if rows is None else rows
     roundoff = 64.0 * _FLOAT_EPS * max(X, 1.0)
     waves: dict[int, InterfaceWave] = {}
     for above in (True, False):
@@ -922,11 +950,17 @@ def interface_waves(
             depth = depths[j]
             if (max(ends) > depth + _DEPTH_TOL) if above else (min(ends) < depth - _DEPTH_TOL):
                 continue
+            step = 1 if above else -1
+            far = j if above else j - 1
+            if _layer_with_thickness(depths, far, step) != far:
+                continue
             glide = interface_glide(ma, phase, j, above)
             if glide is None:
                 continue
             layer, v_i = glide
-            near = j - 1 if above else j
+            if v_i <= 0.0:
+                continue
+            near = _layer_with_thickness(depths, far - step, -step)
             x_crit = tau = 0.0
             for k, h, va, vb, g in legs:
                 on_leg = k < j if above else k >= j
@@ -938,7 +972,8 @@ def interface_waves(
                 slower = (va < v_i) & (vb < v_i)
                 slower |= at_interface & ((va < v_i) if above else (vb < v_i)) & (
                     (vb <= v_i) if above else (va <= v_i))
-                if not np.all(slower):
+                # Zero velocity: S waves do not cross a fluid.
+                if not np.all(slower & (va > 0.0) & (vb > 0.0)):
                     break
                 ca = np.sqrt(np.maximum((v_i - va) * (v_i + va), 0.0)) / v_i
                 cb = np.sqrt(np.maximum((v_i - vb) * (v_i + vb), 0.0)) / v_i
@@ -983,13 +1018,17 @@ def _channel(ma, z_s, z_d, phase) -> bool:
     def v(k, z):
         return float(velocity[k] + gradient[k] * (z - depths[k]))
 
+    layers = [k for k in range(n) if _layer_with_thickness(depths, k, 1) == k]
     between = max(
-        max(v(k, max(z_s, depths[k])), v(k, min(z_d, depths[k + 1]) if k + 1 < n else z_d))
-        for k in range(l_s, l_d + 1)
+        (max(v(k, max(z_s, depths[k])), v(k, min(z_d, depths[k + 1]) if k + 1 < n else z_d))
+         for k in layers if l_s <= k <= l_d), default=0.0,
     )
     # Ranges of the turning velocity below the deeper endpoint ...
+    fluid = (velocity == 0.0) & (gradient == 0.0)
     below, fastest = [], between
-    for m in range(l_d, n):
+    for m in (k for k in layers if k >= l_d):
+        if fluid[m]:
+            break
         fastest = max(fastest, v(m, max(depths[m], z_d)))
         bottom = depths[m + 1] if m + 1 < n else math.inf
         end = v(m, bottom) if math.isfinite(bottom) else math.inf
@@ -998,7 +1037,11 @@ def _channel(ma, z_s, z_d, phase) -> bool:
         fastest = max(fastest, end)
     # ... and above the shallower endpoint.
     above, fastest = [], between
-    for m in range(l_s, -1, -1):
+    for m in (k for k in reversed(layers) if k <= l_s):
+        if fluid[m]:
+            if m == l_s and z_s - depths[m] <= _DEPTH_TOL:
+                continue
+            break
         fastest = max(fastest, v(m, min(depths[m + 1], z_s) if m + 1 < n else z_s))
         end = v(m, depths[m]) if m > 0 else math.inf
         if gradient[m] < 0.0 and fastest < end:

@@ -317,6 +317,76 @@ def test_first_arrival_is_the_earliest_exact_arrival():
     assert earliest["direct"] > 20 and earliest["interface"] > 20, earliest
 
 
+@pytest.mark.filterwarnings("ignore:A source-receiver pair lies in a low-velocity channel")
+def test_repeated_depths_change_no_output():
+    """A layer without thickness is passed over, whatever its velocity and gradient."""
+    rng = np.random.default_rng(24)
+    names = [name for name in OUTPUTS if name not in ("rays", "diagnostics", "branches",
+                                                      "turning_layers")]
+    seen = {"first arrival": 0, "itinerary": 0, "turning": 0}
+    for _ in range(25):
+        model = _random_model(rng)
+        k = int(rng.integers(1, len(model)))
+        depth = float(model["Depth"].iat[k])
+        thin = model.iloc[[k]].assign(Vp=9000.0, Vs=5000.0, dVp_dz=-40.0, dVs_dz=-20.0)
+        repeated = pd.concat([model.iloc[:k], thin, model.iloc[k:]], ignore_index=True)
+        rows = np.delete(np.arange(len(repeated)), k)    # rows of the layers of *model* in it
+        low, high = (0.0, depth) if rng.random() < 0.5 else (depth, depth + 400.0)
+        source = [0.0, 0.0, rng.uniform(low, high)]
+        receivers = _line(np.sort(rng.uniform(100.0, 6000.0, 6)), rng.uniform(low, high))
+        for mode in ({"first_arrival": True}, {"itinerary": _head(depth)}):
+            try:
+                expected = _trace(source, receivers, model, **mode)
+            except ValueError:      # the velocity increases away from the interface
+                with pytest.raises(ValueError, match="increases away"):
+                    _trace(source, receivers, repeated, **mode)
+                continue
+            result = _trace(source, receivers, repeated, **mode)
+            for name in names:
+                np.testing.assert_allclose(getattr(result, name), getattr(expected, name),
+                                           rtol=1e-11, err_msg=name)
+            for i in range(len(receivers)):
+                branch, layer = expected.branches[i], expected.turning_layers[i]
+                assert (result.branches[i] >= 0) == (branch >= 0)
+                if branch >= 0:
+                    assert repeated["Depth"].iat[result.branches[i]] == model["Depth"].iat[branch]
+                assert result.turning_layers[i] == (rows[layer] if layer >= 0 else -1)
+                if expected.diagnostics[i] is not None:
+                    assert result.diagnostics[i].channel == expected.diagnostics[i].channel
+                    assert result.diagnostics[i].branch_edge_distance == pytest.approx(
+                        expected.diagnostics[i].branch_edge_distance, rel=1e-9, abs=1e-6,
+                        nan_ok=True)
+            waves = np.isfinite(expected.travel_times) & (expected.branches >= 0)
+            seen["first arrival" if "first_arrival" in mode else "itinerary"] += np.sum(waves)
+            seen["turning"] += np.sum(expected.turning_layers >= 0)
+    assert min(seen.values()) > 10, seen
+
+
+@pytest.mark.parametrize("vs, gradients, z_src, z_rcv, solid", [
+    ([800.0, 0.0, 1200.0, 2600.0], [1.0, 0.0, 1.5, 0.0], 50.0, 120.0, slice(0, 1)),
+    ([2600.0, 1900.0, 0.0, 1000.0], [0.0, -1.5, 0.0, 0.8], 950.0, 1200.0, slice(3, 4)),
+])
+def test_s_waves_stop_at_a_fluid_layer(vs, gradients, z_src, z_rcv, solid):
+    """The layers beyond a fluid layer (Vs = 0) change nothing, and no warning is raised."""
+    depths = [0.0, 300.0, 600.0, 900.0]
+    model = _model(depths, [5000.0] * 4, [0.0] * 4).assign(Vs=vs, dVs_dz=gradients)
+    # The reference has the layers on the side of the endpoints, next to a very slow layer
+    slow = model.assign(Vs=1.0, dVs_dz=0.0)
+    slow.loc[model.index[solid], ["Vs", "dVs_dz"]] = model.loc[model.index[solid], ["Vs", "dVs_dz"]]
+    receivers = _line(np.linspace(100.0, 6000.0, 15), z_rcv)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        for mode in ({}, {"first_arrival": True}):
+            result, expected = (
+                _trace([0.0, 0.0, z_src], receivers, m, source_phase="S", **mode)
+                for m in (model, slow)
+            )
+            assert np.any(np.isfinite(expected.travel_times))
+            for name in ("travel_times", "ray_parameters", "branches", "turning_layers"):
+                np.testing.assert_allclose(getattr(result, name), getattr(expected, name),
+                                           rtol=1e-12, err_msg=name)
+
+
 def _thin_layers(model, dz):
     """Split each gradient layer into layers of thickness *dz*, with the
     velocity at their middle.  The last layer must be constant."""

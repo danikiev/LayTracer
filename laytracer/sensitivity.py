@@ -305,16 +305,17 @@ def compile_path_legs(
     model: ModelArrays,
     segments: Sequence[dict],
 ) -> list[PathLeg]:
-    """Split monotonic phase segments into physical-layer traversals."""
+    """Split monotonic phase segments into physical-layer traversals.
+
+    Legs of 1e-9 m or less are left out, as in the solver. An endpoint a
+    rounding error beyond an interface thus has no leg in the next layer.
+    """
     legs: list[PathLeg] = []
     boundaries = model.depths
 
     for segment in segments:
         z_start = float(segment["start_z"])
         z_end = float(segment["end_z"])
-        if np.isclose(z_start, z_end, rtol=0.0, atol=1e-12):
-            continue
-
         phase = normalize_phase(segment["phase"])
         z_lo, z_hi = sorted((z_start, z_end))
         internal = boundaries[(boundaries > z_lo) & (boundaries < z_hi)]
@@ -325,6 +326,8 @@ def compile_path_legs(
 
         gradients = model.gradient(phase) if model.has_gradients else None
         for leg_start, leg_end in zip(points[:-1], points[1:]):
+            if abs(leg_end - leg_start) <= 1e-9:
+                continue
             midpoint = 0.5 * (leg_start + leg_end)
             layer_index = _layer_index(midpoint, boundaries)
             velocity = (
@@ -679,7 +682,7 @@ def compute_turning_ray_sensitivity(
 
     def _legs(z_start, z_end):
         segment = {"start_z": z_start, "end_z": z_end, "phase": branch.phase}
-        return [leg for leg in compile_path_legs(model, [segment]) if leg.thickness > 1e-9]
+        return compile_path_legs(model, [segment])
 
     def _cosine(v):
         # The velocity of the turning point minus v, as in the branch.
@@ -954,6 +957,7 @@ def compute_head_wave_sensitivity(
     source_phase: str,
     interface_index: int,
     glide_layer: int,
+    side_layer: int,
     glide_velocity: float | None = None,
     above: bool | None = None,
 ) -> RaySensitivity:
@@ -975,10 +979,10 @@ def compute_head_wave_sensitivity(
        L = X - \sum_j \frac{h_j p v_j}{c_j},
 
     where :math:`L` is the length of the path along the interface.  An
-    endpoint on the interface takes its depth derivative from the layer on
-    the side of the endpoints, where the head wave exists.  Legs in layers
-    with a velocity gradient use the integrals of :func:`_leg_integrals`
-    at :math:`p = 1/v_n`.
+    endpoint on the interface takes its depth derivative from *side_layer*,
+    the layer on the side of the endpoints, where the head wave exists.  Legs
+    in layers with a velocity gradient use the integrals of
+    :func:`_leg_integrals` at :math:`p = 1/v_n`.
 
     In a model with velocity gradients, *glide_velocity* is the velocity
     :math:`v_n` of the wave at the interface and *above* whether the
@@ -1004,11 +1008,10 @@ def compute_head_wave_sensitivity(
         side = 1.0 if glide_layer == interface_index else -1.0
     else:
         side = 1.0 if above else -1.0
-    endpoint_layer = interface_index - 1 if side > 0.0 else interface_index
 
     def _legs(z_start, z_end):
         segment = {"start_z": z_start, "end_z": z_end, "phase": phase}
-        return [leg for leg in compile_path_legs(model, [segment]) if leg.thickness > 1e-9]
+        return compile_path_legs(model, [segment])
 
     source_legs = _legs(float(source[2]), depth)
     receiver_legs = _legs(depth, float(receiver[2]))
@@ -1064,12 +1067,12 @@ def compute_head_wave_sensitivity(
     )
 
     # The legs of both endpoints end in the layer next to the interface.
-    v_end = float(velocities[endpoint_layer])
+    v_end = float(velocities[side_layer])
     if model.has_gradients:
-        endpoint_gradients = model.gradient(phase)
-        if endpoint_gradients is not None:
-            v_end += float(endpoint_gradients[endpoint_layer]) * (
-                depth - float(model.depths[endpoint_layer])
+        side_gradients = model.gradient(phase)
+        if side_gradients is not None:
+            v_end += float(side_gradients[side_layer]) * (
+                depth - float(model.depths[side_layer])
             )
     eta_end = float(np.sqrt(max((v_n - v_end) * (v_n + v_end), 0.0))) / (v_n * v_end)
     interface_indices: list[int] = []

@@ -38,13 +38,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - the live documentation shows the released version. GitHub Pages ignores a deployment from a tag when ``main`` has already deployed the same commit ([actions/deploy-pages#383](https://github.com/actions/deploy-pages/issues/383)), so a pushed ``v*`` tag now starts a ``docs.yml`` run on ``main`` that deploys the tag and checks the live site
 - the quadratic Newton step in q no longer stalls at large offsets: its roots are evaluated without cancellation, so the rays that fell back to the bracketed solver, about 5% at the default tolerance, converge in the quadratic step (#17)
-- travel times, t*, ray paths, geometrical spreading, interface coefficients and sensitivities keep full precision for near-grazing rays, which are now evaluated from ``q`` instead of the ray parameter; for a source just below a faster interface, travel times were off by up to 0.14 ms or were NaN (#18)
+- travel times, t*, ray paths, geometrical spreading, interface coefficients and sensitivities keep full precision for near-grazing rays, which are now evaluated from ``q`` instead of the ray parameter; for a source just below a faster interface, travel times were off by up to 0.14 ms or were NaN, and for one only a rounding error below it the sensitivities were marked invalid (#18)
 - ``SolveDiagnostics.criticality_margin`` is evaluated from ``q`` and no longer reads 0 for near-grazing rays that still propagate (#19)
 - the example 5 plot title and the test docstrings show their non-ASCII characters again; an encoding error had replaced them with question marks since v0.4.0
 - the documentation states correctly when sensitivity records are marked invalid, and every public function and dataclass documents its parameters, return values and fields (#21)
 - display formulas in the documentation no longer show a small vertical scroll bar in Chrome and Edge
 - the wheel holds only the ``laytracer`` package; ``docs``, ``examples`` and ``branding`` are no longer installed as top-level packages next to it (#27)
 - the DOI badges link to the DOI of all versions, which resolves to the latest one; Zenodo's ``badge/latestdoi`` addresses return 404 since November 2026
+- prescribed reflections, conversions and transmissions take their coefficients from the right layers also when the given depth is slightly off its interface, which gave a coefficient of 0 or an infinite travel time, and when the ray comes from below and the layer above the interface is thinner than 1 m (#33)
+- the geometrical spreading is right when the offset is only a rounding error, as for a source exactly below a receiver in UTM coordinates; it was too small there, for example 20 times for a source at 5 km depth (#34)
 
 ## [v0.5.0] - 2026-10-12
 
