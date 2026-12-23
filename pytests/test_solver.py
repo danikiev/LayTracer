@@ -702,3 +702,29 @@ class TestSolve:
             result.ray_parameter, 3000.0, 1700.0, 2300.0, 4500.0, 2600.0, 2600.0
         )["Rpp"]
         assert result.complex_coefficient_product == pytest.approx(complex(expected), rel=1e-12)
+
+    def test_quality_factors_are_needed_for_tstar_only(self):
+        segment = {"h": np.array([500.0, 300.0]), "v": np.array([2000.0, 3000.0]),
+                   "phase": "P", "start_z": 0.0, "end_z": 800.0}
+        args = (segment["h"], segment["v"], [segment], [], 400.0, 0.0, 800.0)
+        assert np.isfinite(laytracer.solve(*args).travel_time)
+        with pytest.raises(ValueError, match="required when tstar"):
+            laytracer.solve(*args, requested={"travel_times", "tstar"})
+
+    def test_zero_tolerance(self):
+        """tol=0 asks for the best offset that double precision gives, also for steep rays."""
+        h, v = np.array([800.0, 1000.0, 500.0]), np.array([2000.0, 3500.0, 3000.0])
+        segment = {"h": h, "v": v, "phase": "P", "start_z": 0.0, "end_z": 2300.0}
+        for offset in np.geomspace(1e-3, 1e5, 60):
+            result = laytracer.solve(
+                h, v, [segment], [], offset, 0.0, 2300.0, tol=0.0,
+                requested={"travel_times", "diagnostics"},
+            )
+            assert result.diagnostics.absolute_offset_residual <= 1e-14 * max(offset, 1.0)
+
+    @pytest.mark.parametrize("offset", [-700.0, np.nan])
+    def test_offset_must_not_be_negative(self, offset):
+        segment = {"h": np.array([500.0]), "v": np.array([2000.0]), "phase": "P",
+                   "start_z": 0.0, "end_z": 500.0}
+        with pytest.raises(ValueError, match="epicentral_dist"):
+            laytracer.solve(segment["h"], segment["v"], [segment], [], offset, 0.0, 500.0)

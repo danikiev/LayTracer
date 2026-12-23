@@ -407,9 +407,9 @@ and propagating branch remain unchanged.  A perturbation that moves an
 endpoint across an interface, creates or removes a leg, changes the selected
 arrival, or reaches critical incidence is outside this linearization, and
 the derivatives themselves do not detect it.  A sensitivity record is marked
-invalid, with a reason, only when the solved ray cannot be differentiated:
-its ray parameter is not finite, a leg is at or beyond critical incidence,
-or :math:`X_p` is not positive and finite.  Near-critical rays, whose
+invalid, with a reason, only when the ray cannot be differentiated: no ray
+exists, its ray parameter is not finite, a leg is at or beyond critical
+incidence, or :math:`X_p` is not positive and finite.  Near-critical rays, whose
 linearization holds only for small perturbations, can be identified with the
 ``criticality_margin`` and ``conditioning`` fields of
 :class:`~laytracer.SolveDiagnostics`.
@@ -450,8 +450,9 @@ curvature is
 The zero-offset limit replaces the second term by
 :math:`\|\delta\mathbf{r}\|^2/X_p`.  LayTracer adds :math:`T''/2` to the
 linear prediction.  Direct endpoints in the same physical layer use the exact
-homogeneous straight-path traveltime instead, including horizontal and
-coincident limits.  Second order remains a local, fixed-topology
+homogeneous straight-path traveltime instead, including the horizontal limit.
+Coincident endpoints have no derivatives, so an anchor pair of this kind
+predicts nothing.  Second order remains a local, fixed-topology
 approximation; it does not make extrapolation across a layer boundary or ray
 branch valid.
 
@@ -639,6 +640,11 @@ LayTracer computes interface coefficients using the full angle-dependent P-SV Zo
 
 - ``"standard"`` — displacement-amplitude coefficients (Zoeppritz); this is the default.
 - ``"normalized"`` — energy-flux-normalized coefficients following :cite:t:`Cerveny2001`, Eq. 5.3.10.
+
+The formulations hold for a solid on both sides of the interface.  At the
+boundary of a fluid layer (:math:`v_S = 0`), the coefficient outputs raise a
+``ValueError``, while travel times of P waves remain available.  An S wave does
+not cross a fluid layer, so its outputs are NaN there.
 
 Angle-dependent P-SV formulation (welded solid-solid interface)
 ---------------------------------------------------------------

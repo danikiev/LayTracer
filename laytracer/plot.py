@@ -381,9 +381,9 @@ def rays_2d(
     vel_df : pandas.DataFrame
         Velocity model.
     rays : list of numpy.ndarray
-        Each element is shape ``(M, 2)`` or ``(M, 3)``.  If 3-D, the
-        first two columns are treated as horizontal/depth.  Empty rays, as
-        for a head wave that does not exist, are skipped.
+        Each element is shape ``(M, 2)`` or ``(M, 3)``.  A 3-D ray is drawn
+        by its x and z coordinates, the first and the third column.  Empty
+        rays, as for a head wave that does not exist, are skipped.
     vel_type : str
         ``'Vp'`` or ``'Vs'``, used for layer colouring.
     sources, receivers : numpy.ndarray, optional
@@ -394,6 +394,8 @@ def rays_2d(
     ray_linewidth : float
         Ray line width.
     xlim, ylim : tuple, optional
+        Axis limits. By default, the depth axis starts at 0, or at the
+        highest of the model top, the rays and the markers above it.
     plot_model : bool
         If *True* (default), plot the velocity model background and
         set axis labels/titles.  If *False*, only plot the rays and
@@ -407,7 +409,8 @@ def rays_2d(
         If *True* (default *False*), quantize the colormap to the
         unique velocity values in the model.
     layer_colors : sequence of str, optional
-        Custom colors for the velocity model layers. If omitted,
+        Custom colors, one for each unique velocity of the model in
+        ascending order of the velocity, not of the depth. If omitted,
         ``viridis`` is used.
     model_alpha : float
         Opacity of the velocity model layers (0.0 to 1.0). Default 1.0.
@@ -594,7 +597,7 @@ def rays_2d(
     if ylim:
         ax.set_ylim(ylim)
     elif plot_model:
-        # Default depth range from model (0 to bottom)
+        # Default depth range: from 0, or from what lies above it, to the bottom
         # Find max depth of model or rays
         z_max_model = depths[-1] / scale
         if rays:
@@ -604,7 +607,13 @@ def rays_2d(
         
         # Add slight padding at bottom
         z_max_model *= 1.1
-        ax.set_ylim(z_max_model, 0)
+        tops = [0.0, depths[0] / scale]
+        tops += [(r[:, -1] if r.shape[1] == 2 else r[:, 2]).min() / scale for r in rays]
+        tops += [
+            np.atleast_2d(points)[:, -1].min() / scale
+            for points in (sources, receivers) if points is not None
+        ]
+        ax.set_ylim(z_max_model, min(tops))
         
     if equal_scale:
         ax.set_aspect("equal")
@@ -627,17 +636,18 @@ def rays_3d(
     Parameters
     ----------
     vel_df : pandas.DataFrame
-        Velocity model.
+        Velocity model.  It is not drawn: the figure shows the rays and the
+        markers.
     rays : list of numpy.ndarray
         Each element is shape ``(M, 3)``.
     vel_type : str
-        ``'Vp'`` or ``'Vs'``.
+        Not used.
     sources, receivers : numpy.ndarray, optional
         Coordinate arrays for plotting markers.
     ray_color : str
         Ray trace colour.
     opacity : float
-        Layer surface opacity.
+        Not used.
 
     Returns
     -------

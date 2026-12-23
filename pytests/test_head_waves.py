@@ -502,3 +502,15 @@ def test_head_wave_with_an_endpoint_on_another_interface(end):
     expected = (result.travel_times[0] - trace(moved).travel_times[0]) / 0.01
     derivative = dict(zip(record.interface_indices, record.dtravel_time_dinterface_depths))[row]
     assert derivative == pytest.approx(expected, rel=1e-6)
+
+
+def test_first_s_arrival_is_a_head_wave_above_a_fluid():
+    """Endpoints on the bottom of the solid have no direct S wave in the fluid below."""
+    model = pd.DataFrame({
+        "Depth": [0.0, 500.0], "Vp": [2500.0, 1500.0], "Vs": [1200.0, 0.0],
+    })
+    with np.errstate(all="raise"):
+        result = _trace([0.0, 0.0, 500.0], [1200.0, 0.0, 500.0], model, source_phase="SV",
+                        first_arrival=True, requested={"travel_times", "branches"})
+    assert result.travel_times[0] == pytest.approx(1.0)
+    assert result.branches[0] == 1

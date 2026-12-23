@@ -433,6 +433,39 @@ def _extend_anchor_cover(
         nearest = np.minimum(nearest, distance)
 
 
+def _trace_reachable(
+    sources: np.ndarray,
+    receivers: np.ndarray,
+    reachable: np.ndarray,
+    model_frame: pd.DataFrame,
+    **kwargs,
+) -> TraceResult:
+    """Trace the pairs that the itinerary can reach; the others get NaN and *None*.
+
+    *reachable* has the shape ``(n_sources, n_receivers)``.  Sources with the
+    same reachable receivers are traced together.
+    """
+    travel_times = np.full(reachable.size, np.nan)
+    diagnostics: list = [None] * reachable.size
+    sensitivities: list = [None] * reachable.size
+    patterns, groups = np.unique(reachable, axis=0, return_inverse=True)
+    for index, pattern in enumerate(patterns):
+        rows, columns = np.flatnonzero(groups.ravel() == index), np.flatnonzero(pattern)
+        if columns.size == 0:
+            continue
+        traced = trace_rays(sources[rows], receivers[columns], model_frame, **kwargs)
+        flat = (rows[:, None] * reachable.shape[1] + columns).ravel()
+        travel_times[flat] = traced.travel_times
+        for k, diagnostic, sensitivity in zip(flat, traced.diagnostics, traced.sensitivities):
+            diagnostics[k], sensitivities[k] = diagnostic, sensitivity
+    return TraceResult(
+        travel_times=travel_times,
+        source_phase=kwargs["source_phase"],
+        diagnostics=diagnostics,
+        sensitivities=sensitivities,
+    )
+
+
 def _quadratic_endpoint_time_correction(
     sensitivity: RaySensitivity,
     anchor_source: np.ndarray,
@@ -450,11 +483,12 @@ def _quadratic_endpoint_time_correction(
        T'' = X_p (p')^2 + p\|\delta r_\perp\|^2/R.
 
     The zero-offset limit replaces the second term by
-    :math:`\|\delta r\|^2/X_p`.
+    :math:`\|\delta r\|^2/X_p`.  A horizontal ray has an infinite
+    :math:`X_p` and :math:`p'=0`, so its first term is zero.
     """
     x_p = float(sensitivity.doffset_dray_parameter)
     p = float(sensitivity.ray_parameter)
-    if not np.isfinite(x_p) or x_p <= 0.0 or not np.isfinite(p):
+    if not x_p > 0.0 or not np.isfinite(p):
         return 0.0
 
     delta_parameter = float(
@@ -464,7 +498,7 @@ def _quadratic_endpoint_time_correction(
     relative_change = delta_receiver[:2] - delta_source[:2]
     horizontal = anchor_receiver[:2] - anchor_source[:2]
     offset = float(np.linalg.norm(horizontal))
-    curvature = x_p * delta_parameter**2
+    curvature = x_p * delta_parameter**2 if np.isfinite(x_p) else 0.0
     if offset > 1e-12:
         direction = horizontal / offset
         transverse = relative_change - direction * np.dot(direction, relative_change)
@@ -497,7 +531,8 @@ class TravelTimeApproximator:
     anchor_sources, anchor_receivers : numpy.ndarray
         Anchor coordinates.
     anchor_trace : TraceResult
-        Exact Cartesian-product ray trace at the anchors.
+        Exact Cartesian-product ray trace at the anchors.  A pair that the
+        path cannot reach has a NaN time and no sensitivity record.
     anchor_topologies : numpy.ndarray of object
         Path-leg key of each anchor ray in source-major order, or *None*
         where the path cannot reach that anchor pair.  A target is predicted
@@ -737,9 +772,16 @@ class TravelTimeApproximator:
         receiver_indices = np.asarray(sorted(receiver_set), dtype=np.int64)
         anchor_sources = source_points[source_indices]
         anchor_receivers = receiver_points[receiver_indices]
-        anchor_trace = trace_rays(
+        anchor_topologies = np.empty(len(anchor_sources) * len(anchor_receivers), dtype=object)
+        for source_index, source_point in enumerate(anchor_sources):
+            for receiver_index, receiver_point in enumerate(anchor_receivers):
+                flat_index = source_index * len(anchor_receivers) + receiver_index
+                anchor_topologies[flat_index] = topology(source_point, receiver_point)
+        reachable = np.array([key is not None for key in anchor_topologies])
+        anchor_trace = _trace_reachable(
             anchor_sources,
             anchor_receivers,
+            reachable.reshape(len(anchor_sources), len(anchor_receivers)),
             model_frame,
             source_phase=phase,
             itinerary=itinerary,
@@ -752,11 +794,6 @@ class TravelTimeApproximator:
             max_iter=max_iter,
             verbose=verbose,
         )
-        anchor_topologies = np.empty(len(anchor_sources) * len(anchor_receivers), dtype=object)
-        for source_index, source_point in enumerate(anchor_sources):
-            for receiver_index, receiver_point in enumerate(anchor_receivers):
-                flat_index = source_index * len(anchor_receivers) + receiver_index
-                anchor_topologies[flat_index] = topology(source_point, receiver_point)
 
         return cls(
             velocity_model=model_frame,
@@ -899,7 +936,7 @@ class TravelTimeApproximator:
                 predicted_time = self.anchor_trace.travel_times[candidate] + delta_time
                 if order == 2:
                     if (
-                        self.itinerary is None
+                        (self.itinerary is None or not self.itinerary.interactions)
                         and source_layers[source_index] == receiver_layers[receiver_index]
                     ):
                         layer_index = source_layers[source_index]

@@ -246,3 +246,20 @@ def test_rays_2d_skips_empty_rays():
         laytracer.plot.rays_2d(vel_df, rays=rays, ax=ax)
         assert len(ax.lines) == n_lines
         plt.close(fig)
+
+
+def test_rays_2d_shows_what_lies_above_depth_zero():
+    """The default depth axis starts at 0, or higher if the model or the data do."""
+    model = pd.DataFrame({
+        "Depth": [0.0, 1000.0], "Vp": [2000.0, 3000.0], "Vs": [1100.0, 1700.0],
+    })
+    ray = np.array([[0.0, 0.0, 100.0], [500.0, 0.0, 900.0]])
+    for frame, rays, receivers, top in (
+        (model, [ray], None, 0.0),
+        (model.assign(Depth=[-500.0, 1000.0]), [ray], None, -500.0),
+        (model, [ray - [0.0, 0.0, 300.0]], None, -200.0),
+        (model, [ray], [500.0, 0.0, -250.0], -250.0),
+    ):
+        axis = laytracer.plot.rays_2d(frame, rays, receivers=receivers)
+        assert axis.get_ylim() == pytest.approx((1100.0, top))
+        plt.close(axis.figure)

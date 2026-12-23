@@ -39,6 +39,8 @@ SOLVE_OUTPUTS = frozenset({
 def _normalize_requested(requested):
     if requested is None:
         return None
+    if isinstance(requested, str):
+        requested = (requested,)
 
     normalized = frozenset(str(name) for name in requested)
     invalid = normalized - SOLVE_OUTPUTS
@@ -349,7 +351,8 @@ def newton_step(
         + X'(q_i)\,\Delta q
         + \bigl[X(q_i) - X_R\bigr] = 0
 
-    and selects the root that minimises :math:`|X(q_i+\Delta q)-X_R|`.
+    and selects, among the roots with :math:`q_i+\Delta q > 0`, the one that
+    minimises :math:`|X(q_i+\Delta q)-X_R|`.
     With :math:`A = \tfrac{1}{2}X''(q_i)`, :math:`B = X'(q_i) > 0` and
     :math:`C = X(q_i) - X_R`, the roots are evaluated as :math:`C/Q` and
     :math:`Q/A` with :math:`Q = -\tfrac{1}{2}\bigl(B + \sqrt{B^2 - 4AC}\bigr)`,
@@ -435,11 +438,13 @@ class SolveDiagnostics:
     converged : bool
         Whether the independently recomputed offset meets the tolerance.
         :func:`solve` raises :class:`RuntimeError` when it does not, so the
-        diagnostics it returns always have ``converged=True``.
+        diagnostics of a ray always have ``converged=True``.  It is *False*
+        only where no ray exists; ``failure_reason`` then says why.
     method : str
         ``"q_newton"`` for the quadratic iteration, ``"q_brentq"`` for
-        the safeguarded bracketed fallback, or ``"head_wave"`` for the
-        closed-form head wave, which has ``q`` infinite.
+        the safeguarded bracketed fallback, ``"head_wave"`` for the
+        closed-form head wave, which has ``q`` infinite, or ``"none"`` where
+        no ray exists.
     iterations : int
         Number of quadratic Newton updates attempted.
     fallback_iterations : int
@@ -459,8 +464,9 @@ class SolveDiagnostics:
         ``1 / (sqrt(1 + q**2) * (sqrt(1 + q**2) + q))``, which keeps full
         precision as the margin approaches zero.
     failure_reason : str or None
-        Reserved for a solve without a numerical certificate.  Failed solves
-        raise instead, so returned diagnostics always have *None*.
+        Why no ray exists, or *None*.  An S wave does not cross a layer
+        without S velocity, such as a fluid.  The numerical fields are then
+        NaN.  Failed solves of an existing ray raise instead.
     """
 
     converged: bool
@@ -518,6 +524,9 @@ class RayResult:
         requested.  Row 0 is the source and row 1 the receiver; column 0 is
         the curvature in the ray plane and column 1 the curvature across
         it.  At each endpoint the wave comes from the other endpoint.
+    failure_reason : str or None
+        Why no ray exists, or *None* for a ray.  Where no ray exists, the
+        outputs are NaN and the ray path is empty.
     """
 
     travel_time: float
@@ -532,6 +541,7 @@ class RayResult:
     doffset_dray_parameter: float | None = None
     endpoint_cosines: np.ndarray | None = None
     wavefront_curvatures: np.ndarray | None = None
+    failure_reason: str | None = None
 
 
 def _outgoing_wave(
@@ -565,6 +575,50 @@ def _endpoint_velocities(
     return (
         float(first_seg["v"][0 if first_down else -1]),
         float(last_seg["v"][-1 if last_down else 0]) if outgoing is None else outgoing[0],
+    )
+
+
+def _no_ray(
+    reason: str,
+    ray_path: bool,
+    ray_parameter: bool,
+    tstar: bool,
+    spreading: bool,
+    trans_product: bool,
+    complex_product: bool,
+    diagnostics: bool,
+    doffset: bool,
+    cosines: bool,
+    curvatures: bool,
+) -> RayResult:
+    """Return the result of a path without a ray: NaN outputs and an empty path."""
+    return RayResult(
+        travel_time=np.nan,
+        ray_path=np.empty((0, 2)) if ray_path else None,
+        ray_parameter=np.nan if ray_parameter else None,
+        tstar=np.nan if tstar else None,
+        spreading=np.nan if spreading else None,
+        trans_product=np.nan if trans_product else None,
+        complex_coefficient_product=complex(np.nan, 0.0) if complex_product else None,
+        diagnostics=SolveDiagnostics(
+            converged=False,
+            method="none",
+            iterations=0,
+            initial_q=np.nan,
+            final_q=np.nan,
+            initial_ray_parameter=np.nan,
+            ray_parameter=np.nan,
+            signed_offset_residual=np.nan,
+            absolute_offset_residual=np.nan,
+            conditioning=np.nan,
+            criticality_margin=np.nan,
+            failure_reason=reason,
+        ) if diagnostics else None,
+        q=np.nan,
+        doffset_dray_parameter=np.nan if doffset else None,
+        endpoint_cosines=np.full(2, np.nan) if cosines else None,
+        wavefront_curvatures=np.full((2, 2), np.nan) if curvatures else None,
+        failure_reason=reason,
     )
 
 
@@ -713,13 +767,16 @@ def solve(
     Returns
     -------
     RayResult
-        The solved ray.  Outputs that were not requested are *None*.
+        The solved ray.  Outputs that were not requested are *None*.  Where
+        no ray exists, the outputs are NaN, the ray path is empty and
+        ``failure_reason`` says why.
 
     Raises
     ------
     ValueError
-        If *requested* or *transcoef_method* is invalid, or if Q values or
-        densities required by a requested output are missing or invalid.
+        If *requested* or *transcoef_method* is invalid, if *epicentral_dist*
+        is negative or NaN, or if Q values or densities required by a
+        requested output are missing or invalid.
     RuntimeError
         If the root in *q* cannot be bracketed, or if the recomputed offset
         misses the tolerance.
@@ -742,6 +799,8 @@ def solve(
     interaction, :math:`v_e` and :math:`c_e` are those of the outgoing wave;
     if that wave is evanescent, the outputs with :math:`c_e` are NaN.
     """
+    if not epicentral_dist >= 0.0:
+        raise ValueError(f"epicentral_dist must not be negative or NaN, got {epicentral_dist}.")
     requested = _normalize_requested(requested)
     if requested is not None:
         return_ray_path = "rays" in requested
@@ -761,6 +820,20 @@ def solve(
     )
     if need_coefficients:
         transcoef_method = _normalize_transcoef_method(transcoef_method)
+    if np.any(np.asarray(v) == 0.0):
+        return _no_ray(
+            "No S wave crosses a layer without S velocity, such as a fluid.",
+            ray_path=return_ray_path,
+            ray_parameter=need_ray_parameter,
+            tstar=need_tstar,
+            spreading=need_spreading,
+            trans_product=need_trans_product,
+            complex_product=need_complex_coefficient_product,
+            diagnostics=need_diagnostics,
+            doffset=need_doffset_dray_parameter,
+            cosines=need_endpoint_cosines,
+            curvatures=need_wavefront_curvatures,
+        )
     if need_tstar or need_coefficients:
         _validate_dynamic_inputs(
             segments,
@@ -981,28 +1054,21 @@ def solve(
         else:
             raise RuntimeError("Could not bracket the transformed ray-parameter root.")
 
-        if need_diagnostics:
+        if f_hi == 0.0:
+            q = q_hi
+        else:
+            # The tiny xtol leaves the relative tolerance, also for a small root.
             q, fallback_result = opt.brentq(
                 _signed_residual,
                 0.0,
                 q_hi,
-                xtol=1e-14,
+                xtol=np.finfo(float).tiny,
                 rtol=4.0 * _FLOAT_EPS,
                 maxiter=200,
                 full_output=True,
                 disp=False,
             )
             fallback_iterations = int(fallback_result.iterations)
-        else:
-            q = opt.brentq(
-                _signed_residual,
-                0.0,
-                q_hi,
-                xtol=1e-14,
-                rtol=4.0 * _FLOAT_EPS,
-                maxiter=200,
-                disp=False,
-            )
 
     # 4. Convert to ray parameter
     p = p_from_q(q, vmax)
@@ -1058,7 +1124,7 @@ def solve(
         seg_v = seg["v"]
         
         # Amplitude stuff for this segment
-        seg_q = seg[q_factor_key(seg["phase"])]
+        seg_q = seg[q_factor_key(seg["phase"])] if need_tstar else None
         # Determine direction for Z update
         start_z = seg["start_z"]
         end_z = seg["end_z"]

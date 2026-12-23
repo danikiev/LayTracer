@@ -519,6 +519,7 @@ Test modules:
 - `test_solver.py` — Newton convergence, Snell's law, travel time accuracy
 - `test_amplitude.py` — Zoeppritz coefficients, energy-flux normalization, Brewster detection
 - `test_api.py` — multi-ray tracing interface
+- `test_model.py` — velocity model input and discretized gradient layers
 - `test_head_waves.py` — head waves and first arrivals against closed-form solutions
 - `test_wavefront.py` — ∂*X*/∂*p*, endpoint cosines and wavefront curvatures against exact answers
 - `test_sensitivity.py` — analytic traveltime and ray-parameter derivatives
@@ -561,6 +562,7 @@ LayTracer/
 │   ├── test_solver.py
 │   ├── test_amplitude.py
 │   ├── test_api.py
+│   ├── test_model.py
 │   ├── test_head_waves.py
 │   ├── test_wavefront.py
 │   ├── test_sensitivity.py
