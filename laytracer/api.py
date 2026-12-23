@@ -505,6 +505,34 @@ def _material_beyond_interaction(
     }
 
 
+def _listed_interactions(
+    source_depth: float,
+    receiver_depth: float,
+    refl_list: list[tuple[float, str]],
+    refr_list: list[tuple[float, str]],
+) -> tuple[Interaction, ...]:
+    """Return the ordered interactions of the reflection and refraction lists for one pair.
+
+    The path meets the reflection points in the order of their list.  A
+    refraction point acts wherever the path crosses its depth, and is left out
+    for a pair whose path does not cross it.
+    """
+    interactions: list[Interaction] = []
+    start = source_depth
+    for target, outgoing_phase in [*refl_list, (receiver_depth, None)]:
+        top, bottom = min(start, target) + 1e-9, max(start, target) - 1e-9
+        crossed = sorted(
+            (point for point in refr_list if top < point[0] < bottom),
+            key=lambda point: point[0],
+            reverse=target < start,
+        )
+        interactions += [Interaction(depth, "transmit", phase) for depth, phase in crossed]
+        if outgoing_phase is not None:
+            interactions.append(Interaction(target, "reflect", outgoing_phase))
+        start = target
+    return tuple(interactions)
+
+
 def _compile_ordered_itinerary(
     ma: ModelArrays,
     source_depth: float,
@@ -732,7 +760,10 @@ def _trace_one(
     dx, dy = rx - sx, ry - sy
     epic = np.sqrt(dx * dx + dy * dy)
 
-    if not refl_list and not refr_list and not ordered_interactions:
+    if refl_list or refr_list:
+        ordered_interactions = _listed_interactions(sz, rz, refl_list, refr_list)
+
+    if not ordered_interactions:
         stack = build_layer_stack(ma, sz, rz)
         vel = stack.v(velocity_key(source_phase))
 
@@ -921,166 +952,14 @@ def _trace_one(
             need_wavefront_curvatures=need_wavefront_curvatures,
         ), None)
 
-    if ordered_interactions:
-        ray_segments, inter_meta = _compile_ordered_itinerary(
-            ma, sz, rz, source_phase, ordered_interactions
-        )
-        if not ray_segments:
-            raise ValueError("The itinerary does not contain a finite-length path.")
+    ray_segments, inter_meta = _compile_ordered_itinerary(
+        ma, sz, rz, source_phase, ordered_interactions
+    )
+    if not ray_segments:
+        raise ValueError("The itinerary does not contain a finite-length path.")
 
-        all_h = np.concatenate([segment["h"] for segment in ray_segments])
-        all_v = np.concatenate([segment["v"] for segment in ray_segments])
-        res = solve(
-            h=all_h,
-            v=all_v,
-            segments=ray_segments,
-            interactions=inter_meta,
-            epicentral_dist=epic,
-            z_src=sz,
-            z_rcv=rz,
-            return_ray_path=need_rays,
-            need_ray_parameter=need_ray_parameters or need_sensitivities,
-            need_tstar=need_tstar,
-            need_spreading=need_spreading,
-            need_trans_product=need_trans_product,
-            need_complex_coefficient_product=need_complex_coefficient_product,
-            need_diagnostics=need_diagnostics,
-            transcoef_method=transcoef_method,
-            tol=tol,
-            max_iter=max_iter,
-            need_doffset_dray_parameter=need_doffset_dray_parameter,
-            need_endpoint_cosines=need_endpoint_cosines,
-            need_wavefront_curvatures=need_wavefront_curvatures,
-        )
-        ray3d = _project_ray_to_3d(res.ray_path, sx, sy, dx, dy, epic)
-        sensitivity = (
-            compute_ray_sensitivity(
-                ma, src, rcv, source_phase, ray_segments, res.ray_parameter, q=res.q
-            )
-            if need_sensitivities else None
-        )
-        return _result((
-            res.travel_time,
-            ray3d,
-            res.ray_parameter,
-            res.tstar,
-            res.spreading,
-            res.trans_product,
-            res.complex_coefficient_product,
-            res.diagnostics,
-            sensitivity,
-            res.doffset_dray_parameter,
-            res.endpoint_cosines,
-            res.wavefront_curvatures,
-        ), res.q)
-
-    ray_segments = []
-    curr_z = sz
-    curr_ph = source_phase
-    directional_targets = [(z, ph) for z, ph in refl_list]
-    itinerary_points = directional_targets + [(rz, None)]
-    inter_meta = []
-
-    for target_z, target_ph_after_turn in itinerary_points:
-        going_down = target_z >= curr_z
-
-        relevant_refr = []
-        for r_z, r_ph in refr_list:
-            if going_down:
-                if curr_z < r_z < target_z:
-                    relevant_refr.append((r_z, r_ph))
-            else:
-                if target_z < r_z < curr_z:
-                    relevant_refr.append((r_z, r_ph))
-
-        if going_down:
-            relevant_refr.sort(key=lambda x: x[0])
-        else:
-            relevant_refr.sort(key=lambda x: x[0], reverse=True)
-
-        sub_targets = relevant_refr + [(target_z, target_ph_after_turn)]
-
-        for sub_z, sub_out_phase in sub_targets:
-            stack = build_layer_stack(ma, curr_z, sub_z)
-            vel = stack.v(velocity_key(curr_ph))
-            valid_mask = stack.h > 1e-9
-
-            if np.any(valid_mask):
-                ray_segments.append({
-                    "h": stack.h[valid_mask],
-                    "v": vel[valid_mask],
-                    "vp": stack.vp[valid_mask],
-                    "vs": stack.vs[valid_mask],
-                    "rho": stack.rho[valid_mask] if stack.rho is not None else None,
-                    "qp": stack.qp[valid_mask] if stack.qp is not None else None,
-                    "qs": stack.qs[valid_mask] if stack.qs is not None else None,
-                    "phase": curr_ph,
-                    "start_z": curr_z,
-                    "end_z": sub_z,
-                })
-
-            is_major_turn = (sub_z == target_z) and (target_ph_after_turn is not None or target_z == rz)
-
-            if is_major_turn:
-                if target_ph_after_turn is not None:
-                    props_beyond = _material_beyond_interaction(ma, sub_z, going_down)
-                    seg_idx = len(ray_segments) - 1
-                    if seg_idx < 0:
-                        raise ValueError(f"Cannot reflect at the starting depth {sub_z} immediately.")
-
-                    inter_meta.append({
-                        "type": "reflection",
-                        "depth": sub_z,
-                        "in_phase": curr_ph,
-                        "out_phase": target_ph_after_turn,
-                        "seg_idx": seg_idx,
-                        "vp_beyond": props_beyond["vp"],
-                        "vs_beyond": props_beyond["vs"],
-                        "rho_beyond": props_beyond["rho"],
-                    })
-                    curr_ph = target_ph_after_turn
-            else:
-                props_beyond = _material_beyond_interaction(ma, sub_z, going_down)
-                seg_idx = len(ray_segments) - 1
-                if seg_idx < 0:
-                    raise ValueError(f"Cannot refract at the starting depth {sub_z} immediately.")
-
-                inter_meta.append({
-                    "type": "refraction",
-                    "depth": sub_z,
-                    "in_phase": curr_ph,
-                    "out_phase": sub_out_phase,
-                    "seg_idx": seg_idx,
-                    "vp_beyond": props_beyond["vp"],
-                    "vs_beyond": props_beyond["vs"],
-                    "rho_beyond": props_beyond["rho"],
-                })
-                curr_ph = sub_out_phase
-
-            curr_z = sub_z
-
-    if len(ray_segments) == 0:
-        ray3d = np.array([[sx, sy, sz], [rx, ry, rz]]) if need_rays else None
-        is_same_point = epic < 1e-10 and abs(sz - rz) < 1e-10
-        return _result((
-            0.0 if is_same_point else np.nan,
-            ray3d,
-            np.nan if need_ray_parameters else None,
-            np.nan if need_tstar else None,
-            np.nan if need_spreading else None,
-            np.nan if need_trans_product else None,
-            np.nan + 0.0j if need_complex_coefficient_product else None,
-            None,
-            compute_ray_sensitivity(ma, src, rcv, source_phase, [], np.nan)
-            if need_sensitivities else None,
-            np.nan if need_doffset_dray_parameter else None,
-            np.full(2, np.nan) if need_endpoint_cosines else None,
-            np.full((2, 2), np.nan) if need_wavefront_curvatures else None,
-        ), None)
-
-    all_h = np.concatenate([s["h"] for s in ray_segments])
-    all_v = np.concatenate([s["v"] for s in ray_segments])
-
+    all_h = np.concatenate([segment["h"] for segment in ray_segments])
+    all_v = np.concatenate([segment["v"] for segment in ray_segments])
     res = solve(
         h=all_h,
         v=all_v,
@@ -1103,7 +982,6 @@ def _trace_one(
         need_endpoint_cosines=need_endpoint_cosines,
         need_wavefront_curvatures=need_wavefront_curvatures,
     )
-
     ray3d = _project_ray_to_3d(res.ray_path, sx, sy, dx, dy, epic)
     sensitivity = (
         compute_ray_sensitivity(
@@ -1433,9 +1311,11 @@ def trace_rays(
         provided, a dictionary of ``TraceResult`` objects keyed by
         canonical phase is returned.
     reflection : list of (depth, phase), optional
-        Reflection points as ``(depth, out_phase)`` tuples.
+        Reflection points as ``(depth, out_phase)`` tuples, in the order the
+        ray meets them.
     refraction : list of (depth, phase), optional
         Refraction / mode-conversion points as ``(depth, out_phase)`` tuples.
+        Each acts wherever the path of a pair crosses its depth.
     requested : sequence of str, optional
         Explicit set of requested outputs. Valid names are
         ``travel_times``, ``rays``, ``ray_parameters``, ``tstar``,
@@ -1486,6 +1366,10 @@ def trace_rays(
 
     Notes
     -----
+    The path must exist: a ``ValueError`` is raised if a pair cannot be
+    connected in the prescribed order, for example a receiver below the
+    reflector of a reflected wave from above.
+
     A head wave (``Interaction(depth, "head", phase)`` or a first arrival
     with ``branches >= 0``) has a closed-form time, :math:`p = 1/v_n` and
     path. Where it does not exist, its outputs are NaN and its ray path is
@@ -1578,7 +1462,8 @@ def trace_rays(
     refl_list = _normalize_interaction_phases(reflection)
     refr_list = _normalize_interaction_phases(refraction)
 
-    model_depths = velocity_df["Depth"].values
+    ma = ModelArrays.from_dataframe(velocity_df)
+    model_depths = ma.depths
     tol_depth = 1e-6
 
     def _validate_depths(interactions, name):
@@ -1587,11 +1472,11 @@ def trace_rays(
                 raise ValueError(
                     f"Invalid {name} depth {z}. Must match a model interface: {model_depths}"
                 )
-            if name == "reflection" and z < tol_depth:
+            if name == "reflection" and abs(z - model_depths[0]) < tol_depth:
                 raise ValueError(
-                    "Reflection at the surface (z=0.0) is not currently supported "
-                    "for physical amplitude calculations. Please use a shallow "
-                    "internal interface instead."
+                    f"Reflection at the surface (z={z}), the top of the model, is not "
+                    "currently supported for physical amplitude calculations. Please "
+                    "use a shallow internal interface instead."
                 )
             normalize_phase(ph)
 
@@ -1644,8 +1529,8 @@ def trace_rays(
     common = refl_z.intersection(refr_z)
     if common:
         raise ValueError(f"Cannot strictly reflect and refract at the same depth(s): {common}")
-
-    ma = ModelArrays.from_dataframe(velocity_df)
+    if len(refr_z) < len(refr_list):
+        raise ValueError("A refraction depth can be given only once.")
 
     common_kw = dict(
         ma=ma,

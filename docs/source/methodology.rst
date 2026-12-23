@@ -54,11 +54,16 @@ legs, so a layer crossed more than once contributes more than once to the
 offset and traveltime while retaining one physical model-parameter index.
 
 The legacy ``reflection`` and ``refraction`` tuple arguments compile to the
-same representation.  In that legacy spelling, ``refraction`` denotes a
-prescribed transmission or mode conversion, not a head wave.  Head waves have
+same representation for each source-receiver pair.  In that legacy spelling,
+``refraction`` denotes a prescribed transmission or mode conversion, not a
+head wave, and acts wherever the path crosses its depth.  Head waves have
 their own interaction kind, ``head``, described in the next section.  Apart
 from the first-arrival mode of that section, the solver does not perform
 branch discovery or automatic phase search.
+
+The path must exist.  If the endpoints cannot be connected in the prescribed
+order, LayTracer raises a ``ValueError``, for example for a receiver below the
+reflector of a wave that comes from above.
 
 ----
 

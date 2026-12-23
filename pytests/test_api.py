@@ -839,3 +839,84 @@ def test_verbose_reports_task_plan_and_progress(capsys):
     assert "Tracing 21 rays in 8 tasks of up to 4 rays" in out
     assert "100% done" in out
 
+
+ALL_OUTPUTS = sorted(TRACE_OUTPUTS)
+
+
+@pytest.mark.parametrize("above_reflector", [True, False])
+def test_reflection_list_rejects_a_receiver_behind_the_reflector(above_reflector):
+    """No reflected wave exists there, and the time of the direct wave is not returned."""
+    source, receiver = (500.0, 1500.0) if above_reflector else (1500.0, 500.0)
+    with pytest.raises(ValueError, match="not reachable"):
+        laytracer.trace_rays(
+            [0.0, 0.0, source], [800.0, 0.0, receiver], _simple_model(),
+            reflection=[(1000.0, "P")],
+        )
+    with pytest.raises(ValueError, match="not reachable"):
+        laytracer.trace_rays(
+            [0.0, 0.0, 500.0], [800.0, 0.0, 500.0], _simple_model(),
+            reflection=[(1000.0, "P"), (2000.0, "P")],
+        )
+
+
+def test_lists_give_the_itinerary_of_each_pair():
+    """A refraction depth acts at every crossing, and not for a pair that does not cross it."""
+    model = _simple_model()
+    source = [0.0, 0.0, 300.0]
+    receivers = np.array([[2500.0, 0.0, 400.0], [2500.0, 0.0, 1400.0]])
+    kw = dict(requested=ALL_OUTPUTS, verbose=False)
+    actual = laytracer.trace_rays(
+        source, receivers, model, reflection=[(2000.0, "P")], refraction=[(1000.0, "SV")], **kw
+    )
+    convert = laytracer.Interaction(1000.0, "transmit", "SV")
+    reflect = laytracer.Interaction(2000.0, "reflect", "P")
+    for index, interactions in enumerate(([convert, reflect, convert], [convert, reflect])):
+        expected = laytracer.trace_rays(
+            source, receivers[index], model, itinerary=laytracer.RayItinerary("P", interactions),
+            **kw,
+        )
+        for name in ("travel_times", "ray_parameters", "tstar", "spreading", "trans_product",
+                     "complex_coefficient_product", "wavefront_curvatures"):
+            np.testing.assert_array_equal(getattr(actual, name)[index], getattr(expected, name)[0])
+        np.testing.assert_array_equal(actual.rays[index], expected.rays[0])
+
+
+@pytest.mark.parametrize("z_rcv", [500.0, 700.0])
+def test_refraction_list_that_the_path_does_not_cross(z_rcv):
+    """The direct wave is returned, also between endpoints at one depth."""
+    source, receiver = [0.0, 0.0, 500.0], [900.0, 0.0, z_rcv]
+    kw = dict(requested=ALL_OUTPUTS, verbose=False)
+    actual = laytracer.trace_rays(
+        source, receiver, _simple_model(), refraction=[(1000.0, "SV")], **kw
+    )
+    expected = laytracer.trace_rays(source, receiver, _simple_model(), **kw)
+    for name in ("travel_times", "ray_parameters", "tstar", "spreading", "trans_product"):
+        np.testing.assert_array_equal(getattr(actual, name), getattr(expected, name))
+    assert actual.diagnostics[0] == expected.diagnostics[0]
+
+
+def test_reflector_at_or_above_depth_zero():
+    """Only the top of the model is the surface, wherever its depth is."""
+    model = _simple_model()
+    expected = laytracer.trace_rays(
+        [0.0, 0.0, 200.0], [600.0, 0.0, 300.0], model, reflection=[(1000.0, "P")]
+    )
+    for shift in (-1000.0, -5000.0):
+        moved = laytracer.trace_rays(
+            [0.0, 0.0, 200.0 + shift], [600.0, 0.0, 300.0 + shift],
+            model.assign(Depth=model["Depth"] + shift), reflection=[(1000.0 + shift, "P")],
+        )
+        assert moved.travel_times[0] == pytest.approx(expected.travel_times[0], rel=1e-12)
+    with pytest.raises(ValueError, match="top of the model"):
+        laytracer.trace_rays(
+            [0.0, 0.0, 700.0], [600.0, 0.0, 800.0], model.assign(Depth=model["Depth"] + 500.0),
+            reflection=[(500.0, "P")],
+        )
+
+
+def test_refraction_depth_given_twice():
+    with pytest.raises(ValueError, match="only once"):
+        laytracer.trace_rays(
+            [0.0, 0.0, 200.0], [600.0, 0.0, 1500.0], _simple_model(),
+            refraction=[(1000.0, "SV"), (1000.0, "P")],
+        )
