@@ -985,7 +985,8 @@ def _trace_one(
     ray3d = _project_ray_to_3d(res.ray_path, sx, sy, dx, dy, epic)
     sensitivity = (
         compute_ray_sensitivity(
-            ma, src, rcv, source_phase, ray_segments, res.ray_parameter, q=res.q
+            ma, src, rcv, source_phase, ray_segments, res.ray_parameter, q=res.q,
+            interactions=inter_meta,
         )
         if need_sensitivities else None
     )
@@ -1397,8 +1398,9 @@ def trace_rays(
     cosines and both curvatures equal to :math:`1/X`. A head wave has an
     infinite :math:`X_p` and :math:`\kappa_{\mathrm{in}} = 0`, because its
     front is a cone; an endpoint on its interface takes the velocity of the
-    layer on the side of the endpoints. The three outputs are NaN for
-    coincident endpoints.
+    layer on the side of the endpoints. A receiver on the interface of the
+    last interaction meets the outgoing wave there. The three outputs are NaN
+    for coincident endpoints.
 
     Above ``sequential_limit`` the source-receiver matrix is split into
     tiles of at most ``rays_per_chunk`` rays. Each task writes its rays into

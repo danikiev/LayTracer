@@ -841,6 +841,7 @@ def test_verbose_reports_task_plan_and_progress(capsys):
 
 
 ALL_OUTPUTS = sorted(TRACE_OUTPUTS)
+LAST_INTERACTIONS = [("reflect", "P"), ("reflect", "SV"), ("transmit", "P"), ("transmit", "SV")]
 
 
 @pytest.mark.parametrize("above_reflector", [True, False])
@@ -893,6 +894,49 @@ def test_refraction_list_that_the_path_does_not_cross(z_rcv):
     for name in ("travel_times", "ray_parameters", "tstar", "spreading", "trans_product"):
         np.testing.assert_array_equal(getattr(actual, name), getattr(expected, name))
     assert actual.diagnostics[0] == expected.diagnostics[0]
+
+
+@pytest.mark.parametrize("layers", [1, 2])
+@pytest.mark.parametrize("kind, out", LAST_INTERACTIONS)
+def test_receiver_on_the_interface_of_the_last_interaction(kind, out, layers):
+    """The wave at the receiver is the outgoing one, as for a receiver just beyond it."""
+    model = _simple_model()
+    if layers == 2:
+        extra = model.iloc[[0]].assign(Depth=400.0, Vp=3300.0, Vs=1700.0)
+        model = pd.concat([model.iloc[[0]], extra, model.iloc[1:]])
+    itinerary = laytracer.RayItinerary("P", [laytracer.Interaction(1000.0, kind, out)])
+    beyond = 1000.0 + (-1e-6 if kind == "reflect" else 1e-6)
+    on, off = (
+        laytracer.trace_rays(
+            [0.0, 0.0, 200.0], [600.0, 0.0, z], model, itinerary=itinerary, tol=1e-10,
+            requested=ALL_OUTPUTS,
+        )
+        for z in (1000.0, beyond)
+    )
+    assert abs(on.complex_coefficient_product[0]) < 0.99
+    for name in ("trans_product", "complex_coefficient_product", "spreading",
+                 "endpoint_cosines", "wavefront_curvatures", "doffset_dray_parameter"):
+        np.testing.assert_allclose(getattr(on, name), getattr(off, name), rtol=1e-5)
+    record, expected = on.sensitivities[0], off.sensitivities[0]
+    np.testing.assert_array_equal(record.interface_indices, expected.interface_indices)
+    for name in ("dtravel_time_dreceiver", "dray_parameter_dreceiver", "dtravel_time_dsource",
+                 "dtravel_time_dinterface_depths", "dray_parameter_dinterface_depths"):
+        np.testing.assert_allclose(
+            getattr(record, name), getattr(expected, name), rtol=1e-5, atol=1e-18
+        )
+
+
+def test_evanescent_wave_at_a_receiver_on_the_last_interaction():
+    """Beyond the critical angle, the transmitted wave has no cosine and no derivatives."""
+    itinerary = laytracer.RayItinerary("P", [laytracer.Interaction(1000.0, "transmit", "P")])
+    result = laytracer.trace_rays(
+        [0.0, 0.0, 200.0], [4000.0, 0.0, 1000.0], _simple_model(), itinerary=itinerary,
+        requested=ALL_OUTPUTS,
+    )
+    assert result.travel_times[0] == pytest.approx(np.hypot(4000.0, 800.0) / 3000.0)
+    assert np.isfinite(result.endpoint_cosines[0, 0]) and np.isnan(result.endpoint_cosines[0, 1])
+    assert np.isnan(result.spreading[0])
+    assert not result.sensitivities[0].valid and "evanescent" in result.sensitivities[0].reason
 
 
 def test_reflector_at_or_above_depth_zero():

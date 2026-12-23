@@ -393,7 +393,9 @@ derivatives for :math:`V_P` and :math:`V_S` in each physical layer.  Thus a
 multiple that crosses one layer several times contributes to that layer's
 single model parameter rather than creating duplicate columns.  Signed
 incidence coefficients map thickness derivatives to interface-depth
-derivatives.  Endpoint derivatives are returned for source and receiver
+derivatives.  The two ends of the ray move with the source and the receiver,
+not with an interface that happens to lie at their depth.  Endpoint
+derivatives are returned for source and receiver
 ``x``, ``y``, and ``z`` coordinates, together with derivatives of the physical
 ray parameter :math:`p`.  Calculating the derivatives in :math:`p` avoids
 introducing an artificial discontinuity when the identity of the fastest
@@ -615,6 +617,9 @@ Special cases:
   :math:`\kappa_{\mathrm{in}} = 0`, because the front of a head wave is a
   cone.  An endpoint on the interface takes the velocity of the layer on the
   side of the endpoints.
+- **Receiver on the interface of the last interaction:** the wave at the
+  receiver is the outgoing one, with its velocity and cosine.  The spreading,
+  the coefficient product and the derivatives belong to the same wave.
 - **Coincident endpoints:** the three outputs are NaN.
 
 For every ray except a head wave, each leg adds

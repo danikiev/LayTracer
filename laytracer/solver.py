@@ -17,7 +17,7 @@ from dataclasses import dataclass
 import numpy as np
 import scipy.optimize as opt
 
-from .model import normalize_phase, q_factor_key
+from .model import normalize_phase, q_factor_key, velocity_key
 
 _FLOAT_EPS = np.finfo(float).eps
 
@@ -534,15 +534,37 @@ class RayResult:
     wavefront_curvatures: np.ndarray | None = None
 
 
-def _endpoint_velocities(segments: list[dict]) -> tuple[float, float]:
+def _outgoing_wave(
+    segments: list[dict], interactions: list[dict],
+) -> tuple[float, float] | None:
+    """Return the velocity and the direction of the wave at a receiver on the last interaction.
+
+    A receiver on the interface of the last interaction has no leg after it,
+    but the wave there is the outgoing one.  The direction is +1 downward and
+    -1 upward.  Returns *None* if the path ends with a leg.
+    """
+    if not interactions or int(interactions[-1]["seg_idx"]) != len(segments) - 1:
+        return None
+    inter, seg = interactions[-1], segments[-1]
+    going_down = seg["end_z"] >= seg["start_z"]
+    key = velocity_key(inter["out_phase"]).lower()
+    if inter["type"] == "reflection":
+        return float(seg[key][-1 if going_down else 0]), -1.0 if going_down else 1.0
+    return float(inter[f"{key}_beyond"]), 1.0 if going_down else -1.0
+
+
+def _endpoint_velocities(
+    segments: list[dict], interactions: list[dict],
+) -> tuple[float, float]:
     """Return the phase velocities of the path at the source and at the receiver."""
     first_seg = segments[0]
     last_seg = segments[-1]
     first_down = first_seg["end_z"] >= first_seg["start_z"]
     last_down = last_seg["end_z"] >= last_seg["start_z"]
+    outgoing = _outgoing_wave(segments, interactions)
     return (
         float(first_seg["v"][0 if first_down else -1]),
-        float(last_seg["v"][-1 if last_down else 0]),
+        float(last_seg["v"][-1 if last_down else 0]) if outgoing is None else outgoing[0],
     )
 
 
@@ -636,7 +658,9 @@ def solve(
         Dict keys: 'type', 'depth', 'in_phase', 'out_phase', 'seg_idx'.
         Interface coefficients also use 'vp_beyond', 'vs_beyond' and
         'rho_beyond'.  An interaction occurs at the end of the segment
-        given by 'seg_idx'.
+        given by 'seg_idx'.  At a receiver on the interface of the last
+        interaction, the spreading and the wavefront outputs use the
+        velocities of the outgoing wave from the same keys.
     epicentral_dist : float
         Horizontal source-receiver distance :math:`X_R` (m).
     z_src, z_rcv : float
@@ -714,7 +738,9 @@ def solve(
     in the ray plane and across it.  :math:`X_p` and the cosines are
     evaluated from *q*, without cancellation near grazing incidence.  A
     vertical ray has :math:`X_p = \sum_k h_k v_k`, and both curvatures equal
-    :math:`v_e / X_p`.
+    :math:`v_e / X_p`.  At a receiver on the interface of the last
+    interaction, :math:`v_e` and :math:`c_e` are those of the outgoing wave;
+    if that wave is evanescent, the outputs with :math:`c_e` are NaN.
     """
     requested = _normalize_requested(requested)
     if requested is not None:
@@ -814,7 +840,7 @@ def solve(
         if need_wavefront:
             # p -> 0 limits: X_p = sum(h_k * v_k), and p * v_e / X -> v_e / X_p.
             dXdp_val = float(np.sum(h * v))
-            v_ends = np.array(_endpoint_velocities(segments))
+            v_ends = np.array(_endpoint_velocities(segments, interactions))
             cosines_val = np.ones(2)
             curvatures_val = np.column_stack((v_ends / dXdp_val, v_ends / dXdp_val))
 
@@ -848,7 +874,7 @@ def solve(
         )
 
     # -- Same-layer (direct line) --
-    if N == 1:
+    if N == 1 and not interactions:
         # Simple straight line in one uniform block
         # dZ is total vertical distance traversed
         dz = np.sum(h) 
@@ -1118,10 +1144,12 @@ def solve(
         dqdp = vmax * root_q ** 3
         dXdp = dXdq * dqdp
 
-        v_sourceside, v_receiverside = _endpoint_velocities(segments)
+        v_sourceside, v_receiverside = _endpoint_velocities(segments, interactions)
 
         cos_is = math.sqrt(1.0 + (1.0 - (v_sourceside / vmax) ** 2) * q * q) / root_q
-        cos_ir = math.sqrt(1.0 + (1.0 - (v_receiverside / vmax) ** 2) * q * q) / root_q
+        # Negative for an outgoing wave that is evanescent.
+        square_ir = 1.0 + (1.0 - (v_receiverside / vmax) ** 2) * q * q
+        cos_ir = math.sqrt(square_ir) / root_q if square_ir >= 0.0 else math.nan
 
         if need_spreading and abs(dXdp) > 0:
             # Relative geometrical spreading (Cerveny, 2001). For an almost

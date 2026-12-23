@@ -681,3 +681,24 @@ class TestSolve:
         margin = res.diagnostics.criticality_margin
         assert margin > 0.0
         assert margin == pytest.approx(_margin_reference(offset, dz), rel=1e-13, abs=0.0)
+
+    def test_single_leg_that_ends_at_an_interaction(self):
+        """The coefficient of an interaction at the end of a path with one leg counts."""
+        segment = {
+            "h": np.array([800.0]), "v": np.array([3000.0]), "vp": np.array([3000.0]),
+            "vs": np.array([1700.0]), "rho": np.array([2300.0]),
+            "phase": "P", "start_z": 200.0, "end_z": 1000.0,
+        }
+        reflection = {
+            "type": "reflection", "depth": 1000.0, "in_phase": "P", "out_phase": "P",
+            "seg_idx": 0, "vp_beyond": 4500.0, "vs_beyond": 2600.0, "rho_beyond": 2600.0,
+        }
+        result = laytracer.solve(
+            segment["h"], segment["v"], [segment], [reflection], 600.0, 200.0, 1000.0,
+            requested={"travel_times", "ray_parameters", "complex_coefficient_product"},
+        )
+        assert result.travel_time == pytest.approx(1000.0 / 3000.0, rel=1e-12)
+        expected = laytracer.psv_rt_coefficients(
+            result.ray_parameter, 3000.0, 1700.0, 2300.0, 4500.0, 2600.0, 2600.0
+        )["Rpp"]
+        assert result.complex_coefficient_product == pytest.approx(complex(expected), rel=1e-12)

@@ -268,3 +268,66 @@ def test_chunked_sensitivities_keep_source_major_order():
             -distance / 2000.0**2, rel=1e-12
         )
         assert result.diagnostics[flat_index].converged
+
+
+def _interface_shift(model, row, step, source, receiver, **kwargs):
+    """Time change per metre if only the interface in *row* moves by *step*."""
+    moved = model.copy()
+    moved.loc[row, "Depth"] += step
+    times = [
+        _trace(source, receiver, m, requested={"travel_times"}, **kwargs).travel_times[0]
+        for m in (model, moved)
+    ]
+    return (times[1] - times[0]) / step
+
+
+THREE_LAYERS = pd.DataFrame({
+    "Depth": [0.0, 1000.0, 2000.0],
+    "Vp": [2000.0, 3000.0, 4000.0],
+    "Vs": [1100.0, 1700.0, 2300.0],
+})
+
+
+@pytest.mark.parametrize("z_src, z_rcv, step", [
+    (300.0, 1000.0, 0.01),       # the path ends above the interface at 1000 m
+    (1700.0, 1000.0, -0.01),     # the path ends below it
+    (1000.0, 300.0, 0.01),
+    (300.0, 2000.0, 0.01),       # crosses the interface at 1000 m, ends on the one at 2000 m
+])
+def test_interface_at_the_depth_of_an_endpoint(z_src, z_rcv, step):
+    """The end of the ray moves with the endpoint, not with the interface."""
+    source, receiver = [0.0, 0.0, z_src], [400.0, 0.0, z_rcv]
+    record = _trace(
+        source, receiver, THREE_LAYERS, requested={"travel_times", "sensitivities"}
+    ).sensitivities[0]
+    derivatives = dict(zip(record.interface_indices, record.dtravel_time_dinterface_depths))
+    for row in (1, 2):
+        expected = _interface_shift(THREE_LAYERS, row, step, source, receiver)
+        assert derivatives.get(row, 0.0) == pytest.approx(expected, rel=1e-4, abs=1e-12)
+
+
+def test_rows_with_one_depth_share_the_derivative():
+    """The derivatives of the rows at a repeated depth add up to that of moving them together."""
+    def trace(depth):
+        model = pd.DataFrame({
+            "Depth": [0.0, depth, depth], "Vp": [2000.0, 2500.0, 3000.0],
+            "Vs": [1100.0, 1400.0, 1700.0],
+        })
+        return _trace([0.0, 0.0, 300.0], [900.0, 0.0, 1700.0], model,
+                      requested={"travel_times", "sensitivities"})
+
+    change = laytracer.linearized_ray_change(
+        trace(1000.0).sensitivities[0], delta_interface_depths=[0.0, 1.0, 1.0]
+    )
+    expected = 0.5 * (trace(1001.0).travel_times[0] - trace(999.0).travel_times[0])
+    assert change.delta_travel_time == pytest.approx(expected, rel=1e-4)
+
+
+def test_first_row_of_the_model_is_no_interface():
+    """A ray across the top of the model has one leg in the first layer."""
+    record = _trace(
+        [0.0, 0.0, -200.0], [600.0, 0.0, 500.0], THREE_LAYERS,
+        requested={"travel_times", "sensitivities"},
+    ).sensitivities[0]
+    assert record.interface_indices.size == 0
+    assert record.dtravel_time_dvp[0] == pytest.approx(-np.hypot(600.0, 700.0) / 2000.0**2)

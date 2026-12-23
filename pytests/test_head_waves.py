@@ -479,3 +479,26 @@ def test_head_wave_validation():
             [[0.0, 0.0, 100.0]], [[3000.0, 0.0, 100.0]], model, source_max_distance=None,
             receiver_max_distance=None, itinerary=_head(500.0), verbose=False,
         )
+
+
+@pytest.mark.parametrize("end", ["source", "receiver"])
+def test_head_wave_with_an_endpoint_on_another_interface(end):
+    """That interface moves the leg of the other endpoint only."""
+    model = _model_with_layers()
+    row = 1
+    depth = model["Depth"][row]
+    points = {"source": [0.0, 0.0, 0.0], "receiver": [9000.0, 0.0, 0.0]}
+    points[end][2] = depth
+    itinerary = _head(model["Depth"].iloc[-1])
+
+    def trace(m):
+        return _trace(points["source"], points["receiver"], m, itinerary=itinerary,
+                      requested={"travel_times", "sensitivities"})
+
+    result = trace(model)
+    record = result.sensitivities[0]
+    moved = model.copy()
+    moved.loc[row, "Depth"] -= 0.01          # the endpoint stays below the interface
+    expected = (result.travel_times[0] - trace(moved).travel_times[0]) / 0.01
+    derivative = dict(zip(record.interface_indices, record.dtravel_time_dinterface_depths))[row]
+    assert derivative == pytest.approx(expected, rel=1e-6)
