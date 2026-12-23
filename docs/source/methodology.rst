@@ -1173,6 +1173,12 @@ The last two cases start where a branch of the direct wave ends, with the
 ray that turns at the interface.  Their :math:`T(X)` continues that branch
 as a straight line.
 
+The interface can also lie between the endpoints, if :math:`v_i` is the
+largest velocity on the way from one to the other.  The ray without a turning
+point is then horizontal at the interface when it reaches its largest offset
+:math:`X_\infty = X_{\mathrm{crit}}`, and the wave along the interface
+continues it.
+
 LayTracer traces these waves as head waves, with
 ``Interaction(depth, "head", phase)`` or ``first_arrival=True``.  The
 interaction raises a ``ValueError`` where the velocity on the side with
@@ -1196,9 +1202,10 @@ turning points needs a low-velocity channel: one ray parameter turns a ray
 both above the endpoints, in a layer with a negative gradient, and below
 them, in a layer with a positive gradient.  The ray then bounces between
 the two.  For a pair in such a channel, ``channel`` in the diagnostics is
-True, and ``first_arrival=True`` gives a ``UserWarning``, because a ray with
-more turning points can arrive before the first arrival that LayTracer
-returns.
+True.  A ray with more turning points is never the first arrival.  A path
+that runs along the level of its first turning point, and from there to the
+receiver, has the same ray parameter and offset, but fewer legs.  Each leg
+adds a positive :math:`\tau` to the time, so this path is earlier.
 
 Sensitivities
 -------------

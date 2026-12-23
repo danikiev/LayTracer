@@ -1013,6 +1013,7 @@ def compute_head_wave_sensitivity(
     side_layer: int,
     glide_velocity: float | None = None,
     above: bool | None = None,
+    between: bool = False,
 ) -> RaySensitivity:
     r"""Differentiate one head wave at fixed horizontal offset.
 
@@ -1047,7 +1048,8 @@ def compute_head_wave_sensitivity(
     of its legs; its legs and the wave then share its derivatives.  At an
     interface without a velocity jump, the wave runs in the layer beyond
     it, and the derivatives with respect to the two velocity lines at the
-    interface are one-sided.
+    interface are one-sided.  With *between*, the interface lies between the
+    endpoints, and each leg ends in the layer on its own side.
     """
     source = np.asarray(source, dtype=np.float64)
     receiver = np.asarray(receiver, dtype=np.float64)
@@ -1061,6 +1063,10 @@ def compute_head_wave_sensitivity(
         side = 1.0 if glide_layer == interface_index else -1.0
     else:
         side = 1.0 if above else -1.0
+    side_source = side_receiver = side
+    if between:
+        side_source = 1.0 if source[2] < depth else -1.0
+        side_receiver = -side_source
 
     def _legs(z_start, z_end):
         segment = {"start_z": z_start, "end_z": z_end, "phase": phase}
@@ -1136,6 +1142,9 @@ def compute_head_wave_sensitivity(
             sign * eta_start, sign * eta_end_legs, -J0, -J0, starts=(0, len(source_legs)),
         )
         dtime_by_row = dict(zip(rows, dtime_rows))
+        eta_interface = (eta_end, eta_end)
+        if between:
+            eta_interface = (eta_end_legs[len(source_legs) - 1], eta_start[len(source_legs)])
         # The head interface: both legs reach it, and it moves the velocity
         # line of the layer below it.  A wave in the layer above it runs at
         # the velocity of that layer at the interface: v_n grows with the
@@ -1146,11 +1155,14 @@ def compute_head_wave_sensitivity(
             glide_gradient = float(glide_gradients[glide_layer])
         dtime_glide = glide_length * glide_gradient / v_n**2
         dtime_by_row[interface_index] = (
-            dtime_by_row.get(interface_index, 0.0) + 2.0 * side * eta_end - dtime_glide
+            dtime_by_row.get(interface_index, 0.0) - dtime_glide
+            + float(side_source * eta_interface[0] + side_receiver * eta_interface[1])
         )
         dparameter_by_row = {interface_index: -glide_gradient / v_n**2}
-        if glide_gradient != 0.0 and glide_layer in dtime_by_row:
-            dtime_by_row[glide_layer] += dtime_glide
+        # The first row is no interface.  No leg gives the row of the layer top
+        # if the wave runs beyond the interface, or if both endpoints are on it.
+        if glide_gradient != 0.0 and glide_layer >= 1:
+            dtime_by_row[glide_layer] = dtime_by_row.get(glide_layer, 0.0) + dtime_glide
             dparameter_by_row[glide_layer] = glide_gradient / v_n**2
         source_eta = eta_start[0] if source_legs else eta_end
         receiver_eta = eta_end_legs[-1] if receiver_legs else eta_end
@@ -1185,8 +1197,8 @@ def compute_head_wave_sensitivity(
         interface_indices=np.asarray(interface_indices, dtype=np.int64),
         dtravel_time_dinterface_depths=np.asarray(dtime_interfaces, dtype=np.float64),
         dray_parameter_dinterface_depths=np.asarray(dparameter_interfaces, dtype=np.float64),
-        dtravel_time_dsource=np.array([-p * ux, -p * uy, -side * source_eta]),
-        dtravel_time_dreceiver=np.array([p * ux, p * uy, -side * receiver_eta]),
+        dtravel_time_dsource=np.array([-p * ux, -p * uy, -side_source * source_eta]),
+        dtravel_time_dreceiver=np.array([p * ux, p * uy, -side_receiver * receiver_eta]),
         dray_parameter_dsource=np.zeros(3),
         dray_parameter_dreceiver=np.zeros(3),
         ray_parameter=p,

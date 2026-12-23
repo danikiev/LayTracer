@@ -1252,13 +1252,14 @@ def _trace_one(
         distance = np.abs(ma.depths[1:] - ordered_interactions[0].depth)
         rows = 1 + np.flatnonzero(distance == distance.min())
         glide_velocity = above = None
+        between = False
         if ma.has_gradients:
             waves = interface_waves(ma, sz, rz, source_phase, epic, rows=rows)
             wave = min(waves, key=lambda candidate: candidate.time, default=None)
             row, glide_layer = int(rows[0]), None
             if wave is not None:
                 row, glide_layer = wave.row, wave.glide_layer
-                glide_velocity, above = wave.velocity, wave.above
+                glide_velocity, above, between = wave.velocity, wave.above, wave.between
         else:
             velocities = ma.vp if source_phase == "P" else ma.vs
             times, glide_layers = _head_wave_times(ma.depths, velocities, sz, rz, epic)
@@ -1273,6 +1274,7 @@ def _trace_one(
             glide_layer=glide_layer,
             glide_velocity=glide_velocity,
             above=above,
+            between=between,
             need_rays=need_rays,
             need_ray_parameters=need_ray_parameters,
             need_tstar=need_tstar,
@@ -1361,6 +1363,7 @@ def _trace_head_wave(
     need_endpoint_directions: bool = False,
     glide_velocity: float | None = None,
     above: bool | None = None,
+    between: bool = False,
 ) -> tuple:
     """Trace the head wave along the interface in row *interface_index*.
 
@@ -1370,7 +1373,8 @@ def _trace_head_wave(
     with velocity gradients, *glide_velocity* is the velocity of the wave
     along the interface and *above* whether the endpoints lie above it (see
     :func:`~laytracer.turning.interface_waves`); by default, the wave runs
-    at the velocity of *glide_layer*, beyond the interface.
+    at the velocity of *glide_layer*, beyond the interface.  With *between*,
+    the interface lies between the endpoints.
     """
     if glide_layer is None:
         return (
@@ -1445,7 +1449,7 @@ def _trace_head_wave(
     sensitivity = (
         compute_head_wave_sensitivity(
             ma, src, rcv, source_phase, interface_index, glide_layer, side_layer,
-            glide_velocity=glide_velocity, above=above,
+            glide_velocity=glide_velocity, above=above, between=between,
         )
         if need_sensitivities else None
     )
@@ -1543,6 +1547,7 @@ def _trace_first_arrival(
             glide_layer=wave.glide_layer,
             glide_velocity=wave.velocity,
             above=wave.above,
+            between=wave.between,
             **flags,
         )
         if head[7] is not None and direct_channel(ma, sz, rz, source_phase):
@@ -1671,18 +1676,15 @@ def _check_gradient_restrictions(
     ma: ModelArrays,
     source_phases: tuple[str, ...],
     ordered_interactions: tuple[Interaction, ...] | None,
-    first_arrival: bool,
     source_depths: np.ndarray,
     receiver_depths: np.ndarray,
 ) -> None:
-    """Reject the head waves that cannot be traced, and warn about channels.
+    """Reject the head waves that cannot be traced.
 
     A wave along an interface runs on the side that has the larger velocity
     at the interface (see :func:`~laytracer.turning.interface_glide`).  It
     is rejected where the velocity on that side increases away from the
-    interface, for the sides of the interface that the pairs use.  With
-    *first_arrival*, a warning is given if a pair lies in a low-velocity
-    channel, where a ray with more than one turning point can arrive first.
+    interface, for the sides of the interface that the pairs use.
     """
     tolerance = 1e-9
     for interaction in ordered_interactions or ():
@@ -1702,19 +1704,6 @@ def _check_gradient_restrictions(
                     "velocity increases away from the interface. Rays that turn there "
                     "arrive earlier at every offset."
                 )
-    if first_arrival:
-        pairs = {
-            (min(a, b), max(a, b))
-            for a in np.unique(source_depths) for b in np.unique(receiver_depths)
-        }
-        if any(direct_channel(ma, a, b, phase) for phase in source_phases for a, b in pairs):
-            warnings.warn(
-                "A source-receiver pair lies in a low-velocity channel. A ray with more "
-                "than one turning point, which LayTracer does not trace, can arrive "
-                "before the first arrival it returns.",
-                UserWarning,
-                stacklevel=3,
-            )
 
 
 def _origin(dip: LayerDip) -> np.ndarray:
@@ -1940,7 +1929,9 @@ def trace_rays(
     beyond it if the velocity has no jump. This is a head wave, a wave along
     an interface without a velocity jump, or a wave along the largest
     velocity of a gradient layer next to a slower layer. Its legs can cross
-    layers with a gradient, but they stay slower than :math:`v_i`.
+    layers with a gradient, but they stay slower than :math:`v_i`. The
+    interface can also lie between the endpoints, if :math:`v_i` is the
+    largest velocity between them.
     ``Interaction(depth, "head", phase)`` and ``first_arrival=True`` trace
     these waves as head waves. ``Interaction(depth, "head", phase)`` raises
     a ``ValueError`` where the velocity on the side with :math:`v_i`
@@ -1948,8 +1939,8 @@ def trace_rays(
     at every offset. LayTracer traces rays with at most one turning point.
     For a pair in a low-velocity channel, where one ray parameter turns a
     ray both above and below the endpoints, ``channel`` in the diagnostics
-    is True, and ``first_arrival=True`` warns that a ray with more turning
-    points can arrive earlier.
+    is True. The rays with more turning points are later arrivals, never the
+    first.
 
     A head wave (``Interaction(depth, "head", phase)`` or a first arrival
     with ``branches >= 0``) has a closed-form time, :math:`p = 1/v_n` and
@@ -2174,7 +2165,7 @@ def trace_rays(
     ma = ModelArrays.from_dataframe(velocity_df)
     if ma.has_gradients:
         _check_gradient_restrictions(
-            ma, source_phases, ordered_interactions, first_arrival,
+            ma, source_phases, ordered_interactions,
             sources[:, 2], receivers[:, 2],
         )
 

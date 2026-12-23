@@ -342,7 +342,7 @@ shifts the phase of the amplitude by 90 degrees. ``branch_edge_distance`` in the
 diagnostics is the offset distance to the nearest edge of a branch, where the
 amplitudes of ray theory are not accurate. LayTracer traces rays with at most
 one turning point: for a pair in a low-velocity channel, ``channel`` in the
-diagnostics is True, and ``first_arrival=True`` gives a warning.
+diagnostics is True, and later arrivals with more turning points exist.
 
 ### Trace rays in parallel dipping layers
 

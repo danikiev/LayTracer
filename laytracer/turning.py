@@ -847,6 +847,9 @@ class InterfaceWave(NamedTuple):
         Velocity :math:`v_i` of the wave along the interface (m/s).
     above : bool
         Whether the endpoints lie above the interface.
+    between : bool
+        Whether the interface lies between the endpoints; *above* is then
+        True and has no meaning.
     """
 
     time: float
@@ -854,6 +857,7 @@ class InterfaceWave(NamedTuple):
     glide_layer: int
     velocity: float
     above: bool
+    between: bool = False
 
 
 def _velocity_line(ma: ModelArrays, phase: str) -> tuple[np.ndarray, np.ndarray]:
@@ -899,7 +903,8 @@ def _leg_pieces(velocity, gradient, depths, z, above):
     layer = _layer_index(z, depths)
     if above:
         k = np.arange(layer, n - 1)
-        top, bottom = np.maximum(z, depths[k]), depths[k + 1]
+        # The leg starts at z, also above the first row, where the first layer continues.
+        top, bottom = np.append(z, depths[k[1:]])[:len(k)], depths[k + 1]
     else:
         k = np.arange(1, layer + 1)
         top, bottom = depths[k], np.minimum(z, np.append(depths, np.inf)[k + 1])
@@ -922,9 +927,12 @@ def interface_waves(
 
     A wave runs along an interface on the side and at the velocity
     :math:`v_i` of :func:`interface_glide`, if both endpoints lie on one
-    side of the interface.  The legs from the endpoints to the interface
-    must stay slower than :math:`v_i`, and they can reach :math:`v_i` only
-    at the interface.  With the legs of
+    side of the interface, or if the interface lies between them and
+    :math:`v_i` is the largest velocity on the way.  The latter wave
+    continues the ray without a turning point beyond its largest offset,
+    where that ray is horizontal at the interface.  The legs from the
+    endpoints to the interface must stay slower than :math:`v_i`, and they
+    can reach :math:`v_i` only at the interface.  With the legs of
     :func:`~laytracer.solver._gradient_leg_times` at :math:`p = 1/v_i`,
 
     .. math::
@@ -947,11 +955,18 @@ def interface_waves(
     rows = range(1, len(depths)) if rows is None else rows
     roundoff = 64.0 * _FLOAT_EPS * max(X, 1.0)
     waves: dict[int, InterfaceWave] = {}
-    for above in (True, False):
-        legs = [_leg_pieces(velocity, gradient, depths, z, above) for z in ends]
+    for above, between in ((True, False), (False, False), (True, True)):
+        # Whether each endpoint lies above the interface.
+        sides = (ends[0] < ends[1], ends[0] > ends[1]) if between else (above, above)
+        if between and ends[0] == ends[1]:
+            continue
+        legs = [_leg_pieces(velocity, gradient, depths, z, side) for z, side in zip(ends, sides)]
         for j in rows:
             depth = depths[j]
-            if (max(ends) > depth + _DEPTH_TOL) if above else (min(ends) < depth - _DEPTH_TOL):
+            if between:
+                if not min(ends) < depth - _DEPTH_TOL or not max(ends) > depth + _DEPTH_TOL:
+                    continue
+            elif (max(ends) > depth + _DEPTH_TOL) if above else (min(ends) < depth - _DEPTH_TOL):
                 continue
             step = 1 if above else -1
             far = j if above else j - 1
@@ -963,18 +978,21 @@ def interface_waves(
             layer, v_i = glide
             if v_i <= 0.0:
                 continue
-            near = _layer_with_thickness(depths, far - step, -step)
             x_crit = tau = 0.0
-            for k, h, va, vb, g in legs:
-                on_leg = k < j if above else k >= j
+            for (k, h, va, vb, g), side in zip(legs, sides):
+                near = (
+                    _layer_with_thickness(depths, j - 1, -1) if side
+                    else _layer_with_thickness(depths, j, 1)
+                )
+                on_leg = k < j if side else k >= j
                 if not np.any(on_leg):
                     continue
                 k, h, va, vb, g = k[on_leg], h[on_leg], va[on_leg], vb[on_leg], g[on_leg]
                 # Only the end of the near layer at the interface can reach v_i.
                 at_interface = k == near
                 slower = (va < v_i) & (vb < v_i)
-                slower |= at_interface & ((va < v_i) if above else (vb < v_i)) & (
-                    (vb <= v_i) if above else (va <= v_i))
+                slower |= at_interface & ((va < v_i) if side else (vb < v_i)) & (
+                    (vb <= v_i) if side else (va <= v_i))
                 # Zero velocity: S waves do not cross a fluid.
                 if not np.all(slower & (va > 0.0) & (vb > 0.0)):
                     break
@@ -984,7 +1002,7 @@ def interface_waves(
                 tau += float(np.sum(_gradient_leg_times(h, va, vb, g, ca, cb)[1]))
             else:
                 if X >= x_crit - roundoff:
-                    wave = InterfaceWave(X / v_i + tau, j, layer, v_i, above)
+                    wave = InterfaceWave(X / v_i + tau, j, layer, v_i, above, between)
                     if j not in waves or wave.time < waves[j].time:
                         waves[j] = wave
     return [waves[j] for j in sorted(waves)]

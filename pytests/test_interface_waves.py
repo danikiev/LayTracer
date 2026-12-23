@@ -95,7 +95,7 @@ def _leg(model, z, depth, v_i):
 
 
 def _interface_waves(model, z1, z2, offset):
-    """Waves along interfaces by the rule of Table 4 of #29.
+    """Waves along interfaces by the rule of Table 4 of #29, also between the endpoints.
 
     Returns ``{row: (time, t*, v_i, layer that carries the wave)}``.
     """
@@ -103,9 +103,15 @@ def _interface_waves(model, z1, z2, offset):
     waves = {}
     for row in range(1, len(depths)):
         depth = depths[row]
-        for above in (True, False):
-            if (above and max(z1, z2) > depth) or (not above and min(z1, z2) < depth):
+        for above in (True, False, None):
+            # None: the interface lies between the endpoints. The legs then decide
+            # whether it has the largest velocity of the path.
+            if above is None:
+                if not min(z1, z2) < depth < max(z1, z2):
+                    continue
+            elif (above and max(z1, z2) > depth) or (not above and min(z1, z2) < depth):
                 continue
+            above = above is not False
             near, far = (row - 1, row) if above else (row, row - 1)
             v_near, v_far = _velocity(model, near, depth), _velocity(model, far, depth)
             v_i = max(v_near, v_far)
@@ -284,7 +290,6 @@ def _random_model(rng):
     return _model(depths, vp, gradients)
 
 
-@pytest.mark.filterwarnings("ignore:A source-receiver pair lies in a low-velocity channel")
 def test_first_arrival_is_the_earliest_exact_arrival():
     """The candidates are all rays of the direct wave and the closed forms above."""
     rng = np.random.default_rng(2919)
@@ -317,7 +322,6 @@ def test_first_arrival_is_the_earliest_exact_arrival():
     assert earliest["direct"] > 20 and earliest["interface"] > 20, earliest
 
 
-@pytest.mark.filterwarnings("ignore:A source-receiver pair lies in a low-velocity channel")
 def test_repeated_depths_change_no_output():
     """A layer without thickness is passed over, whatever its velocity and gradient."""
     rng = np.random.default_rng(24)
@@ -463,7 +467,8 @@ def test_first_arrivals_in_every_mode():
 CHANNEL = _model([0, 400, 600], [3000, 2500, 2600], [-1.0, 0.0, 1.0])
 
 
-def test_a_pair_in_a_channel_sets_the_flag_and_warns():
+def test_a_pair_in_a_channel_sets_the_flag():
+    """The rays with more turning points are later arrivals, so there is no warning."""
     receivers = _line([1000.0, 3000.0], 500.0)
     with warnings.catch_warnings():
         warnings.simplefilter("error")
@@ -472,11 +477,9 @@ def test_a_pair_in_a_channel_sets_the_flag_and_warns():
     rays = laytracer.trace_all_direct_rays([0.0, 0.0, 500.0], receivers[1], CHANNEL,
                                            requested=["travel_times", "diagnostics"])
     assert len(rays.diagnostics) > 1 and all(d.channel for d in rays.diagnostics)
-    with warnings.catch_warnings(record=True) as caught:
-        warnings.simplefilter("always")
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
         first = _trace([0.0, 0.0, 500.0], receivers, CHANNEL, first_arrival=True)
-    messages = [str(w.message) for w in caught if issubclass(w.category, UserWarning)]
-    assert len(messages) == 1 and "low-velocity channel" in messages[0]
     assert all(d.channel for d in first.diagnostics)
     assert np.all(np.isfinite(first.travel_times))
 
@@ -484,7 +487,7 @@ def test_a_pair_in_a_channel_sets_the_flag_and_warns():
 @pytest.mark.parametrize("model, depth", [
     (FANG_CHEN, 10.0), (TRANSITION, 100.0), (TABLE_4["no jump, below"][0], 1500.0),
 ])
-def test_no_channel_no_warning(model, depth):
+def test_no_channel_no_flag(model, depth):
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         result = _trace([0.0, 0.0, depth], _line([1000.0, 3000.0]), model, first_arrival=True)
@@ -542,22 +545,41 @@ def _central(model, source, receiver, depth, key):
     return (plus - _changed(model, source, receiver, depth, key, -step)) / (2.0 * step)
 
 
+# Waves in the gradient layer 500-1500 m, whose top no leg reaches, and waves
+# along an interface between the endpoints.
+CARRIED = _model([0, 500, 1500], [2000, 2000, 2200], [0.0, 0.5, 0.0])
+BETWEEN = _model([0, 600, 1000, 3000], [1800, 2100, 2200, 5000], [0.3, 0.6, 0.0, 0.0])
+SENSITIVITY_CASES = {
+    "Table 1, 500 m": (FANG_CHEN, 500.0, [0.0, 0.0, 10.0], [2590.0, 200.0, 0.0]),
+    "carrying layer above": (CARRIED, 1500.0, [0.0, 0.0, 1700.0], [9000.0, 300.0, 1800.0]),
+    "between": (BETWEEN, 1000.0, [0.0, 0.0, 100.0], [9000.0, 300.0, 1700.0]),
+    "between, upward": (BETWEEN, 1000.0, [0.0, 0.0, 1700.0], [9000.0, 300.0, 700.0]),
+}
+
+
 @pytest.mark.parametrize("case", [
     "negative gradient", "negative gradient, below", "velocity maximum", "velocity maximum, below",
-    "Table 1, 500 m",
+    *SENSITIVITY_CASES,
 ])
 def test_sensitivities_match_central_differences(case):
     """Along 500 m in Table 1, the wave runs in the layer 400-500 m: the
     depths of both its interfaces change the velocity of the wave."""
-    if case == "Table 1, 500 m":
-        model, depth, source, receiver = FANG_CHEN, 500.0, [0.0, 0.0, 10.0], [2590.0, 200.0, 0.0]
+    if case in SENSITIVITY_CASES:
+        model, depth, source, receiver = SENSITIVITY_CASES[case]
     else:
         model, (z1, z2), row, _, _ = TABLE_4[case]
         depth = model["Depth"].iat[row]
         source, receiver = [0.0, 0.0, z1], [6000.0, 300.0, z2]
-    for key, (time, parameter) in _analytic(model, source, receiver, depth).items():
+    analytic = _analytic(model, source, receiver, depth)
+    # A row that the record leaves out must have no effect.
+    keys = [(name, row) for name in ("Vp", "dVp_dz", "Depth") for row in range(len(model))]
+    keys = [key for key in keys if key != ("Depth", 0)]
+    keys += [(name, axis) for name in ("source", "receiver") for axis in range(3)]
+    assert set(analytic) <= set(keys)
+    for key in keys:
+        time, parameter = analytic.get(key, (0.0, 0.0))
         fd = _central(model, source, receiver, depth, key)
-        assert time == pytest.approx(fd[0], rel=1e-6, abs=1e-12), key
+        assert time == pytest.approx(fd[0], rel=1e-6, abs=1e-11), key
         assert parameter == pytest.approx(fd[1], rel=1e-6, abs=1e-15), key
 
 
@@ -603,3 +625,118 @@ def test_first_arrival_sensitivities_are_those_of_the_wave():
         for field in dataclasses.fields(explicit):
             np.testing.assert_array_equal(getattr(first.sensitivities[k], field.name),
                                           getattr(explicit, field.name), err_msg=field.name)
+
+
+# -- First arrivals against all paths, without a list of rays or waves ----------------------
+
+def _earliest_path_time(model, z1, z2, offset, n=60):
+    """Least time of all paths between two points of a horizontally layered medium.
+
+    A path covers the depths between the endpoints once and goes down or up
+    to a depth D and back.  For given D, its least time is the maximum of
+    p X + tau(p) over 0 <= p <= 1/v, with the largest velocity v on the way:
+    the dual of a convex problem.  An interface on the way counts with the
+    velocities on both of its sides.
+    """
+    tops, count = model["Depth"].to_numpy(), len(model)
+    edges = np.concatenate([[-np.inf], tops[1:], [np.inf]])
+    z_min, z_max = min(z1, z2), max(z1, z2)
+
+    def cross(a, b):
+        """Velocities at both ends, thickness and gradient of the layers from a to b."""
+        parts = [(k, max(a, edges[k]), min(b, edges[k + 1])) for k in range(count)]
+        return [(_velocity(model, k, t), _velocity(model, k, u), u - t, model["dVp_dz"].iat[k])
+                for k, t, u in parts if u - t > 1e-9]
+
+    def leg(p, va, vb, h, g):
+        ca, cb = (np.sqrt(max(1.0 - (p * v) ** 2, 0.0)) for v in (va, vb))
+        if g == 0.0:
+            return h * ca / va, h * p * va / ca if ca > 0.0 else np.inf
+        primitive = [c - np.log((1.0 + c) / (p * v)) for c, v in ((ca, va), (cb, vb))]
+        return (primitive[1] - primitive[0]) / g, (ca - cb) / (g * p)
+
+    def least_time(depth):
+        down = depth > z_max
+        legs = 2 * (cross(z_max, depth) if down else cross(depth, z_min))
+        legs += cross(z_min, z_max)
+        if any(min(va, vb) <= 0.0 for va, vb, _, _ in legs):
+            return np.inf                               # far up a positive gradient
+        touched = [z for z in (z_min, z_max, depth, *tops[1:])
+                   if min(z_min, depth) <= z <= max(z_max, depth)]
+        fastest = max([v for va, vb, _, _ in legs for v in (va, vb)] + [
+            _velocity(model, k, z) for z in touched for k in range(count)
+            if edges[k] <= z <= edges[k + 1]])
+        low, high = 0.0, 1.0 / fastest
+        if sum(leg(high, *part)[1] for part in legs) > offset:
+            for _ in range(60):
+                p = 0.5 * (low + high)
+                if sum(leg(p, *part)[1] for part in legs) < offset:
+                    low = p
+                else:
+                    high = p
+        return high * offset + sum(leg(high, *part)[0] for part in legs)
+
+    best = least_time(z_max)
+    deepest, highest = max(z_max, tops[-1]) + 2.0 * offset, min(z_min, tops[1]) - 2.0 * offset
+    for ends in (np.sort([z_max, deepest, *tops[tops > z_max]]),
+                 np.sort([highest, z_min, *tops[1:][tops[1:] < z_min]])[::-1]):
+        for a, b in zip(ends[:-1], ends[1:]):
+            depths = np.linspace(a, b, n)
+            times = [least_time(z) for z in depths]
+            k = int(np.argmin(times))
+            a, b = depths[max(k - 1, 0)], depths[min(k + 1, n - 1)]
+            for _ in range(40):                         # golden section
+                c, d = a + 0.381966 * (b - a), a + 0.618034 * (b - a)
+                a, b = (a, d) if least_time(c) < least_time(d) else (c, b)
+            best = min(best, times[k], least_time(0.5 * (a + b)))
+    return best
+
+
+@pytest.mark.parametrize("model, z1, z2, offset, branch", [
+    # The largest velocity of the path is at an interface between the endpoints.
+    (_model([0, 1000, 3000], [2000, 2200, 5000], [0.5, 0.0, 0.0]), 0.0, 1500.0, 4000.0, 1),
+    (_model([0, 800, 1500], [2000, 3500, 3000], [0.2, -0.5, 0.0]), 1700.0, 300.0, 6000.0, 1),
+    (_model([0, 700, 1500], [2000, 2400, 2500], [0.8, 0.0, 0.0]), 1200.0, 200.0, 5000.0, 1),
+    # Endpoints above the first row, where the first layer continues.
+    (_model([0, 500], [2000, 3500], [0.5, 0.0]), -300.0, -300.0, 2500.0, -1),
+    (_model([0, 500], [2000, 3500], [0.5, 0.0]), -300.0, -300.0, 4000.0, 1),
+    # A low-velocity channel.
+    (_model([0, 400, 600], [3000, 2500, 2600], [-1.0, 0.0, 1.0]), 500.0, 450.0, 3000.0, -1),
+], ids=["maximum above", "maximum below", "maximum, receiver above", "above the first row",
+        "above the first row, far", "channel"])
+def test_first_arrival_is_the_earliest_of_all_paths(model, z1, z2, offset, branch):
+    result = _trace([0.0, 0.0, z1], _line([offset], z2), model, first_arrival=True)
+    expected = _earliest_path_time(model, z1, z2, offset)
+    assert result.travel_times[0] == pytest.approx(expected, rel=1e-8)
+    assert result.branches[0] == branch
+
+
+def test_wave_between_the_endpoints_continues_the_ray_without_a_turning_point():
+    """It starts at the largest offset of that ray, with the same time and ray parameter."""
+    model = _model([0, 1000, 3000], [2000, 2200, 5000], [0.5, 0.0, 0.0])
+    source, itinerary = [0.0, 0.0, 200.0], _head(1000.0)
+    largest = _trace(source, _line([10.0], 1500.0), model).diagnostics[0].branch_edge_distance + 10.0
+    receivers = _line([largest - 1.0, largest + 1e-6, largest + 2000.0], 1500.0)
+    wave = _trace(source, receivers, model, itinerary=itinerary)
+    ray = _trace(source, _line([largest - 1e-6], 1500.0), model)
+    assert np.isnan(wave.travel_times[0])
+    assert wave.travel_times[1] == pytest.approx(ray.travel_times[0], rel=1e-9)
+    np.testing.assert_allclose(wave.ray_parameters[1:], 1.0 / 2500.0, rtol=1e-14)
+    np.testing.assert_allclose(ray.ray_parameters, 1.0 / 2500.0, rtol=1e-6)
+    assert wave.travel_times[2] - wave.travel_times[1] == pytest.approx(2000.0 / 2500.0, abs=1e-8)
+    path = wave.rays[2]
+    np.testing.assert_allclose(path[[0, -1]], [source, receivers[2]])
+    assert np.count_nonzero(np.abs(path[:, 2] - 1000.0) < 1e-9) >= 2 and np.all(np.diff(path[:, 2]) >= 0.0)
+
+
+def test_no_wave_before_its_critical_offset_above_the_first_row():
+    """The legs from endpoints above the first row are complete."""
+    model = _model([0, 500], [2000, 3500], [0.5, 0.0])
+    lowered = _model([0, 800], [1850, 3500], [0.5, 0.0])       # the same medium, 300 m deeper
+    offsets = [900.0, 1100.0, 1200.0, 3000.0]
+    actual, expected = (
+        _trace([0.0, 0.0, z], _line(offsets, z), m, itinerary=_head(depth))
+        for m, z, depth in ((model, -300.0, 500.0), (lowered, 0.0, 800.0))
+    )
+    np.testing.assert_array_equal(np.isfinite(expected.travel_times), [False, False, True, True])
+    np.testing.assert_allclose(actual.travel_times, expected.travel_times, rtol=1e-13)
