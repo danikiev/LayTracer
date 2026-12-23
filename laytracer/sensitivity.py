@@ -13,7 +13,7 @@ from typing import Sequence
 import numpy as np
 
 from .model import ModelArrays, normalize_phase
-from .solver import _atanh_remainder
+from .solver import _atanh_remainder, _outgoing_wave
 from .turning import TurningBranch
 
 
@@ -70,10 +70,13 @@ class RaySensitivity:
         The same derivatives with respect to the S-wave velocities.
     interface_indices : numpy.ndarray of int
         Row indices into the model ``Depth`` array of the interfaces that
-        bound a leg of the ray.
+        bound a leg of the ray.  The ends of the ray move with the source
+        and the receiver, not with an interface at their depth.
     dtravel_time_dinterface_depths, dray_parameter_dinterface_depths : numpy.ndarray
         Derivatives of the traveltime (s/m) and of the ray parameter
         (s/m^2) with respect to each interface depth (positive downward).
+        Where the model repeats a depth, only the sum over its rows is a
+        derivative, that of moving them together.
     dtravel_time_dsource, dtravel_time_dreceiver : numpy.ndarray
         Traveltime gradients (s/m) with respect to the source and receiver
         coordinates ``(x, y, z)``, shape ``(3,)``.
@@ -318,7 +321,8 @@ def compile_path_legs(
         z_end = float(segment["end_z"])
         phase = normalize_phase(segment["phase"])
         z_lo, z_hi = sorted((z_start, z_end))
-        internal = boundaries[(boundaries > z_lo) & (boundaries < z_hi)]
+        # The first row is no interface: the first layer continues above it.
+        internal = boundaries[1:][(boundaries[1:] > z_lo) & (boundaries[1:] < z_hi)]
         if z_end > z_start:
             points = np.concatenate(([z_start], internal, [z_end]))
         else:
@@ -353,6 +357,25 @@ def compile_path_legs(
             )
 
     return legs
+
+
+def _interface_coefficients(legs: Sequence[PathLeg]) -> dict[int, np.ndarray]:
+    """Return the derivatives of the leg thicknesses with respect to the interface depths.
+
+    The keys are the rows of the model ``Depth`` array that bound the legs of
+    one connected path: a leg in layer *k* lies between the rows *k* and
+    *k + 1*.  The two ends of the path are left out, because they move with
+    the endpoints.
+    """
+    coefficients: dict[int, np.ndarray] = {}
+    for index, leg in enumerate(legs):
+        down = leg.direction > 0.0
+        start_row, end_row = leg.layer_index + (not down), leg.layer_index + down
+        if index > 0:
+            coefficients.setdefault(start_row, np.zeros(len(legs)))[index] -= leg.direction
+        if index < len(legs) - 1:
+            coefficients.setdefault(end_row, np.zeros(len(legs)))[index] += leg.direction
+    return dict(sorted(coefficients.items()))
 
 
 def _group_layer_derivatives(
@@ -504,6 +527,7 @@ def _interface_terms(
     x_end: np.ndarray,
     dtime_shift: np.ndarray,
     doffset_shift: np.ndarray,
+    starts: Sequence[int] = (0,),
 ) -> tuple[list[int], list[float], list[float]]:
     """Time and offset derivatives with respect to the interface depths.
 
@@ -513,14 +537,28 @@ def _interface_terms(
     velocity line of the layer below it, which changes every leg in that
     layer by minus its gradient times *dtime_shift* and *doffset_shift*, the
     changes for a line moved by 1 m/s.
+
+    *starts* holds the indices of the legs that start a connected path.  The
+    two ends of each path are left out, because they do not move with an
+    interface at their depth.
     """
+    depths = model.depths
     layer_indices = np.array([leg.layer_index for leg in legs], dtype=np.int64)
     gradients = np.array([leg.gradient for leg in legs], dtype=np.float64)
+    # Rows that bound each leg in the direction of the ray.  A leg can also end
+    # inside its layer, where an arc begins at the depth of an endpoint.
+    start_rows = np.where(eta_start > 0.0, layer_indices, layer_indices + 1)
+    end_rows = np.where(eta_end > 0.0, layer_indices + 1, layer_indices)
+    z_start = np.array([leg.z_start for leg in legs], dtype=np.float64)
+    z_end = np.array([leg.z_end for leg in legs], dtype=np.float64)
+    inner_start, inner_end = np.ones(len(legs), dtype=bool), np.ones(len(legs), dtype=bool)
+    for start in starts:
+        inner_start[start:start + 1] = False
+        inner_end[start - 1:][:1] = False
     rows, dtime, doffset = [], [], []
-    depth_tolerance = 1e-8
-    for row, depth in enumerate(model.depths[1:], start=1):
-        at_end = np.array([abs(leg.z_end - depth) <= depth_tolerance for leg in legs])
-        at_start = np.array([abs(leg.z_start - depth) <= depth_tolerance for leg in legs])
+    for row in range(1, len(depths)):
+        at_end = inner_end & (end_rows == row) & (np.abs(z_end - depths[row]) <= 1e-8)
+        at_start = inner_start & (start_rows == row) & (np.abs(z_start - depths[row]) <= 1e-8)
         moved = (layer_indices == row) & (gradients != 0.0)
         if not (np.any(at_end) or np.any(at_start) or np.any(moved)):
             continue
@@ -620,13 +658,14 @@ def _gradient_ray_sensitivity(
     direction = np.array([leg.direction for leg in legs], dtype=np.float64)
     va, vb, _ = _leg_tops(legs)
     if q is not None and np.isfinite(q):
-        vmax = max(float(np.max(va)), float(np.max(vb)))
-        ca = np.sqrt((1.0 + (1.0 - (va / vmax) ** 2) * q * q) / (1.0 + q * q))
-        cb = np.sqrt((1.0 + (1.0 - (vb / vmax) ** 2) * q * q) / (1.0 + q * q))
+        vmax = max(float(np.max(va[h > 0.0])), float(np.max(vb[h > 0.0])))
+        ca_squared = (1.0 + (1.0 - (va / vmax) ** 2) * q * q) / (1.0 + q * q)
+        cb_squared = (1.0 + (1.0 - (vb / vmax) ** 2) * q * q) / (1.0 + q * q)
     else:
-        if max(float(np.max(np.abs(p * va))), float(np.max(np.abs(p * vb)))) >= 1.0:
-            return _empty_sensitivity(False, "The ray is critical or evanescent.")
-        ca, cb = np.sqrt(1.0 - (p * va) ** 2), np.sqrt(1.0 - (p * vb) ** 2)
+        ca_squared, cb_squared = 1.0 - (p * va) ** 2, 1.0 - (p * vb) ** 2
+    if np.any(ca_squared <= 0.0) or np.any(cb_squared <= 0.0):
+        return _empty_sensitivity(False, "The ray is critical or evanescent.")
+    ca, cb = np.sqrt(ca_squared), np.sqrt(cb_squared)
     x_p = float(np.sum(h * (va + vb) / (ca * cb * (ca + cb))))
     if not np.isfinite(x_p) or x_p <= 0.0:
         return _empty_sensitivity(False, "The offset derivative is not positive and finite.")
@@ -829,6 +868,7 @@ def compute_ray_sensitivity(
     segments: Sequence[dict],
     ray_parameter: float | None,
     q: float | None = None,
+    interactions: Sequence[dict] = (),
 ) -> RaySensitivity:
     r"""Differentiate one solved ray at fixed horizontal offset.
 
@@ -847,6 +887,10 @@ def compute_ray_sensitivity(
     stationarity reduces the fixed-offset velocity and thickness derivatives
     to :math:`T_{v_j}=-h_j/(v_j^2c_j)` and
     :math:`T_{h_j}=c_j/v_j`, respectively.
+
+    A receiver on the interface of the last of the *interactions* gets a leg
+    of zero length for the outgoing wave, which the receiver meets when it
+    moves away from the interface.
     """
     source = np.asarray(source, dtype=np.float64)
     receiver = np.asarray(receiver, dtype=np.float64)
@@ -855,6 +899,21 @@ def compute_ray_sensitivity(
         return _horizontal_path_sensitivity(model, source, receiver, source_phase)
     if ray_parameter is None or not np.isfinite(ray_parameter):
         return _empty_sensitivity(False, "The solved ray parameter is not finite.")
+    outgoing = _outgoing_wave(segments, interactions)
+    if outgoing is not None:
+        velocity, direction, gradient = outgoing
+        last = legs[-1]
+        legs.append(PathLeg(
+            # The next layer for a transmission, the same one for a reflection.
+            layer_index=last.layer_index + int(0.5 * (last.direction + direction)),
+            phase=normalize_phase(interactions[-1]["out_phase"]),
+            z_start=last.z_end,
+            z_end=float(np.nextafter(last.z_end, direction * np.inf)),
+            thickness=0.0,
+            velocity=velocity,
+            end_velocity=velocity,
+            gradient=gradient,
+        ))
 
     p = float(ray_parameter)
     if model.has_gradients:
@@ -864,13 +923,14 @@ def compute_ray_sensitivity(
     h = np.array([leg.thickness for leg in legs], dtype=np.float64)
     v = np.array([leg.velocity for leg in legs], dtype=np.float64)
     if q is not None and np.isfinite(q):
-        s = 1.0 - (v / np.max(v)) ** 2
-        c = np.sqrt((1.0 + s * q * q) / (1.0 + q * q))
+        s = 1.0 - (v / np.max(v[h > 0.0])) ** 2
+        c_squared = (1.0 + s * q * q) / (1.0 + q * q)
     else:
         pv = p * v
-        if np.any(np.abs(pv) >= 1.0):
-            return _empty_sensitivity(False, "The ray is critical or evanescent.")
-        c = np.sqrt(1.0 - pv * pv)
+        c_squared = 1.0 - pv * pv
+    if np.any(c_squared <= 0.0):
+        return _empty_sensitivity(False, "The ray is critical or evanescent.")
+    c = np.sqrt(c_squared)
     x_p = float(np.sum(h * v / c**3))
     if not np.isfinite(x_p) or x_p <= 0.0:
         return _empty_sensitivity(False, "The offset derivative is not positive and finite.")
@@ -896,19 +956,11 @@ def compute_ray_sensitivity(
     interface_indices: list[int] = []
     dtime_interfaces: list[float] = []
     dparameter_interfaces: list[float] = []
-    depth_tolerance = 1e-8
-    for interface_index, depth in enumerate(model.depths[1:], start=1):
-        thickness_coeff = np.zeros(len(legs), dtype=np.float64)
-        for index, leg in enumerate(legs):
-            if abs(leg.z_end - depth) <= depth_tolerance:
-                thickness_coeff[index] += leg.direction
-            if abs(leg.z_start - depth) <= depth_tolerance:
-                thickness_coeff[index] -= leg.direction
-        if np.any(thickness_coeff):
-            interface_indices.append(interface_index)
-            dtime_interfaces.append(float(np.sum(thickness_coeff * c / v)))
-            x_interface = float(np.sum(thickness_coeff * p * v / c))
-            dparameter_interfaces.append(-x_interface / x_p)
+    for interface_index, thickness_coeff in _interface_coefficients(legs).items():
+        interface_indices.append(interface_index)
+        dtime_interfaces.append(float(np.sum(thickness_coeff * c / v)))
+        x_interface = float(np.sum(thickness_coeff * p * v / c))
+        dparameter_interfaces.append(-x_interface / x_p)
 
     delta = receiver - source
     horizontal = float(np.hypot(delta[0], delta[1]))
@@ -1076,63 +1128,47 @@ def compute_head_wave_sensitivity(
                 depth - float(model.depths[side_layer])
             )
     eta_end = float(np.sqrt(max((v_n - v_end) * (v_n + v_end), 0.0))) / (v_n * v_end)
-    interface_indices: list[int] = []
-    dtime_interfaces: list[float] = []
+    # Each endpoint has its own path to the interface.
     if model.has_gradients:
         sign = np.where(down, 1.0, -1.0)
         rows, dtime_rows, _ = _interface_terms(
             model, legs, sign * eta_start, sign * eta_end_legs,
-            sign * eta_start, sign * eta_end_legs, -J0, -J0,
+            sign * eta_start, sign * eta_end_legs, -J0, -J0, starts=(0, len(source_legs)),
         )
-        moved = np.array(
-            [leg.layer_index == interface_index for leg in legs], dtype=bool
-        ) & (g != 0.0)
-        for row, dtime_row in zip(rows, dtime_rows):
-            if row != interface_index:
-                interface_indices.append(row)
-                dtime_interfaces.append(dtime_row)
+        dtime_by_row = dict(zip(rows, dtime_rows))
         # The head interface: both legs reach it, and it moves the velocity
         # line of the layer below it.  A wave in the layer above it runs at
         # the velocity of that layer at the interface: v_n grows with the
         # depth of the interface and falls with the depth of the layer top.
         glide_gradients = model.gradient(phase)
         glide_gradient = 0.0
-        if glide_layer == interface_index - 1 and glide_gradients is not None:
+        if glide_layer < interface_index and glide_gradients is not None:
             glide_gradient = float(glide_gradients[glide_layer])
-        position = int(np.searchsorted(interface_indices, interface_index))
-        interface_indices.insert(position, interface_index)
-        dtime_interfaces.insert(
-            position,
-            2.0 * side * eta_end + float(np.sum(np.where(moved, g * J0, 0.0)))
-            - glide_length * glide_gradient / v_n**2,
+        dtime_glide = glide_length * glide_gradient / v_n**2
+        dtime_by_row[interface_index] = (
+            dtime_by_row.get(interface_index, 0.0) + 2.0 * side * eta_end - dtime_glide
         )
-        dparameter_interfaces = [0.0] * len(interface_indices)
-        dparameter_interfaces[position] = -glide_gradient / v_n**2
-        if glide_gradient != 0.0 and glide_layer in interface_indices:
-            top = interface_indices.index(glide_layer)
-            dtime_interfaces[top] += glide_length * glide_gradient / v_n**2
-            dparameter_interfaces[top] = glide_gradient / v_n**2
+        dparameter_by_row = {interface_index: -glide_gradient / v_n**2}
+        if glide_gradient != 0.0 and glide_layer in dtime_by_row:
+            dtime_by_row[glide_layer] += dtime_glide
+            dparameter_by_row[glide_layer] = glide_gradient / v_n**2
         source_eta = eta_start[0] if source_legs else eta_end
         receiver_eta = eta_end_legs[-1] if receiver_legs else eta_end
     else:
-        depth_tolerance = 1e-8
-        for row, interface_depth in enumerate(model.depths[1:], start=1):
-            if row == interface_index:
-                interface_indices.append(row)
-                dtime_interfaces.append(2.0 * side * eta_end)
-                continue
-            thickness_coeff = np.zeros(len(legs), dtype=np.float64)
-            for index, leg in enumerate(legs):
-                if abs(leg.z_end - interface_depth) <= depth_tolerance:
-                    thickness_coeff[index] += leg.direction
-                if abs(leg.z_start - interface_depth) <= depth_tolerance:
-                    thickness_coeff[index] -= leg.direction
-            if np.any(thickness_coeff):
-                interface_indices.append(row)
-                dtime_interfaces.append(float(np.sum(thickness_coeff * c / v)))
+        dtime_by_row = {interface_index: 2.0 * side * eta_end}
+        eta = c / v
+        for path, path_eta in ((source_legs, eta[:len(source_legs)]),
+                               (receiver_legs, eta[len(source_legs):])):
+            for row, thickness_coeff in _interface_coefficients(path).items():
+                dtime_by_row[row] = dtime_by_row.get(row, 0.0) + float(
+                    np.sum(thickness_coeff * path_eta)
+                )
+        dparameter_by_row = {}
         source_eta = c[0] / v[0] if source_legs else eta_end
         receiver_eta = c[-1] / v[-1] if receiver_legs else eta_end
-        dparameter_interfaces = [0.0] * len(interface_indices)
+    interface_indices = sorted(dtime_by_row)
+    dtime_interfaces = [dtime_by_row[row] for row in interface_indices]
+    dparameter_interfaces = [dparameter_by_row.get(row, 0.0) for row in interface_indices]
 
     if horizontal > 1e-12:
         ux, uy = delta[0] / horizontal, delta[1] / horizontal

@@ -156,8 +156,14 @@ class ModelArrays:
     @classmethod
     def from_dataframe(cls, vel_df: pd.DataFrame) -> "ModelArrays":
         """Extract arrays once from *vel_df*."""
+        depths = vel_df["Depth"].values.astype(np.float64)
+        # Layers of 1e-9 m or less do not count, so rounding may swap two rows.
+        if not np.all(np.isfinite(depths)) or np.any(np.diff(depths) < -1e-9):
+            raise ValueError(
+                "The Depth column must hold finite values that do not decrease from row to row."
+            )
         return cls(
-            depths=vel_df["Depth"].values.astype(np.float64),
+            depths=depths,
             vp=vel_df["Vp"].values.astype(np.float64),
             vs=vel_df["Vs"].values.astype(np.float64),
             rho=vel_df["Rho"].values.astype(np.float64) if "Rho" in vel_df.columns else None,
@@ -527,9 +533,11 @@ def discretize_gradient_layer(
     """
     Discretize a gradient layer into thin constant-velocity layers.
 
-    Each thin layer has the velocity at its middle depth.  The ``dVp_dz``
-    and ``dVs_dz`` columns of a velocity model describe a linear gradient
-    exactly; thin layers approximate it, for example to compare with it.
+    Each thin layer has the velocity at its middle depth.  The last one ends at
+    *z_bot* and is thinner than *dz* if *dz* does not divide the thickness.
+    The ``dVp_dz`` and ``dVs_dz`` columns of a velocity model describe a linear
+    gradient exactly; thin layers approximate it, for example to compare with
+    it.
 
     Parameters
     ----------
@@ -547,10 +555,12 @@ def discretize_gradient_layer(
     pd.DataFrame
         DataFrame with columns ``Depth``, ``Vp``, ``Vs``, ``Rho``.
     """
-    depths = np.arange(z_top, z_bot, dz)
-    z_mid = depths + dz / 2.0
-    v_vals = v_func(z_mid)
-    
+    # A rounding error must not add a layer without thickness at z_bot.
+    n_layers = int(np.ceil((z_bot - z_top) / dz - 1e-9))
+    edges = np.append(z_top + dz * np.arange(n_layers), z_bot)
+    depths = edges[:-1]
+    v_vals = np.array([float(v_func(z)) for z in 0.5 * (depths + edges[1:])])
+
     df = pd.DataFrame({
         "Depth": depths,
         "Vp": v_vals,

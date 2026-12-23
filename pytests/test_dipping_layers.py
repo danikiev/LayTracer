@@ -430,8 +430,10 @@ def test_zero_dip_gives_the_results_of_horizontal_layers():
         "dray_parameter_dazimuth",
     }
     for kw in calls:
-        flat = _trace(sources, receivers, model, None, requested=ALL_OUTPUTS, **kw)
-        tilted = _trace(sources, receivers, model, zero, requested=ALL_OUTPUTS, **kw)
+        # No reflected wave reaches the receiver below the reflector.
+        points = receivers[:-1] if "reflection" in kw else receivers
+        flat = _trace(sources, points, model, None, requested=ALL_OUTPUTS, **kw)
+        tilted = _trace(sources, points, model, zero, requested=ALL_OUTPUTS, **kw)
         for result in tilted.values() if isinstance(tilted, dict) else (tilted,):
             assert result.dip == zero
         _assert_same(flat, tilted, skip=angle_fields)
@@ -648,3 +650,18 @@ def test_parallel_tracing_gives_the_sequential_results():
         _assert_same(sequential, parallel)
         first = sequential if not isinstance(sequential, dict) else sequential["P"]
         assert np.any(np.isfinite(first.travel_times))
+
+
+def test_reflection_list_with_receivers_behind_the_reflector():
+    """The lists give the results of the itinerary: NaN for a pair that has no reflected wave."""
+    model = _layers([0.0, 600.0, 1400.0], [2000.0, 3000.0, 4000.0])
+    dip = laytracer.LayerDip(12.0)
+    receivers = [[500.0, 0.0, 100.0], [500.0, 0.0, 1000.0], [500.0, 0.0, 1900.0]]
+    kw = dict(requested=["travel_times", "trans_product", "diagnostics", "spreading"])
+    listed = _trace([0.0, 0.0, 0.0], receivers, model, dip, reflection=[(600.0, "P")], **kw)
+    planned = _trace([0.0, 0.0, 0.0], receivers, model, dip,
+                     itinerary=_itinerary(600.0, "reflect"), **kw)
+    np.testing.assert_array_equal(np.isfinite(listed.travel_times), [True, False, False])
+    for name in ("travel_times", "trans_product", "spreading"):
+        np.testing.assert_array_equal(getattr(listed, name), getattr(planned, name))
+    assert "not reachable" in listed.diagnostics[1].failure_reason

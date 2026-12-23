@@ -47,6 +47,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - the DOI badges link to the DOI of all versions, which resolves to the latest one; Zenodo's ``badge/latestdoi`` addresses return 404 since November 2026
 - prescribed reflections, conversions and transmissions take their coefficients from the right layers also when the given depth is slightly off its interface, which gave a coefficient of 0 or an infinite travel time, and when the ray comes from below and the layer above the interface is thinner than 1 m (#33)
 - the geometrical spreading is right when the offset is only a rounding error, as for a source exactly below a receiver in UTM coordinates; it was too small there, for example 20 times for a source at 5 km depth (#34)
+- a receiver exactly on the interface of the last interaction gets the coefficient, spreading, cosine, wavefront curvature and derivatives of the outgoing wave, and the interface-depth derivatives are right for an interface at the depth of an endpoint and for rows with the same depth; the coefficient was 1 for a path with one leg (#35)
+- the ``reflection`` and ``refraction`` lists of ``trace_rays`` give the same results as a ``RayItinerary``: a receiver behind the reflector raises a ``ValueError`` instead of getting the time of the direct wave, a pair at one depth gets its direct wave instead of NaN, and interfaces at or above depth 0 can reflect (#36)
+- coordinates that are not finite and a ``Depth`` column that is not in order raise a ``ValueError``; a missing depth gave a finite travel time marked as valid (#37)
+- an S wave that meets a fluid layer (``Vs`` = 0) gives NaN with the reason in the diagnostics, and interface coefficients at a fluid raise a clear ``ValueError``, in place of ``inf`` or a ``ZeroDivisionError`` (#37)
+- ``TravelTimeApproximator`` skips anchor pairs that the itinerary cannot reach instead of failing, and ``predict(order=2)`` keeps the curvature across a horizontal ray (#37)
+- ``discretize_gradient_layer`` gives a thinner last layer the velocity at its middle depth and adds no layer without thickness (#37)
+- ``solve`` accepts ``tol=0``, and segments without quality factors if t* is not requested; ``plot.rays_2d`` shows what lies above depth 0 by default (#37)
 
 ## [v0.5.0] - 2026-10-12
 

@@ -92,9 +92,14 @@ def test_zero_gradients_give_identical_results():
     zero = model.assign(dVp_dz=0.0, dVs_dz=0.0)
     sources = np.array([[0.0, 0.0, 50.0], [0.0, 0.0, 600.0]])
     receivers = np.array([[0.0, 0.0, 600.0], [900.0, 100.0, 0.0], [700.0, 0.0, 600.0]])
-    for kwargs in ({"source_phase": ["P", "SV"]}, {"reflection": [(500.0, "SV")]}):
-        a = _trace(sources, receivers, model, **kwargs)
-        b = _trace(sources, receivers, zero, **kwargs)
+    reflection = {"reflection": [(500.0, "SV")]}
+    for src, rcv, kwargs in (
+        (sources, receivers, {"source_phase": ["P", "SV"]}),
+        (sources[0], receivers[1], reflection),             # from above
+        (sources[1], receivers[[0, 2]], reflection),        # from below
+    ):
+        a = _trace(src, rcv, model, **kwargs)
+        b = _trace(src, rcv, zero, **kwargs)
         for phase in (a if isinstance(a, dict) else {None: a}):
             ra = a[phase] if phase else a
             rb = b[phase] if phase else b
@@ -613,3 +618,132 @@ def test_level_endpoints_on_both_sides_of_an_interface(gradient, method, reverse
                  "dtravel_time_dvp_gradient", "ray_parameter"):
         np.testing.assert_allclose(getattr(record, name), getattr(reference, name),
                                    rtol=1e-11, err_msg=name)
+
+
+# -- Endpoints on an interface, repeated depths and fluid layers in gradient models --------
+
+LAST_INTERACTIONS = [("reflect", "P"), ("reflect", "SV"), ("transmit", "P"), ("transmit", "SV")]
+
+
+@pytest.mark.parametrize("p_gradient", [True, False])
+@pytest.mark.parametrize("z_src", [450.0, 50.0], ids=["one_leg", "three_legs"])
+@pytest.mark.parametrize("kind, out", LAST_INTERACTIONS)
+def test_receiver_on_the_interface_of_the_last_interaction(kind, out, z_src, p_gradient):
+    """The wave at the receiver is the outgoing one, with the gradient of its layer."""
+    model = SENSITIVITY_MODEL if p_gradient else SENSITIVITY_MODEL.assign(dVp_dz=0.0)
+    itinerary = laytracer.RayItinerary("P", [laytracer.Interaction(700.0, kind, out)])
+    beyond = 700.0 + (-1e-5 if kind == "reflect" else 1e-5)
+    on, off = (
+        _trace([0.0, 0.0, z_src], [250.0, 0.0, z], model, itinerary=itinerary)
+        for z in (700.0, beyond)
+    )
+    assert abs(on.trans_product[0] - 1.0) > 1e-3
+    for name in ("travel_times", "trans_product", "complex_coefficient_product", "spreading",
+                 "endpoint_cosines", "endpoint_directions", "wavefront_curvatures"):
+        np.testing.assert_allclose(getattr(on, name), getattr(off, name), rtol=1e-6, err_msg=name)
+    record, expected = on.sensitivities[0], off.sensitivities[0]
+    np.testing.assert_array_equal(record.interface_indices, expected.interface_indices)
+    for name in ("dtravel_time_dsource", "dtravel_time_dreceiver", "dray_parameter_dreceiver",
+                 "dtravel_time_dinterface_depths", "dray_parameter_dinterface_depths"):
+        desired = getattr(expected, name)
+        np.testing.assert_allclose(getattr(record, name), desired, rtol=1e-5,
+                                   atol=1e-7 * np.max(np.abs(desired)), err_msg=name)
+
+
+@pytest.mark.parametrize("z_src, z_rcv, offset, step, turns", [
+    (50.0, 700.0, 300.0, 1e-4, -1),       # the path ends above the interface at 700 m
+    (900.0, 700.0, 300.0, -1e-4, -1),     # below it, in the layer whose top moves
+    (700.0, 50.0, 300.0, 1e-4, -1),
+    (50.0, 400.0, 2000.0, -1e-4, 2),      # turns below 400 m and comes back to it
+])
+def test_interface_at_the_depth_of_an_endpoint(z_src, z_rcv, offset, step, turns):
+    """The end of the ray moves with the endpoint, not with the interface.
+
+    The interface moves to the side on which the endpoint keeps its layer.
+    """
+    source, receiver = [0.0, 0.0, z_src], [offset, 0.0, z_rcv]
+    base = _trace(source, receiver, SENSITIVITY_MODEL,
+                  requested=ALL_RAY_OUTPUTS + ["turning_layers"])
+    assert base.turning_layers[0] == turns
+    record = base.sensitivities[0]
+    derivatives = dict(zip(record.interface_indices, record.dtravel_time_dinterface_depths))
+    for row in range(1, len(SENSITIVITY_MODEL)):
+        moved = SENSITIVITY_MODEL.copy()
+        moved.loc[row, "Depth"] += step
+        change = _trace(source, receiver, moved).travel_times[0] - base.travel_times[0]
+        assert derivatives.get(row, 0.0) == pytest.approx(change / step, rel=1e-4, abs=1e-10), row
+
+
+@pytest.mark.parametrize("source, receiver, kwargs", [
+    ([0.0, 0.0, 900.0], [600.0, 0.0, 20.0], {}),
+    ([0.0, 0.0, 450.0], [2500.0, 0.0, 500.0], {"itinerary": laytracer.RayItinerary(
+        "P", [laytracer.Interaction(700.0, "head", "P")])}),
+    ([0.0, 0.0, 50.0], [1500.0, 0.0, 0.0], {"reflection": [(1000.0, "P")]}),
+], ids=["direct", "interface_wave", "reflection"])
+def test_rows_with_one_depth_share_the_derivative(source, receiver, kwargs):
+    """The derivatives of the rows at a repeated depth add up to that of the single row."""
+    extra = SENSITIVITY_MODEL.iloc[[2]].assign(Depth=700.0)
+    double = pd.concat([SENSITIVITY_MODEL.iloc[:3], extra, SENSITIVITY_MODEL.iloc[3:]],
+                       ignore_index=True)
+    model = SENSITIVITY_MODEL.copy()
+    model.loc[3:, ["dVp_dz", "dVs_dz"]] = 0.0          # no layer beyond carries a turning ray
+    double.loc[4:, ["dVp_dz", "dVs_dz"]] = 0.0
+    single, both = (
+        _trace(source, receiver, m, **kwargs).sensitivities[0] for m in (model, double)
+    )
+    for name in ("dtravel_time_dinterface_depths", "dray_parameter_dinterface_depths"):
+        expected = dict(zip(single.interface_indices, getattr(single, name)))
+        actual = dict(zip(both.interface_indices, getattr(both, name)))
+        pair = actual.get(3, 0.0) + actual.get(4, 0.0)
+        assert pair == pytest.approx(expected[3], rel=1e-9, abs=1e-18), name
+
+
+def test_ray_that_turns_between_endpoints_on_both_sides_of_the_first_row():
+    """The first row is no interface: the arc across it stays one arc."""
+    model = _linear_model([0.0, 5000.0])
+    for source, receiver in (([0.0, 0.0, 100.0], [4000.0, 0.0, -100.0]),
+                             ([0.0, 0.0, -80.0], [3000.0, 500.0, 60.0])):
+        result = _trace(source, receiver, model)
+        offset = math.hypot(receiver[0], receiver[1])
+        exact = _acosh_time(offset, source[2], receiver[2])
+        assert result.travel_times[0] == pytest.approx(exact, rel=1e-13)
+        record = result.sensitivities[0]
+        assert record.doffset_dray_parameter == pytest.approx(result.doffset_dray_parameter[0])
+        _central_difference_check(model, source, receiver, {})
+
+
+def test_refraction_list_that_the_path_does_not_cross_keeps_the_turning_rays():
+    model = _linear_model([0.0, 1000.0])
+    receivers = [[x, 0.0, 400.0] for x in (3000.0, 6000.0, 9000.0)]
+    kw = dict(requested=["travel_times", "turning_layers", "kmah_indices", "spreading"])
+    expected = _trace([0.0, 0.0, 300.0], receivers, model, **kw)
+    actual = _trace([0.0, 0.0, 300.0], receivers, model, refraction=[(1000.0, "SV")], **kw)
+    np.testing.assert_array_equal(expected.turning_layers, [0, 1, 1])
+    for name in kw["requested"]:
+        np.testing.assert_array_equal(getattr(actual, name), getattr(expected, name))
+
+
+def test_s_wave_across_a_fluid_keeps_the_other_pairs():
+    """Only the pairs on both sides of the water get NaN, with the reason."""
+    model = pd.DataFrame({
+        "Depth": [0.0, 1000.0, 1500.0], "Vp": [2000.0, 1500.0, 3000.0],
+        "Vs": [1100.0, 0.0, 1700.0], "dVp_dz": [0.2, 0.0, 0.0], "dVs_dz": [0.1, 0.0, 0.0],
+    })
+    requested = ["travel_times", "rays", "diagnostics", "sensitivities"]
+    with np.errstate(all="raise"):
+        result = _trace([0.0, 0.0, 200.0], [[900.0, 0.0, 400.0], [900.0, 0.0, 1800.0],
+                                            [900.0, 0.0, 1200.0]],
+                        model, source_phase="SV", requested=requested)
+        in_water = _trace([0.0, 0.0, 1200.0], [900.0, 0.0, 1200.0], model, source_phase="SV",
+                          requested=requested)
+    np.testing.assert_array_equal(np.isfinite(result.travel_times), [True, False, False])
+    for traced, k in ((result, 1), (result, 2), (in_water, 0)):
+        assert "fluid" in traced.diagnostics[k].failure_reason
+        assert traced.rays[k].shape == (0, 3) and not traced.sensitivities[k].valid
+
+
+def test_zero_tolerance_in_gradient_layers():
+    receivers = [[x, 0.0, 20.0] for x in np.geomspace(1e-3, 300.0, 40)]
+    result = _trace([0.0, 0.0, 900.0], receivers, SENSITIVITY_MODEL, tol=0.0)
+    for record in result.diagnostics:
+        assert record.converged and record.absolute_offset_residual <= 1e-13 * 300.0

@@ -55,11 +55,16 @@ legs, so a layer crossed more than once contributes more than once to the
 offset and traveltime while retaining one physical model-parameter index.
 
 The legacy ``reflection`` and ``refraction`` tuple arguments compile to the
-same representation.  In that legacy spelling, ``refraction`` denotes a
-prescribed transmission or mode conversion, not a head wave.  Head waves have
+same representation for each source-receiver pair.  In that legacy spelling,
+``refraction`` denotes a prescribed transmission or mode conversion, not a
+head wave, and acts wherever the path crosses its depth.  Head waves have
 their own interaction kind, ``head``, described in the next section.  Apart
 from the first-arrival mode of that section, the solver does not perform
 branch discovery or automatic phase search.
+
+The path must exist.  If the endpoints cannot be connected in the prescribed
+order, LayTracer raises a ``ValueError``, for example for a receiver below the
+reflector of a wave that comes from above.
 
 ----
 
@@ -397,7 +402,9 @@ derivatives for :math:`V_P` and :math:`V_S` in each physical layer.  Thus a
 multiple that crosses one layer several times contributes to that layer's
 single model parameter rather than creating duplicate columns.  Signed
 incidence coefficients map thickness derivatives to interface-depth
-derivatives.  Endpoint derivatives are returned for source and receiver
+derivatives.  The two ends of the ray move with the source and the receiver,
+not with an interface that happens to lie at their depth.  Endpoint
+derivatives are returned for source and receiver
 ``x``, ``y``, and ``z`` coordinates, together with derivatives of the physical
 ray parameter :math:`p`.  Calculating the derivatives in :math:`p` avoids
 introducing an artificial discontinuity when the identity of the fastest
@@ -410,11 +417,11 @@ and propagating branch remain unchanged.  A perturbation that moves an
 endpoint across an interface, creates or removes a leg, changes the selected
 arrival, or reaches critical incidence is outside this linearization, and
 the derivatives themselves do not detect it.  A sensitivity record is marked
-invalid, with a reason, only when the solved ray cannot be differentiated:
-its ray parameter is not finite, a leg is at or beyond critical incidence,
-or :math:`X_p` is not positive and finite.  A ray that turns in a layer with a
-velocity gradient can have a negative :math:`X_p`, and only :math:`X_p = 0`
-makes its record invalid.  Near-critical rays, whose
+invalid, with a reason, only when the ray cannot be differentiated: no ray
+exists, its ray parameter is not finite, a leg is at or beyond critical
+incidence, or :math:`X_p` is not positive and finite.  A ray that turns in a
+layer with a velocity gradient can have a negative :math:`X_p`, and only
+:math:`X_p = 0` makes its record invalid.  Near-critical rays, whose
 linearization holds only for small perturbations, can be identified with the
 ``criticality_margin`` and ``conditioning`` fields of
 :class:`~laytracer.SolveDiagnostics`.
@@ -456,8 +463,9 @@ curvature is
 The zero-offset limit replaces the second term by
 :math:`\|\delta\mathbf{r}\|^2/X_p`.  LayTracer adds :math:`T''/2` to the
 linear prediction.  Direct endpoints in the same physical layer use the exact
-homogeneous straight-path traveltime instead, including horizontal and
-coincident limits.  Second order remains a local, fixed-topology
+homogeneous straight-path traveltime instead, including the horizontal limit.
+Coincident endpoints have no derivatives, so an anchor pair of this kind
+predicts nothing.  Second order remains a local, fixed-topology
 approximation; it does not make extrapolation across a layer boundary or ray
 branch valid.
 
@@ -623,6 +631,9 @@ Special cases:
   :math:`\kappa_{\mathrm{in}} = 0`, because the front of a head wave is a
   cone.  An endpoint on the interface takes the velocity of the layer on the
   side of the endpoints.
+- **Receiver on the interface of the last interaction:** the wave at the
+  receiver is the outgoing one, with its velocity and cosine.  The spreading,
+  the coefficient product and the derivatives belong to the same wave.
 - **Coincident endpoints:** the three outputs are NaN.
 
 For every ray except a head wave, each leg adds
@@ -644,6 +655,11 @@ LayTracer computes interface coefficients using the full angle-dependent P-SV Zo
 
 - ``"standard"`` — displacement-amplitude coefficients (Zoeppritz); this is the default.
 - ``"normalized"`` — energy-flux-normalized coefficients following :cite:t:`Cerveny2001`, Eq. 5.3.10.
+
+The formulations hold for a solid on both sides of the interface.  At the
+boundary of a fluid layer (:math:`v_S = 0`), the coefficient outputs raise a
+``ValueError``, while travel times of P waves remain available.  An S wave does
+not cross a fluid layer, so its outputs are NaN there.
 
 Angle-dependent P-SV formulation (welded solid-solid interface)
 ---------------------------------------------------------------

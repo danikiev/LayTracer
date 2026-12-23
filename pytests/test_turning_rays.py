@@ -905,3 +905,8 @@ def test_sensitivities_at_a_fold():
             assert record.dtravel_time_dvp[0] == pytest.approx(-1.0 / (2000.0 * c), rel=1e-12)
             assert record.dray_parameter_dvp[0] == pytest.approx(-2000.0 * p / (c ** 3 * x_p),
                                                                  rel=1e-9)
+
+
+def test_all_rays_need_finite_coordinates():
+    with pytest.raises(ValueError, match="finite"):
+        laytracer.trace_all_direct_rays([0.0, 0.0, np.nan], [1000.0, 0.0, 0.0], TRANSITION)

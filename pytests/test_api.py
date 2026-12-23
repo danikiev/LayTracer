@@ -839,3 +839,221 @@ def test_verbose_reports_task_plan_and_progress(capsys):
     assert "Tracing 21 rays in 8 tasks of up to 4 rays" in out
     assert "100% done" in out
 
+
+ALL_OUTPUTS = sorted(TRACE_OUTPUTS)
+LAST_INTERACTIONS = [("reflect", "P"), ("reflect", "SV"), ("transmit", "P"), ("transmit", "SV")]
+
+
+@pytest.mark.parametrize("above_reflector", [True, False])
+def test_reflection_list_rejects_a_receiver_behind_the_reflector(above_reflector):
+    """No reflected wave exists there, and the time of the direct wave is not returned."""
+    source, receiver = (500.0, 1500.0) if above_reflector else (1500.0, 500.0)
+    with pytest.raises(ValueError, match="not reachable"):
+        laytracer.trace_rays(
+            [0.0, 0.0, source], [800.0, 0.0, receiver], _simple_model(),
+            reflection=[(1000.0, "P")],
+        )
+    with pytest.raises(ValueError, match="not reachable"):
+        laytracer.trace_rays(
+            [0.0, 0.0, 500.0], [800.0, 0.0, 500.0], _simple_model(),
+            reflection=[(1000.0, "P"), (2000.0, "P")],
+        )
+
+
+def test_lists_give_the_itinerary_of_each_pair():
+    """A refraction depth acts at every crossing, and not for a pair that does not cross it."""
+    model = _simple_model()
+    source = [0.0, 0.0, 300.0]
+    receivers = np.array([[2500.0, 0.0, 400.0], [2500.0, 0.0, 1400.0]])
+    kw = dict(requested=ALL_OUTPUTS, verbose=False)
+    actual = laytracer.trace_rays(
+        source, receivers, model, reflection=[(2000.0, "P")], refraction=[(1000.0, "SV")], **kw
+    )
+    convert = laytracer.Interaction(1000.0, "transmit", "SV")
+    reflect = laytracer.Interaction(2000.0, "reflect", "P")
+    for index, interactions in enumerate(([convert, reflect, convert], [convert, reflect])):
+        expected = laytracer.trace_rays(
+            source, receivers[index], model, itinerary=laytracer.RayItinerary("P", interactions),
+            **kw,
+        )
+        for name in ("travel_times", "ray_parameters", "tstar", "spreading", "trans_product",
+                     "complex_coefficient_product", "wavefront_curvatures"):
+            np.testing.assert_array_equal(getattr(actual, name)[index], getattr(expected, name)[0])
+        np.testing.assert_array_equal(actual.rays[index], expected.rays[0])
+
+
+@pytest.mark.parametrize("z_rcv", [500.0, 700.0])
+def test_refraction_list_that_the_path_does_not_cross(z_rcv):
+    """The direct wave is returned, also between endpoints at one depth."""
+    source, receiver = [0.0, 0.0, 500.0], [900.0, 0.0, z_rcv]
+    kw = dict(requested=ALL_OUTPUTS, verbose=False)
+    actual = laytracer.trace_rays(
+        source, receiver, _simple_model(), refraction=[(1000.0, "SV")], **kw
+    )
+    expected = laytracer.trace_rays(source, receiver, _simple_model(), **kw)
+    for name in ("travel_times", "ray_parameters", "tstar", "spreading", "trans_product"):
+        np.testing.assert_array_equal(getattr(actual, name), getattr(expected, name))
+    assert actual.diagnostics[0] == expected.diagnostics[0]
+
+
+@pytest.mark.parametrize("layers", [1, 2])
+@pytest.mark.parametrize("kind, out", LAST_INTERACTIONS)
+def test_receiver_on_the_interface_of_the_last_interaction(kind, out, layers):
+    """The wave at the receiver is the outgoing one, as for a receiver just beyond it."""
+    model = _simple_model()
+    if layers == 2:
+        extra = model.iloc[[0]].assign(Depth=400.0, Vp=3300.0, Vs=1700.0)
+        model = pd.concat([model.iloc[[0]], extra, model.iloc[1:]])
+    itinerary = laytracer.RayItinerary("P", [laytracer.Interaction(1000.0, kind, out)])
+    beyond = 1000.0 + (-1e-6 if kind == "reflect" else 1e-6)
+    on, off = (
+        laytracer.trace_rays(
+            [0.0, 0.0, 200.0], [600.0, 0.0, z], model, itinerary=itinerary, tol=1e-10,
+            requested=ALL_OUTPUTS,
+        )
+        for z in (1000.0, beyond)
+    )
+    assert abs(on.complex_coefficient_product[0]) < 0.99
+    for name in ("trans_product", "complex_coefficient_product", "spreading",
+                 "endpoint_cosines", "wavefront_curvatures", "doffset_dray_parameter"):
+        np.testing.assert_allclose(getattr(on, name), getattr(off, name), rtol=1e-5)
+    record, expected = on.sensitivities[0], off.sensitivities[0]
+    np.testing.assert_array_equal(record.interface_indices, expected.interface_indices)
+    for name in ("dtravel_time_dreceiver", "dray_parameter_dreceiver", "dtravel_time_dsource",
+                 "dtravel_time_dinterface_depths", "dray_parameter_dinterface_depths"):
+        np.testing.assert_allclose(
+            getattr(record, name), getattr(expected, name), rtol=1e-5, atol=1e-18
+        )
+
+
+def test_evanescent_wave_at_a_receiver_on_the_last_interaction():
+    """Beyond the critical angle, the transmitted wave has no cosine and no derivatives."""
+    itinerary = laytracer.RayItinerary("P", [laytracer.Interaction(1000.0, "transmit", "P")])
+    result = laytracer.trace_rays(
+        [0.0, 0.0, 200.0], [4000.0, 0.0, 1000.0], _simple_model(), itinerary=itinerary,
+        requested=ALL_OUTPUTS,
+    )
+    assert result.travel_times[0] == pytest.approx(np.hypot(4000.0, 800.0) / 3000.0)
+    assert np.isfinite(result.endpoint_cosines[0, 0]) and np.isnan(result.endpoint_cosines[0, 1])
+    assert np.isnan(result.spreading[0])
+    assert not result.sensitivities[0].valid and "evanescent" in result.sensitivities[0].reason
+
+
+@pytest.mark.parametrize("bad", [
+    [0.0, 0.0, np.nan], [np.nan, 0.0, 100.0], [0.0, np.inf, 100.0],
+])
+def test_coordinates_must_be_finite(bad):
+    """A missing depth raises, and does not give the time of a horizontal ray."""
+    good = [600.0, 0.0, 50.0]
+    with pytest.raises(ValueError, match="sources must contain only finite"):
+        laytracer.trace_rays(bad, good, _simple_model())
+    with pytest.raises(ValueError, match="receivers must contain only finite"):
+        laytracer.trace_rays(good, [good, bad], _simple_model())
+
+
+@pytest.mark.parametrize("points", [[0.0, 100.0], [0.0, 0.0, 100.0, 1.0]])
+def test_coordinates_need_three_columns(points):
+    with pytest.raises(ValueError, match=r"shape \(N, 3\)"):
+        laytracer.trace_rays(points, [600.0, 0.0, 50.0], _simple_model())
+
+
+def test_reflector_at_or_above_depth_zero():
+    """Only the top of the model is the surface, wherever its depth is."""
+    model = _simple_model()
+    expected = laytracer.trace_rays(
+        [0.0, 0.0, 200.0], [600.0, 0.0, 300.0], model, reflection=[(1000.0, "P")]
+    )
+    for shift in (-1000.0, -5000.0):
+        moved = laytracer.trace_rays(
+            [0.0, 0.0, 200.0 + shift], [600.0, 0.0, 300.0 + shift],
+            model.assign(Depth=model["Depth"] + shift), reflection=[(1000.0 + shift, "P")],
+        )
+        assert moved.travel_times[0] == pytest.approx(expected.travel_times[0], rel=1e-12)
+    with pytest.raises(ValueError, match="top of the model"):
+        laytracer.trace_rays(
+            [0.0, 0.0, 700.0], [600.0, 0.0, 800.0], model.assign(Depth=model["Depth"] + 500.0),
+            reflection=[(500.0, "P")],
+        )
+
+
+def test_refraction_depth_given_twice():
+    with pytest.raises(ValueError, match="only once"):
+        laytracer.trace_rays(
+            [0.0, 0.0, 200.0], [600.0, 0.0, 1500.0], _simple_model(),
+            refraction=[(1000.0, "SV"), (1000.0, "P")],
+        )
+
+
+def test_small_input_checks():
+    """One output name, no receivers, no jobs, and an unknown coefficient convention."""
+    pair = ([0.0, 0.0, 200.0], [600.0, 0.0, 300.0], _simple_model())
+    assert laytracer.trace_rays(*pair, requested="travel_times").rays is None
+    empty = laytracer.trace_rays(pair[0], np.empty((0, 3)), pair[2])
+    assert empty.travel_times.shape == empty.ray_parameters.shape == (0,)
+    with pytest.raises(ValueError, match="n_jobs"):
+        laytracer.trace_rays(*pair, n_jobs=0, sequential_limit=0)
+    with pytest.raises(ValueError, match="transcoef_method"):
+        laytracer.trace_rays(*pair, transcoef_method="energy")
+
+
+WATER = pd.DataFrame({
+    "Depth": [0.0, 500.0, 1200.0],
+    "Vp": [1500.0, 2200.0, 3500.0],
+    "Vs": [0.0, 800.0, 1900.0],
+    "Rho": [1000.0, 2000.0, 2400.0],
+    "Qp": [1000.0, 100.0, 200.0],
+    "Qs": [0.0, 50.0, 100.0],
+})
+
+
+@pytest.mark.parametrize("phase", ["SV", "SH", ["P", "SV", "SH"]])
+@pytest.mark.parametrize("z_rcv", [100.0, 300.0, 900.0])
+def test_no_s_wave_crosses_a_fluid(phase, z_rcv):
+    """The outputs are NaN, with the reason, and the other pairs of the call keep their rays."""
+    receivers = [[600.0, 0.0, z_rcv], [600.0, 0.0, 1500.0]]
+    outputs = {"travel_times", "rays", "tstar", "spreading", "diagnostics", "sensitivities"}
+    with np.errstate(all="raise"):
+        result = laytracer.trace_rays(
+            [[0.0, 0.0, 100.0], [0.0, 0.0, 800.0]], receivers, WATER, source_phase=phase,
+            requested=outputs,
+        )
+    if isinstance(result, dict):
+        assert np.all(np.isfinite(result["P"].travel_times))
+        result = result["SH"]
+    assert np.all(np.isnan(result.travel_times[:2]))
+    assert np.isnan(result.tstar[0]) and np.isnan(result.spreading[0])
+    assert result.rays[0].shape == (0, 3)
+    assert not result.diagnostics[0].converged
+    assert "fluid" in result.diagnostics[0].failure_reason
+    assert not result.sensitivities[0].valid and "fluid" in result.sensitivities[0].reason
+    assert np.isfinite(result.travel_times[3])
+
+
+def test_multi_phase_coefficients_without_an_s_ray():
+    """The shared SV and SH ray of a fluid has a NaN product, and the P ray in it has 1."""
+    result = laytracer.trace_rays(
+        [0.0, 0.0, 100.0], [[600.0, 0.0, 100.0], [600.0, 0.0, 300.0]], WATER,
+        source_phase=["P", "SV", "SH"], requested={"travel_times", "trans_product"},
+    )
+    np.testing.assert_array_equal(result["P"].trans_product, 1.0)
+    for phase in ("SV", "SH"):
+        assert np.all(np.isnan(result[phase].trans_product))
+
+
+def test_coefficients_at_a_fluid_raise_a_clear_error():
+    pair = ([0.0, 0.0, 100.0], [600.0, 0.0, 900.0], WATER)
+    expected = np.sum(_two_point_leg_times([400.0, 400.0], [1500.0, 2200.0], 600.0))
+    assert laytracer.trace_rays(*pair).travel_times[0] == pytest.approx(expected, rel=1e-6)
+    for name in ("trans_product", "complex_coefficient_product"):
+        with pytest.raises(ValueError, match="solid on both sides"):
+            laytracer.trace_rays(*pair, requested={"travel_times", name})
+
+
+def _two_point_leg_times(h, v, offset):
+    """Times of the legs of the ray with the horizontal *offset*, from its ray parameter."""
+    h, v = np.asarray(h), np.asarray(v)
+    p = brentq(
+        lambda p: np.sum(h * p * v / np.sqrt(1.0 - (p * v) ** 2)) - offset,
+        0.0, (1.0 - 1e-12) / v.max(), xtol=1e-18, rtol=1e-14,
+    )
+    return h / (v * np.sqrt(1.0 - (p * v) ** 2))

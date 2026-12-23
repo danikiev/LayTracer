@@ -411,6 +411,8 @@ def rays_2d(
     ray_linewidth : float
         Ray line width.
     xlim, ylim : tuple, optional
+        Axis limits. By default, the depth axis starts at 0, or at the
+        highest of the model top, the rays and the markers above it.
     plot_model : bool
         If *True* (default), plot the velocity model background and
         set axis labels/titles.  If *False*, only plot the rays and
@@ -426,7 +428,8 @@ def rays_2d(
         a ``dVp_dz`` or ``dVs_dz`` column: its layers are drawn as thin
         bands on a continuous colour scale.
     layer_colors : sequence of str, optional
-        Custom colors for the velocity model layers. If omitted,
+        Custom colors, one for each unique velocity of the model in
+        ascending order of the velocity, not of the depth. If omitted,
         ``viridis`` is used.
     model_alpha : float
         Opacity of the velocity model layers (0.0 to 1.0). Default 1.0.
@@ -669,7 +672,7 @@ def rays_2d(
     if ylim:
         ax.set_ylim(ylim)
     elif plot_model:
-        # Default depth range from model (0 to bottom)
+        # Default depth range: from 0, or from what lies above it, to the bottom
         # Find max depth of model or rays
         z_max_model = depths[-1] / scale
         if rise is not None:
@@ -681,7 +684,13 @@ def rays_2d(
         
         # Add slight padding at bottom
         z_max_model *= 1.1
-        ax.set_ylim(z_max_model, 0)
+        tops = [0.0, depths[0] / scale]
+        tops += [(r[:, -1] if r.shape[1] == 2 else r[:, 2]).min() / scale for r in rays]
+        tops += [
+            np.atleast_2d(points)[:, -1].min() / scale
+            for points in (sources, receivers) if points is not None
+        ]
+        ax.set_ylim(z_max_model, min(tops))
         
     if equal_scale:
         ax.set_aspect("equal")
@@ -705,17 +714,18 @@ def rays_3d(
     Parameters
     ----------
     vel_df : pandas.DataFrame
-        Velocity model.
+        Velocity model.  Without *dip*, it is not drawn: the figure shows the
+        rays and the markers.
     rays : list of numpy.ndarray
         Each element is shape ``(M, 3)``.
     vel_type : str
-        ``'Vp'`` or ``'Vs'``.
+        Not used.
     sources, receivers : numpy.ndarray, optional
         Coordinate arrays for plotting markers.
     ray_color : str
         Ray trace colour.
     opacity : float
-        Layer surface opacity.
+        Opacity of the dipping interfaces. Not used without *dip*.
     dip : LayerDip, optional
         Common dip of the interfaces, as given to
         :func:`laytracer.trace_rays`.  The interfaces below the first row of

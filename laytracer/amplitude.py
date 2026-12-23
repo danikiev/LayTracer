@@ -43,6 +43,14 @@ def _check_q_vmax(q, vmax) -> None:
         raise ValueError("q and vmax must be given together.")
 
 
+def _check_solids(vs1, vs2) -> None:
+    if not (vs1 > 0.0 and vs2 > 0.0):
+        raise ValueError(
+            "Interface coefficients need a solid on both sides of the interface: Vs must "
+            f"be positive, got {vs1} and {vs2} m/s. Fluid layers are not supported."
+        )
+
+
 # =======================================================================
 #  Transmission coefficients
 # =======================================================================
@@ -125,10 +133,17 @@ def sh_rt_coefficients(
     -------
     dict
         Keys ``'Rshsh'`` and ``'Tshsh'`` with the same shape as *p*.
+
+    Raises
+    ------
+    ValueError
+        If one of the media is a fluid (zero S-wave velocity), or if only one
+        of *q* and *vmax* is given.
     """
     p = np.asarray(p, dtype=complex)
     csqrt = np.lib.scimath.sqrt
     _check_q_vmax(q, vmax)
+    _check_solids(vs1, vs2)
 
     if q is None:
         eta1 = csqrt(1.0 / (vs1 * vs1) - p * p)
@@ -195,10 +210,17 @@ def psv_rt_coefficients(
         Keys ``'Rpp'``, ``'Rps'``, ``'Rss'``, ``'Rsp'``,
         ``'Tpp'``, ``'Tps'``, ``'Tss'``, ``'Tsp'``.
         Each value has the same shape as *p* (complex).
+
+    Raises
+    ------
+    ValueError
+        If one of the media is a fluid (zero S-wave velocity), or if only one
+        of *q* and *vmax* is given.
     """
     p = np.asarray(p, dtype=complex)
     csqrt = np.lib.scimath.sqrt
     _check_q_vmax(q, vmax)
+    _check_solids(vs1, vs2)
 
     # Vertical slownesses
     if q is None:
@@ -380,6 +402,10 @@ def find_brewster_angles(
     result: dict[str, list[float]] = {}
     for key in keys:
         vals = np.abs(rt_coefficients[key])
+        if len(vals) != len(angles):
+            raise ValueError(
+                f"angles has {len(angles)} values, but the {key} coefficients have {len(vals)}."
+            )
         idx = _argrelmin(vals, order=order)[0]
         brewster = [float(angles[i]) for i in idx if vals[i] < threshold]
         if brewster:
