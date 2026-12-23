@@ -9,6 +9,7 @@ import pandas as pd
 import pytest
 
 import laytracer
+from laytracer import turning
 from laytracer.amplitude import psv_rt_coefficients
 from laytracer.model import ModelArrays
 from laytracer.turning import direct_branches, direct_turning_rays
@@ -910,3 +911,39 @@ def test_sensitivities_at_a_fold():
 def test_all_rays_need_finite_coordinates():
     with pytest.raises(ValueError, match="finite"):
         laytracer.trace_all_direct_rays([0.0, 0.0, np.nan], [1000.0, 0.0, 0.0], TRANSITION)
+
+
+@pytest.mark.parametrize("seed", range(3))
+def test_line_split_with_rounded_velocities_has_no_edge(seed):
+    """A jump of one rounding unit at a cut is not an edge."""
+    rng = np.random.default_rng(seed)
+    for _ in range(40):
+        v0, g = rng.uniform(1500.0, 2500.0), rng.uniform(0.3, 0.9)
+        cuts = np.sort(rng.uniform(300.0, 2500.0, 3))
+        split = _model([0.0, *cuts], [v0, *(v0 + g * cuts)], [g] * 4)
+        z1, z2, offset = rng.uniform(0.0, 300.0), rng.uniform(0.0, 300.0), rng.uniform(1500.0, 9000.0)
+        whole, parts = (
+            _trace([0.0, 0.0, z1], [offset, 0.0, z2], model, requested=ALL_OUTPUTS + ["sensitivities"])
+            for model in (_model([0.0], [v0], [g]), split)
+        )
+        assert math.isinf(parts.diagnostics[0].branch_edge_distance)
+        assert parts.kmah_indices[0] == 0 and parts.diagnostics[0].n_rays == 1
+        for name in ("travel_times", "ray_parameters", "spreading", "doffset_dray_parameter"):
+            np.testing.assert_allclose(getattr(parts, name), getattr(whole, name), rtol=1e-9)
+        np.testing.assert_allclose(parts.sensitivities[0].dtravel_time_dsource,
+                                   whole.sensitivities[0].dtravel_time_dsource, rtol=1e-9, atol=1e-15)
+
+
+def test_caches_of_the_model_have_a_limit(monkeypatch):
+    """Old depth pairs are dropped, also with several threads, and the rays do not change."""
+    monkeypatch.setattr(turning, "_CACHE_BYTES", 0)         # leaves the smallest size, 64 pairs
+    receivers = np.column_stack([np.linspace(900.0, 2300.0, 300), np.zeros(300),
+                                 np.linspace(0.0, 90.0, 300)])
+    expected = _trace([0.0, 0.0, 10.0], receivers, FANG_CHEN)
+    model = ModelArrays.from_dataframe(FANG_CHEN)
+    for z in receivers[:, 2]:
+        direct_branches(model, 10.0, z, "P")
+    assert len(model._turning_branches) == 64
+    threads = _trace([0.0, 0.0, 10.0], receivers, FANG_CHEN, n_jobs=4, backend="threading",
+                     sequential_limit=0, rays_per_chunk=20)
+    np.testing.assert_array_equal(threads.travel_times, expected.travel_times)

@@ -142,6 +142,10 @@ class ModelArrays:
         velocity in the ``Vp`` or ``Vs`` column and :math:`D_k` the
         ``Depth`` of the layer.  The first layer continues the same line
         above its top.
+    dip_cosine : float
+        Cosine of the common dip of the layers, 1 for horizontal ones.  For
+        dipping layers, ``depths`` holds the distances along their normal,
+        which are the ``Depth`` values times this cosine.
     """
 
     depths: np.ndarray
@@ -152,6 +156,7 @@ class ModelArrays:
     qs: np.ndarray | None = None
     gp: np.ndarray | None = None
     gs: np.ndarray | None = None
+    dip_cosine: float = 1.0
 
     @classmethod
     def from_dataframe(cls, vel_df: pd.DataFrame) -> "ModelArrays":

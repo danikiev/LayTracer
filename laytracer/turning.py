@@ -48,6 +48,7 @@ low-velocity channel (:func:`direct_channel`); it is not traced.
 from __future__ import annotations
 
 import math
+import threading
 from typing import NamedTuple, Sequence
 
 import numpy as np
@@ -82,6 +83,11 @@ _FLOAT_EPS = np.finfo(float).eps
 _SAMPLES = np.unique(np.concatenate((
     np.geomspace(1e-9, 1e-2, 64), np.linspace(0.0, 1.0, 513)[1:],
 )))
+
+# Largest memory of a cache on the model arrays (bytes).  The branches of one pair
+# of depths take about 5.2 kB for each layer and 80 bytes for each pair of layers.
+_CACHE_BYTES = 256 * 2**20
+_CACHE_LOCK = threading.Lock()
 
 _LEG_KEYS = ("h", "v", "v_bottom", "g", "vp", "vs", "vp_bottom", "vs_bottom", "rho", "qp", "qs")
 
@@ -167,6 +173,10 @@ class TurningBranch:
                 "A velocity gradient makes the velocity zero or negative on the path of the ray."
             )
         v_max = float(np.max(ends))
+        if self.v_edge < v_max <= self.v_edge * (1.0 + 1e-12):
+            # No faster leg, only rounding, as in _smooth_interface.
+            self.va, self.vb = np.minimum(self.va, self.v_edge), np.minimum(self.vb, self.v_edge)
+            v_max = self.v_edge
         if v_max > self.v_edge:
             self.u0, self.d_edge = v_max, v_max - self.v_edge
             self.z_start = z_edge + self.d_edge / self.g_signed
@@ -448,8 +458,8 @@ class TurningBranch:
 
         h, v_top, v_bot, g = _cat("h"), _cat("v"), _cat("v_bottom"), _cat("g")
         with np.errstate(divide="ignore", invalid="ignore"):
-            ca = np.sqrt((self.u0 - v_top + gw) * (u + v_top)) / u
-            cb = np.sqrt((self.u0 - v_bot + gw) * (u + v_bot)) / u
+            ca = np.sqrt((np.maximum(self.u0 - v_top, 0.0) + gw) * (u + v_top)) / u
+            cb = np.sqrt((np.maximum(self.u0 - v_bot, 0.0) + gw) * (u + v_bot)) / u
             if self.below:
                 ca[is_turn], cb[is_turn] = c_edge, 0.0
             else:
@@ -611,6 +621,26 @@ def _join(parts, turn, phase, start_z, end_z):
     return seg, mask
 
 
+def _cached(ma: ModelArrays, name: str, key: tuple, build):
+    """Return the entry *key* of the cache *name* on *ma*, made by *build* if it is missing.
+
+    The key starts with the two depths.  A full cache drops one entry for each
+    new one.  Other threads can use the same cache.
+    """
+    cache = ma.__dict__.setdefault(name, {})
+    value = cache.get(key)
+    if value is None:
+        value = build()
+        n = len(ma.depths)
+        with _CACHE_LOCK:
+            if len(cache) >= max(64, _CACHE_BYTES // (n * (5200 + 80 * n))):
+                # Not the oldest: receivers that are visited in turn would then all
+                # be dropped before their next use.
+                del cache[list(cache)[hash(key[:2]) % len(cache)]]
+            cache[key] = value
+    return value
+
+
 def direct_branches(
     ma: ModelArrays,
     z_src: float,
@@ -628,11 +658,10 @@ def direct_branches(
         return []
     phase = normalize_phase(phase)
     z_s, z_d = (float(z_src), float(z_rcv)) if z_src <= z_rcv else (float(z_rcv), float(z_src))
-    cache = ma.__dict__.setdefault("_turning_branches", {})
-    key = (z_s, z_d, phase)
-    if key not in cache:
-        cache[key] = _build_branches(ma, z_s, z_d, phase, gradients)
-    return cache[key]
+    return _cached(
+        ma, "_turning_branches", (z_s, z_d, phase),
+        lambda: _build_branches(ma, z_s, z_d, phase, gradients),
+    )
 
 
 def _crosses_fluid(segment: dict | None) -> bool:
@@ -756,11 +785,7 @@ def direct_runs(ma: ModelArrays, z_src: float, z_rcv: float, phase: str) -> Dire
     branches = direct_branches(ma, z_src, z_rcv, phase)
     phase = normalize_phase(phase)
     z_s, z_d = (float(z_src), float(z_rcv)) if z_src <= z_rcv else (float(z_rcv), float(z_src))
-    cache = ma.__dict__.setdefault("_turning_runs", {})
-    key = (z_s, z_d, phase)
-    if key not in cache:
-        cache[key] = _build_runs(branches)
-    return cache[key]
+    return _cached(ma, "_turning_runs", (z_s, z_d, phase), lambda: _build_runs(branches))
 
 
 def _build_runs(branches) -> DirectRuns:
@@ -1023,11 +1048,9 @@ def direct_channel(ma: ModelArrays, z_src: float, z_rcv: float, phase: str) -> b
     if gradient is None or not (np.any(gradient < 0.0) and np.any(gradient > 0.0)):
         return False
     z_s, z_d = (float(z_src), float(z_rcv)) if z_src <= z_rcv else (float(z_rcv), float(z_src))
-    cache = ma.__dict__.setdefault("_channels", {})
-    key = (z_s, z_d, normalize_phase(phase))
-    if key not in cache:
-        cache[key] = _channel(ma, z_s, z_d, phase)
-    return cache[key]
+    return _cached(
+        ma, "_channels", (z_s, z_d, normalize_phase(phase)), lambda: _channel(ma, z_s, z_d, phase)
+    )
 
 
 def _channel(ma, z_s, z_d, phase) -> bool:

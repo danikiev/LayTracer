@@ -665,3 +665,15 @@ def test_reflection_list_with_receivers_behind_the_reflector():
     for name in ("travel_times", "trans_product", "spreading"):
         np.testing.assert_array_equal(getattr(listed, name), getattr(planned, name))
     assert "not reachable" in listed.diagnostics[1].failure_reason
+
+
+def test_messages_give_the_depth_values_of_the_user():
+    """The depths of the frame of the layers do not appear in messages."""
+    model = _layers([0.0, 1200.0], [2000.0, 2500.0])
+    dip = laytracer.LayerDip(35.0)
+    with pytest.raises(ValueError, match="interface at depth 1200 "):
+        _trace([0.0, 0.0, 0.0], [[3000.0, 0.0, 0.0]], model.assign(dVp_dz=[0.0, 0.5]), dip,
+               itinerary=_itinerary(1200.0, "head"))
+    result = _trace([0.0, 0.0, 1200.0], [[500.0, 0.0, 100.0]], model, dip,
+                    itinerary=_itinerary(1200.0, "reflect"), requested=["travel_times", "diagnostics"])
+    assert "starting depth 1200 " in result.diagnostics[0].failure_reason

@@ -726,7 +726,7 @@ def compute_turning_ray_sensitivity(
 
     def _cosine(v):
         # The velocity of the turning point minus v, as in the branch.
-        return np.sqrt((branch.u0 - v + gw) * (u + v)) / u
+        return np.sqrt((np.maximum(branch.u0 - v, 0.0) + gw) * (u + v)) / u
 
     legs_before = _legs(float(source[2]), z_e)
     legs = legs_before + _legs(z_e, float(receiver[2]))

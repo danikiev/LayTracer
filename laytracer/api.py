@@ -690,6 +690,11 @@ def _listed_interactions(
     return tuple(interactions)
 
 
+def _user_depth(ma: ModelArrays, depth: float) -> str:
+    """Return the ``Depth`` value of an interface for a message, also for dipping layers."""
+    return f"{depth / ma.dip_cosine:.12g}"
+
+
 def _compile_ordered_itinerary(
     ma: ModelArrays,
     source_depth: float,
@@ -709,13 +714,14 @@ def _compile_ordered_itinerary(
         delta = interaction.depth - current_depth
         if abs(delta) <= depth_tolerance:
             raise _UnreachableError(
-                f"Cannot {interaction.kind} at the starting depth {interaction.depth} immediately."
+                f"Cannot {interaction.kind} at the starting depth "
+                f"{_user_depth(ma, interaction.depth)} immediately."
             )
         incoming_direction = 1.0 if delta > 0.0 else -1.0
         if direction is not None and incoming_direction != direction:
             raise _UnreachableError(
-                f"Interaction at depth {interaction.depth} is not reachable in the current "
-                "vertical direction."
+                f"Interaction at depth {_user_depth(ma, interaction.depth)} is not reachable "
+                "in the current vertical direction."
             )
         direction = incoming_direction
 
@@ -724,7 +730,8 @@ def _compile_ordered_itinerary(
         )
         if segment is None:
             raise _UnreachableError(
-                f"Cannot {interaction.kind} at the starting depth {interaction.depth} immediately."
+                f"Cannot {interaction.kind} at the starting depth "
+                f"{_user_depth(ma, interaction.depth)} immediately."
             )
         ray_segments.append(segment)
         properties = _material_beyond_interaction(
@@ -1700,9 +1707,9 @@ def _check_gradient_restrictions(
         for phase in source_phases:
             if any(interface_glide(ma, phase, row, above) is None for above in sides):
                 raise ValueError(
-                    f"A wave along the interface at depth {depth} would run where the "
-                    "velocity increases away from the interface. Rays that turn there "
-                    "arrive earlier at every offset."
+                    f"A wave along the interface at depth {_user_depth(ma, depth)} would run "
+                    "where the velocity increases away from the interface. Rays that turn "
+                    "there arrive earlier at every offset."
                 )
 
 
@@ -2011,7 +2018,9 @@ def trace_rays(
     tiles of at most ``rays_per_chunk`` rays. Each task writes its rays into
     NumPy columns, and the columns are copied into the preallocated output
     as soon as the task finishes. Memory use is therefore the output itself
-    plus a few tiles per worker, independent of the number of rays. With the
+    plus a few tiles per worker, independent of the number of rays. In a model
+    with velocity gradients, each process also keeps up to about 256 MB for the
+    turning rays of the pairs of depths that it has met. With the
     ``loky`` backend each worker gets one BLAS/OpenMP thread, because tracing
     makes no BLAS calls and OpenBLAS on Windows commits a buffer for every
     thread when NumPy is imported.
@@ -2145,6 +2154,7 @@ def trace_rays(
         raise ValueError("A refraction depth can be given only once.")
 
     user_inputs = (sources, receivers, velocity_df)
+    cos_dip = 1.0
     if dip is not None and dip.angle != 0.0:
         # Trace in the frame of the layers; _finish returns the results to the user.
         cos_dip = math.cos(math.radians(dip.angle))
@@ -2162,7 +2172,7 @@ def trace_rays(
     def _finish(traced):
         return traced if dip is None else _in_user_frame(traced, dip, *user_inputs)
 
-    ma = ModelArrays.from_dataframe(velocity_df)
+    ma = replace(ModelArrays.from_dataframe(velocity_df), dip_cosine=cos_dip)
     if ma.has_gradients:
         _check_gradient_restrictions(
             ma, source_phases, ordered_interactions,
