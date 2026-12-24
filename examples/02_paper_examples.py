@@ -17,6 +17,7 @@ import laytracer as lt
 import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
+from cmcrameri import cm
 
 # sphinx_gallery_thumbnail_number = -1
 
@@ -108,6 +109,7 @@ lt.plot.rays_2d(
     ylim=(600, -70),
     plot_model=True, 
     add_colorbar=True,
+    layer_colors=cm.batlow(np.linspace(0, 1, vel_df["Vp"].nunique())),
     model_alpha=0.5   
 )
 for i, x in enumerate(offsets_total):
@@ -191,6 +193,7 @@ lt.plot.rays_2d(
     ylim=(1050, -80),
     plot_model=True,
     add_colorbar=True,
+    layer_colors=cm.batlow(np.linspace(0, 1, vel_df["Vp"].nunique())),
     model_alpha=0.5   
 )
 for i, x in enumerate(targets):
@@ -271,6 +274,7 @@ lt.plot.rays_2d(
     equal_scale=False,
     add_colorbar=True,
     discrete_colorbar=True,
+    layer_colors=cm.batlow(np.linspace(0, 1, vel_df["Vp"].nunique())),
     model_alpha=0.5,
     unit="km"
 )
