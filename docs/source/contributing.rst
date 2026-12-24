@@ -84,5 +84,5 @@ Changelog
 
 ``CHANGELOG.md`` follows `Keep a Changelog <https://keepachangelog.com/en/1.1.0/>`_. Add
 your entry under ``[Unreleased]`` in the appropriate section, referencing the issue or
-pull request number. The documentation page is generated from this file, so there is
-nothing else to update.
+pull request number. The first entry after a release adds this heading again. The
+documentation page is generated from this file, so there is nothing else to update.

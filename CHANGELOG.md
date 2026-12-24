@@ -5,14 +5,14 @@ All notable changes to Laytracer will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [v0.6.0] - 2026-12-24
 
 ### Added
 
+- head waves, as the interaction kind ``Interaction(depth, "head", phase)``, and the first-arrival mode ``trace_rays(..., first_arrival=True)``, which returns the earliest of the direct wave and all head waves, with the new output ``branches``; gallery example 07 shows both (#24)
 - optional ``q`` and ``vmax`` keyword arguments of ``psv_rt_coefficients``, ``sh_rt_coefficients`` and ``normalize_rt_coefficient``, which evaluate the coefficients without cancellation near grazing incidence (#18)
 - ``RayResult.q``, the transformed ray parameter of the solved ray (#18)
 - support for PEP 440 pre-release tags such as ``v1.0.0rc1`` in the release workflows, described in ``RELEASE.md`` (#23)
-- head waves, as the interaction kind ``Interaction(depth, "head", phase)``, and the first-arrival mode ``trace_rays(..., first_arrival=True)``, which returns the earliest of the direct wave and all head waves, with the new output ``branches`` (#24)
 - a Comparisons section in the documentation, whose pages compare LayTracer with exact solutions and other codes from results stored by the scripts in ``comparisons/``; the first page compares the first-arrival mode with three grid eikonal solvers (#25)
 - ``doffset_dray_parameter``, ``endpoint_cosines`` and ``wavefront_curvatures``, opt-in outputs of ``trace_rays`` and ``solve`` with dX/dp, the cosines of the ray at both endpoints and the principal curvatures of the wavefront there (#26)
 - support for Python 3.15, which the tests now cover
@@ -25,6 +25,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - the package source is plain ASCII, which a test enforces; plot labels and the rendered documentation look as before (#22)
 - the reference list at the end of the PDF documentation is titled References, as on the HTML pages
 - the documentation requires Sphinx 9.1.1 or later, whose PDF tables work with the June 2026 LaTeX release, in place of the workaround in ``conf.py`` ([sphinx-doc/sphinx#14465](https://github.com/sphinx-doc/sphinx/issues/14465))
+- the gallery examples show velocity models and error maps in the color map batlow of ``cmcrameri``
+- building the package needs setuptools 77 or later, because the license is declared in the form that setuptools requires from February 2027
 
 ### Removed
 
@@ -35,9 +37,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - the live documentation shows the released version. GitHub Pages ignores a deployment from a tag when ``main`` has already deployed the same commit ([actions/deploy-pages#383](https://github.com/actions/deploy-pages/issues/383)), so a pushed ``v*`` tag now starts a ``docs.yml`` run on ``main`` that deploys the tag and checks the live site
 - the quadratic Newton step in q no longer stalls at large offsets: its roots are evaluated without cancellation, so the rays that fell back to the bracketed solver, about 5% at the default tolerance, converge in the quadratic step (#17)
-- travel times, t*, ray paths, geometrical spreading, interface coefficients and sensitivities keep full precision for near-grazing rays, which are now evaluated from ``q`` instead of the ray parameter; for a source just below a faster interface, travel times were off by up to 0.14 ms or were NaN, and for one only a rounding error below it the sensitivities were marked invalid, or belonged to the wrong layer for a horizontal ray (#18)
+- travel times, t*, ray paths, geometrical spreading, interface coefficients and sensitivities keep full precision for near-grazing rays, which are now evaluated from ``q`` instead of the ray parameter; for a source 1 mm or less below a faster interface, travel times were off by milliseconds up to seconds or were NaN, and for one only a rounding error below it the sensitivities were marked invalid, or belonged to the wrong layer for a horizontal ray (#18)
 - ``SolveDiagnostics.criticality_margin`` is evaluated from ``q`` and no longer reads 0 for near-grazing rays that still propagate (#19)
-- the example 5 plot title and the test docstrings show their non-ASCII characters again; an encoding error had replaced them with question marks since v0.4.0
+- the example 5 plot title and the test docstrings show their non-ASCII characters again; an encoding error had replaced them with question marks since v0.3.0
 - the documentation states correctly when sensitivity records are marked invalid, and every public function and dataclass documents its parameters, return values and fields (#21)
 - display formulas in the documentation no longer show a small vertical scroll bar in Chrome and Edge
 - the wheel holds only the ``laytracer`` package; ``docs``, ``examples`` and ``branding`` are no longer installed as top-level packages next to it (#27)
@@ -51,6 +53,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - ``TravelTimeApproximator`` skips anchor pairs that the itinerary cannot reach instead of failing, and ``predict(order=2)`` keeps the curvature across a horizontal ray (#37)
 - ``discretize_gradient_layer`` gives a thinner last layer the velocity at its middle depth and adds no layer without thickness (#37)
 - ``solve`` accepts ``tol=0``, and segments without quality factors if t* is not requested; ``plot.rays_2d`` shows what lies above depth 0 by default (#37)
+- all code examples of the README run as written; three of them stopped with an error
+- the logo and the license link of the README also work on the PyPI page
+- the text of gallery example 04 describes the spreading curves of its figure; it still described those of v0.4.0
 
 ## [v0.5.0] - 2026-10-12
 
@@ -238,7 +243,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - This changelog
 - GitHub Actions CI for pytest, docs build, and release automation
 
-[Unreleased]: https://github.com/danikiev/LayTracer/compare/v0.5.0...HEAD
+[v0.6.0]: https://github.com/danikiev/LayTracer/compare/v0.5.0...v0.6.0
 [v0.5.0]: https://github.com/danikiev/LayTracer/compare/v0.4.0...v0.5.0
 [v0.4.0]: https://github.com/danikiev/LayTracer/compare/v0.3.1...v0.4.0
 [v0.3.1]: https://github.com/danikiev/LayTracer/compare/v0.3.0...v0.3.1
