@@ -24,7 +24,7 @@ from matplotlib.lines import Line2D
 # Define velocity model and geometry
 # ----------------------------------
 #
-# The 3-layer model of example 01, with velocity increasing with depth. The
+# The four-layer model of example 01, with velocity increasing with depth. The
 # source and the receivers are at the surface, as in a refraction survey.
 
 vel_df = pd.DataFrame({
