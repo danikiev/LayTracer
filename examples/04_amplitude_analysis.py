@@ -256,8 +256,9 @@ plt.show()
 # 1. **Low-Velocity Channel**: Discrete layers funnelling rays.
 # 2. **Continuous Gradient**: Smoothly varying velocity (discretized).
 #
-# In flat 1D media, even with strong refraction, 
-# geometrical spreading for reflections remains growing and caustic-free.
+# In flat layers of constant velocity, the offset of a reflection always
+# grows with the ray parameter, so a reflection has no caustic. Its
+# spreading can still decrease with offset.
 #
 # Comparative Analysis of the Results:
 # 
@@ -272,16 +273,17 @@ plt.show()
 #    - The **Discrete Channel (Green)** follows a predictable parabolic 
 #      growth. The refraction is "lumped" at a single interface, after 
 #      which the rays travel straight.
-#    - The **Continuous Gradient (Blue)** stays "flatter" for mid-offsets 
-#      but then undergoes an aggressive "upturn" at large offsets (>12 km). 
-#      This happens because the continuous refraction makes the horizontal 
-#      offset :math:`x(p)` extremely sensitive to changes in take-off angle 
-#      as rays become grazing.
+#    - The **Continuous Gradient (Blue)** grows until about 8 km and then
+#      decreases. The rays bend down along their whole path, so the ray that
+#      leaves the source horizontally comes back to the surface at 14.2 km.
+#      Towards this offset, the rays become horizontal at both ends, and the
+#      spreading of a continuous gradient goes to zero.
+#    - The rise beyond 13 km comes from the layers of 50 m: in a layer of
+#      constant velocity, a nearly horizontal ray can reach any offset. A
+#      continuous gradient has no reflection beyond 14.2 km.
 #
-# 3. **Monotonicity**: Importantly, neither curve shows a "dip" or 
-#    singularity. In 1D flat media, :math:`dx/dp` remains positive for 
-#    reflections, meaning we see no caustics, only varying rates of 
-#    wavefield divergence.
+# 3. **No Caustics**: :math:`dx/dp` stays positive in both models, so
+#    neither curve has a singularity.
 
 # --- 1. Define Models & Trace Rays ---
 
