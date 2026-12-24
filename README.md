@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/source/_static/laytracer-logo-full.svg" alt="LayTracer logo" width="720">
+  <img src="https://raw.githubusercontent.com/danikiev/LayTracer/main/docs/source/_static/laytracer-logo-full.svg" alt="LayTracer logo" width="720">
 </p>
 
 [![DOI](https://zenodo.org/badge/1160026484.svg)](https://doi.org/10.5281/zenodo.18850919)
@@ -124,7 +124,7 @@ pip install -e .
 - Python ≥ 3.10
 - NumPy (≥ 2), SciPy, Pandas
 - Matplotlib, Plotly, cmcrameri
-- psutil, joblib (≥ 1.4)
+- psutil, joblib (≥ 1.6)
 
 ### NumPy's BLAS threads and memory
 
@@ -750,19 +750,19 @@ LayTracer/
 
 ## 📄 License
 
-LayTracer is released under the [MIT License](LICENSE).
+LayTracer is released under the [MIT License](https://github.com/danikiev/LayTracer/blob/main/LICENSE).
 
 ---
 
 ## 👤 Author
 
-[**Denis Anikiev**](@danikiev) — [danikiev@gmail.com](mailto:danikiev@gmail.com)
+[**Denis Anikiev**](https://github.com/danikiev) — [danikiev@gmail.com](mailto:danikiev@gmail.com)
 
 ---
 
 ## 📝 Citation
 
-If you use a LayTracer in your research, please cite:
+If you use LayTracer in your research, please cite:
 
 ```bibtex
 @software{Anikiev2026LayTracer,
@@ -784,9 +784,9 @@ If you use a specific version, please cite that version's DOI (available on the 
   title        = {{LayTracer}: {F}ast two-point seismic ray tracing in layered media},
   year         = {2026},
   publisher    = {Zenodo},
-  version      = {0.5.0},    
+  version      = {0.6.0},    
   license      = {MIT},
-  doi          = {10.5281/zenodo.23320288},
+  doi          = {10.5281/zenodo.25605649},
   url          = {https://github.com/danikiev/LayTracer}
 }
 ```

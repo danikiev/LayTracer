@@ -427,7 +427,7 @@ def rays_2d(
         unique velocity values in the model.  No effect for a model with
         a ``dVp_dz`` or ``dVs_dz`` column: its layers are drawn as thin
         bands on a continuous colour scale.
-    layer_colors : sequence of str, optional
+    layer_colors : sequence of colors, optional
         Custom colors, one for each unique velocity of the model in
         ascending order of the velocity, not of the depth. If omitted,
         ``viridis`` is used.

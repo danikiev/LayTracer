@@ -22,6 +22,7 @@ the source and receiver coordinates.
 
 import time
 
+from cmcrameri import cm
 import matplotlib.pyplot as plt
 from matplotlib.lines import Line2D
 import numpy as np
@@ -711,7 +712,7 @@ image = axis.imshow(
     origin="lower",
     aspect="equal",
     extent=[receiver_x[0] / 1000.0, receiver_x[-1] / 1000.0, source_x[0] / 1000.0, source_x[-1] / 1000.0],
-    cmap="magma",
+    cmap=cm.batlow,
 )
 axis.set_xlabel("Receiver position (km)")
 axis.set_ylabel("Source position (km)")
@@ -1049,7 +1050,7 @@ image = axis.pcolormesh(
     micro_source_z / 1000.0,
     micro_source_rms_error_ms,
     shading="nearest",
-    cmap="magma",
+    cmap=cm.batlow,
 )
 axis.axhline(0.7, color="white", linewidth=0.8, alpha=0.8)
 axis.axhline(1.4, color="white", linewidth=0.8, alpha=0.8)

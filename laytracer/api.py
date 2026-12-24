@@ -106,7 +106,7 @@ class _UnreachableError(ValueError):
 
 @dataclass(frozen=True)
 class Interaction:
-    """One ordered reflection or transmission in a prescribed itinerary.
+    """One ordered reflection, transmission or head wave in a prescribed itinerary.
 
     Parameters
     ----------
@@ -218,7 +218,8 @@ class TraceResult:
     endpoint_cosines : numpy.ndarray or None
         Cosines of the angle between the ray and the vertical at the source
         and at the receiver, shape ``(n_rays, 2)``.  With ``dip``, the angle
-        between the ray and the normal of the layers.
+        between the ray and the normal of the layers.  They have no sign, so
+        they do not tell whether the ray goes up or down.
     wavefront_curvatures : numpy.ndarray or None
         Principal curvatures of the wavefront (1/m), shape
         ``(n_rays, 2, 2)``: ``[:, 0]`` at the source and ``[:, 1]`` at the

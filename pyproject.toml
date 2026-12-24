@@ -1,6 +1,6 @@
 [build-system]
 requires = [
-    "setuptools >= 65",
+    "setuptools >= 77",
     "setuptools_scm[toml]",
     "wheel",
 ]
@@ -11,7 +11,8 @@ name = "laytracer"
 description = "LayTracer — a Python implementation of two-point seismic ray tracing in layered media"
 readme = "README.md"
 requires-python = ">=3.10"
-license = { file = "LICENSE" }
+license = "MIT"
+license-files = ["LICENSE"]
 authors = [    
     {name = "Denis Anikiev", email = "danikiev@gmail.com"},
 ]
@@ -35,9 +36,15 @@ dependencies = [
     "plotly",
     "cmcrameri",
     "psutil",
-    "joblib>=1.4"
+    "joblib>=1.6"
 ]
 dynamic = ["version"]
+
+[project.urls]
+Documentation = "https://danikiev.github.io/LayTracer/"
+Repository = "https://github.com/danikiev/LayTracer"
+Changelog = "https://danikiev.github.io/LayTracer/changelog.html"
+Issues = "https://github.com/danikiev/LayTracer/issues"
 
 [project.optional-dependencies]
 dev = [
@@ -58,4 +65,4 @@ include = ["laytracer", "laytracer.*"]
 
 [tool.setuptools_scm]
 version_file = "laytracer/version.py"
-fallback_version = "0.5.0rc1"
+fallback_version = "0.6.0"

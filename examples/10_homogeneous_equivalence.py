@@ -57,6 +57,7 @@ import laytracer as lt
 import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
+from cmcrameri import cm
 
 # sphinx_gallery_thumbnail_number = 2
 
@@ -169,6 +170,7 @@ ax = lt.plot.rays_2d(
     add_colorbar=True,
     model_alpha=0.5,
     discrete_colorbar=True,
+    layer_colors=[cm.batlow(0.5)],
     unit="km",
 )
 ax.set_title("(b) Homogeneous model — single layer")
@@ -236,6 +238,7 @@ ax = lt.plot.rays_2d(
     add_colorbar=True,
     model_alpha=0.5,
     discrete_colorbar=True,
+    layer_colors=[cm.batlow(0.5)],
     unit="km",
 )
 ax.set_title("(c) Two-layer model - identical parameters")
@@ -402,6 +405,7 @@ ax = lt.plot.rays_2d(
     add_colorbar=True,
     model_alpha=0.5,
     discrete_colorbar=True,
+    layer_colors=[cm.batlow(0.5)],
     unit="km",
 )
 ax.set_title("Offset fan - homogeneous model")
@@ -417,6 +421,7 @@ ax = lt.plot.rays_2d(
     add_colorbar=True,
     model_alpha=0.5,
     discrete_colorbar=True,
+    layer_colors=[cm.batlow(0.5)],
     unit="km",
 )
 ax.set_title("Offset fan - two-layer identical model")
