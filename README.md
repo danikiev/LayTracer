@@ -2,7 +2,7 @@
   <img src="https://raw.githubusercontent.com/danikiev/LayTracer/main/docs/source/_static/laytracer-logo-full.svg" alt="LayTracer logo" width="720">
 </p>
 
-[![DOI](https://zenodo.org/badge/1160026484.svg)](https://doi.org/10.5281/zenodo.18850919)
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.18850919.svg)](https://doi.org/10.5281/zenodo.18850919)
 [![PyPI](https://img.shields.io/pypi/v/laytracer.svg)](https://pypi.org/project/laytracer/)
 [![Pytest](https://github.com/danikiev/LayTracer/actions/workflows/pytest.yml/badge.svg)](https://github.com/danikiev/LayTracer/actions/workflows/pytest.yml)
 [![Docs](https://github.com/danikiev/LayTracer/actions/workflows/docs.yml/badge.svg)](https://github.com/danikiev/LayTracer/actions/workflows/docs.yml)
