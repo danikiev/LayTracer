@@ -16,7 +16,15 @@ Run it from the repository root, in the environment of ``environment.yml``::
     python comparisons/head_waves.py
 
 It writes the figures and tables of the page ``head_waves.rst`` into
-``docs/source/comparisons/head_waves/``.
+``docs/source/comparisons/head_waves/``. It also writes the sample of the
+check (``check.npz``, see ``check_pages.py``), with the exact reference, and
+the stored results of the solvers (``stored.npz``).
+
+After a change of LayTracer, a fast rerun recomputes only the LayTracer
+results, the figures and the tables. It reuses the stored exact reference and
+solver results, so it does not need the solvers::
+
+    python comparisons/head_waves.py --laytracer-only
 """
 
 from __future__ import annotations
@@ -25,24 +33,25 @@ import common
 
 common.one_thread()
 
+import argparse  # noqa: E402
+import json  # noqa: E402
 import time  # noqa: E402
 
 import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
-import pykonal  # noqa: E402
-import skfmm  # noqa: E402
 from cmcrameri import cm  # noqa: E402
-from fteikpy import Eikonal2D  # noqa: E402
 from joblib import Parallel, delayed  # noqa: E402
 from matplotlib.colors import ListedColormap  # noqa: E402
 from matplotlib.lines import Line2D  # noqa: E402
 from matplotlib.ticker import FormatStrFormatter, NullFormatter  # noqa: E402
 from matplotlib.patches import Patch  # noqa: E402
 
+import check_pages  # noqa: E402
 import laytracer as lt  # noqa: E402
 
 PAGE = "head_waves"
+STORED_FILE = "stored.npz"  # solver errors and error maps of the last full run
 DEPTHS = np.array([0.0, 1000.0, 2000.0, 3500.0])
 VP = np.array([3000.0, 4500.0, 5500.0, 6500.0])
 VS = np.array([1500.0, 2250.0, 2750.0, 3250.0])
@@ -65,12 +74,26 @@ TOLERANCES = (1e-4, 1e-9)  # offset tolerances of LayTracer (m): the default and
 BRANCH_STEP = 50.0         # cell size of the map of the first branch (m)
 TIMING_REPEATS = 3
 
+LAYTRACER_KWARGS = {"first_arrival": True, "requested": {"travel_times", "branches"},
+                    "verbose": False}
+# Statistics of Table 1: column, LayTracer output, kind (check_pages.statistic),
+# reference and mask (keys of the sample), format.
+TABLE_STATISTICS = (
+    ("Largest error, direct wave (s)", "travel_times", "largest_error", "exact_time",
+     "mask_direct", "{:.1e}"),
+    ("Largest error, head waves (s)", "travel_times", "largest_error", "exact_time",
+     "mask_head", "{:.1e}"),
+    ("Points with another first branch", "branches", "count_different", "exact_branch",
+     None, "{:d}"),
+)
+
 SOLVERS = ("fteikpy", "PyKonal", "scikit-fmm")
 SOLVER_STYLE = {"fteikpy": ("C0", "o"), "PyKonal": ("C1", "s"), "scikit-fmm": ("C2", "^")}
 BRANCH_NAMES = ["Direct wave"] + [f"Head wave along {d:.0f} m" for d in DEPTHS[1:]]
 BRANCH_COLORS = ["C0", "C1", "C2", "C3"]
 PACKAGES = ("numpy", "scipy", "pandas", "mpmath", "fteikpy", "pykonal",
             "scikit-fmm", "matplotlib", "cmcrameri")
+SOLVER_PACKAGES = ("fteikpy", "pykonal", "scikit-fmm")
 
 
 def velocity_frame() -> pd.DataFrame:
@@ -123,13 +146,42 @@ def exact_first_arrivals(points):
 # LayTracer
 # --------------------------------------------------------------------------
 
+def laytracer_receivers(points):
+    return np.column_stack([points[:, 0], np.zeros(len(points)), points[:, 1]])
+
+
 def laytracer_first_arrivals(points, tol=1e-4, n_jobs=1):
-    receivers = np.column_stack([points[:, 0], np.zeros(len(points)), points[:, 1]])
+    receivers = laytracer_receivers(points)
     start = time.perf_counter()
-    result = lt.trace_rays(np.zeros(3), receivers, velocity_frame(), first_arrival=True,
-                           requested={"travel_times", "branches"}, tol=tol,
-                           n_jobs=n_jobs, verbose=False)
+    result = lt.trace_rays(np.zeros(3), receivers, velocity_frame(), tol=tol, n_jobs=n_jobs,
+                           **LAYTRACER_KWARGS)
     return result.travel_times, np.asarray(result.branches), time.perf_counter() - start
+
+
+def reference_arrays(exact, branch):
+    """The exact reference and the masks of Table 1, as stored in the sample."""
+    return {"exact_time": exact, "exact_branch": branch,
+            "mask_direct": branch < 0, "mask_head": branch >= 0}
+
+
+def laytracer_results(points, exact, branch):
+    """LayTracer at each tolerance: the rows of Table 1, the largest error at the
+    default tolerance, and the outputs of the first of the timed runs."""
+    reference = reference_arrays(exact, branch)
+    laytracer_first_arrivals(points[:10])  # warm-up
+    rows, outputs = [], {}
+    for tol in TOLERANCES:
+        runs = [laytracer_first_arrivals(points, tol) for _ in range(TIMING_REPEATS)]
+        outputs[tol] = {"travel_times": runs[0][0], "branches": runs[0][1]}
+        row = {"Offset tolerance tol (m)": f"{tol:g}"}
+        for label, output, kind, ref, mask, fmt in TABLE_STATISTICS:
+            value = check_pages.statistic(kind, outputs[tol][output], reference[ref],
+                                          reference[mask] if mask else None)
+            row[label] = fmt.format(value)
+        row["Run time (s)"] = f"{np.median([r[2] for r in runs]):.2f}"
+        rows.append(row)
+    largest = float(np.max(np.abs(outputs[TOLERANCES[0]]["travel_times"] - exact)))
+    return rows, largest, outputs
 
 
 # --------------------------------------------------------------------------
@@ -157,6 +209,8 @@ def point_indices(points, h):
 
 def solve_fteikpy(h, sweeps=FTEIKPY_SWEEPS):
     """Fast sweeping; velocities in cells, the source is a point."""
+    from fteikpy import Eikonal2D
+
     x, z = grid_nodes(h)
     centres = 0.5 * (z[1:] + z[:-1])
     velocity = np.tile(layer_velocity(centres)[:, None], (1, len(x) - 1))
@@ -168,6 +222,8 @@ def solve_fteikpy(h, sweeps=FTEIKPY_SWEEPS):
 
 def solve_pykonal(h):
     """Fast marching; velocities at nodes, the source is one node."""
+    import pykonal
+
     x, z = grid_nodes(h)
     solver = pykonal.EikonalSolver(coord_sys="cartesian")
     solver.velocity.min_coords = (-PAD, 0.0, 0.0)
@@ -191,6 +247,8 @@ def solve_skfmm(h):
     source, where the time is the radius over the velocity of the top layer.
     ``travel_time`` returns the time from the circle, positive on both sides.
     """
+    import skfmm
+
     x, z = grid_nodes(h)
     zz, xx = np.meshgrid(z, x, indexing="ij")
     radius = SKFMM_START_CELLS * h
@@ -335,7 +393,51 @@ def figure_convergence(summary, laytracer_largest, path):
 # Tables
 # --------------------------------------------------------------------------
 
-def write_tables(out, summary, laytracer_rows, info):
+def write_tables(out, summary, laytracer_rows, info, rerun=None):
+    """Tables 1 to 3 and run.json. ``info`` describes the full run. A LayTracer-only
+    rerun, described by ``rerun``, keeps Table 2 and adds a row to Table 3."""
+    pd.DataFrame(laytracer_rows).to_csv(out / "laytracer.csv", index=False)
+    if rerun is None:
+        write_solver_table(out, summary)
+    info = dict(info)
+    info.pop("laytracer_rerun", None)
+    versions = info.pop("versions")
+    rows = [("Date", info["date"]),
+            ("LayTracer commit", info["laytracer_commit"]
+             + (" (modified)" if info["laytracer_modified"] else ""))]
+    if rerun is not None:
+        # Name what the rerun ran with when it is not what the run above ran with
+        changed = [f"{name} {version}" for name, version in rerun["versions"].items()
+                   if versions.get(name) != version]
+        if rerun["python"] != info["python"]:
+            changed.insert(0, f"Python {rerun['python']}")
+        if (rerun["platform"], rerun["processor"]) != (info["platform"], info["processor"]):
+            changed.append(f"{rerun['platform']}, {rerun['processor']}")
+        rows.append(("LayTracer rerun", f"{rerun['date']}, LayTracer commit "
+                     f"{rerun['laytracer_commit']}"
+                     + (" (modified)" if rerun["laytracer_modified"] else "")
+                     + (f", with {', '.join(changed)}" if changed else "")
+                     + ": Table 1 and the LayTracer results of Figures 1 to 3 were computed "
+                       "again; the other results are from the run above"))
+    rows += [("Python", info["python"]), ("Platform", info["platform"]),
+             ("Processor", info["processor"])]
+    rows += list(versions.items())
+    sweeps = (f"{FTEIKPY_SWEEPS}; a third sweep gives the same times" if info["sweep_change"] == 0
+              else f"{FTEIKPY_SWEEPS}; a third sweep changes the times by at most "
+                   f"{info['sweep_change']:.1e} s")
+    rows += [("Threads", "1"), ("Seed", "none: the comparison has no random numbers"),
+             ("fteikpy sweeps", sweeps),
+             ("scikit-fmm start", f"circle of radius {SKFMM_START_CELLS} h around the source"),
+             ("Command", info["command"])]
+    pd.DataFrame(rows, columns=["Item", "Value"]).to_csv(out / "run.csv", index=False)
+    run = {**info, "versions": versions}
+    if rerun is not None:
+        run["laytracer_rerun"] = rerun
+    common.write_json(run, out / "run.json")
+
+
+def write_solver_table(out, summary):
+    """Table 2."""
     table = pd.DataFrame({
         "Solver": summary.solver,
         "Interfaces": summary.interfaces,
@@ -347,59 +449,107 @@ def write_tables(out, summary, laytracer_rows, info):
         "Mean error (ms)": (1e3 * summary["mean"]).map(lambda v: f"{v:+.3f}"),
     })
     table.to_csv(out / "solvers.csv", index=False)
-    pd.DataFrame(laytracer_rows).to_csv(out / "laytracer.csv", index=False)
-    versions = info.pop("versions")
-    rows = [("Date", info["date"]),
-            ("LayTracer commit", info["laytracer_commit"]
-             + (" (modified)" if info["laytracer_modified"] else "")),
-            ("Python", info["python"]), ("Platform", info["platform"]),
-            ("Processor", info["processor"])]
-    rows += list(versions.items())
-    sweeps = (f"{FTEIKPY_SWEEPS}; a third sweep gives the same times" if info["sweep_change"] == 0
-              else f"{FTEIKPY_SWEEPS}; a third sweep changes the times by at most "
-                   f"{info['sweep_change']:.1e} s")
-    rows += [("Threads", "1"), ("Seed", "none: the comparison has no random numbers"),
-             ("fteikpy sweeps", sweeps),
-             ("scikit-fmm start", f"circle of radius {SKFMM_START_CELLS} h around the source"),
-             ("Command", info["command"])]
-    pd.DataFrame(rows, columns=["Item", "Value"]).to_csv(out / "run.csv", index=False)
-    common.write_json({**info, "versions": versions}, out / "run.json")
+
+
+# --------------------------------------------------------------------------
+# Stored results: the sample of the check and the solver results
+# --------------------------------------------------------------------------
+
+def write_sample(out, points, exact, branch, outputs, info):
+    """check.npz: the LayTracer calls of Table 1, their outputs, and the exact reference."""
+    arrays = {"receivers": laytracer_receivers(points), **reference_arrays(exact, branch)}
+    rounding = 1e-12 * float(np.nanmax(exact))
+    model = velocity_frame()
+    calls, statistics = [], []
+    for tol in TOLERANCES:
+        name = f"tol_{tol:g}"
+        converged = tol == min(TOLERANCES)
+        kwargs = {**LAYTRACER_KWARGS, "requested": sorted(LAYTRACER_KWARGS["requested"]),
+                  "tol": tol, "n_jobs": 1}
+        time_rule = {"rtol": 1e-12, "atol": rounding} if converged else {"values": False}
+        calls.append({"name": name, "function": "trace_rays", "model": "model",
+                      "source": [0.0, 0.0, 0.0], "receivers": "receivers", "kwargs": kwargs,
+                      "outputs": {"travel_times": time_rule, "branches": {"exact": True}}})
+        for output, values in outputs[tol].items():
+            arrays[f"{name}__{output}"] = values
+        for label, output, kind, ref, mask, fmt in TABLE_STATISTICS:
+            value = check_pages.statistic(kind, outputs[tol][output], arrays[ref],
+                                          arrays[mask] if mask else None)
+            statistics.append({"label": f"Table 1, tol = {tol:g} m, {label}", "kind": kind,
+                               "call": name, "output": output, "reference": ref, "mask": mask,
+                               "format": fmt, "value": value, "printed": fmt.format(value),
+                               "floor": rounding if kind == "largest_error" else None})
+    check_pages.save_sample(
+        out / check_pages.SAMPLE_FILE, calls=calls, statistics=statistics, arrays=arrays,
+        models={"model": {column: model[column].tolist() for column in model.columns}},
+        info={key: info[key] for key in ("date", "laytracer_commit", "laytracer_modified",
+                                         "command")})
+
+
+def write_stored(out, summary, maps, info):
+    """stored.npz: the solver errors of a full run, for a LayTracer-only rerun. Their run
+    times are not stored: a rerun keeps Table 2."""
+    keys = [list(key) for key in maps]
+    records = json.dumps(summary.drop(columns="elapsed").to_dict(orient="records"),
+                         default=lambda value: value.item())
+    about = {"date": info["date"], "laytracer_commit": info["laytracer_commit"],
+             "versions": {name: info["versions"].get(name) for name in SOLVER_PACKAGES}}
+    np.savez_compressed(out / STORED_FILE, info=np.array(json.dumps(about)),
+                        summary=np.array(records), map_keys=np.array(json.dumps(keys)),
+                        **{f"map_{i}": maps[tuple(key)] for i, key in enumerate(keys)})
+
+
+def load_stored(out, points):
+    """The exact reference, the solver errors and the run information of the last full run."""
+    with np.load(out / check_pages.SAMPLE_FILE, allow_pickle=False) as data:
+        if not np.array_equal(data["receivers"], laytracer_receivers(points)):
+            raise SystemExit("The points of the page changed: run the full script.")
+        exact, branch = data["exact_time"], data["exact_branch"]
+    with np.load(out / STORED_FILE, allow_pickle=False) as data:
+        summary = pd.DataFrame(json.loads(str(data["summary"])))
+        keys = json.loads(str(data["map_keys"]))
+        maps = {tuple(key): data[f"map_{i}"] for i, key in enumerate(keys)}
+    full_run = json.loads((out / "run.json").read_text(encoding="utf-8"))
+    return exact, branch, summary, maps, full_run
 
 
 def main():
+    parser = argparse.ArgumentParser(description="Compute the results of the page on head "
+                                                 "waves and first arrivals.")
+    parser.add_argument("--laytracer-only", action="store_true",
+                        help="recompute only the LayTracer results, and reuse the stored exact "
+                             "reference and solver results")
+    args = parser.parse_args()
     common.configure_matplotlib()
     out = common.output_dir(PAGE)
     points = section_points()
 
-    exact, branch = exact_first_arrivals(points)
-    print(f"Exact reference at {len(points)} points", flush=True)
+    if args.laytracer_only:
+        exact, branch, summary, maps, full_run = load_stored(out, points)
+        print(f"Stored results of the full run of {full_run['date']}", flush=True)
+    else:
+        exact, branch = exact_first_arrivals(points)
+        print(f"Exact reference at {len(points)} points", flush=True)
 
-    laytracer_first_arrivals(points[:10])  # warm-up
-    laytracer_rows = []
-    for tol in TOLERANCES:
-        runs = [laytracer_first_arrivals(points, tol) for _ in range(TIMING_REPEATS)]
-        times, branches, _ = runs[0]
-        error = np.abs(times - exact)
-        head = branch >= 0
-        laytracer_rows.append({
-            "Offset tolerance tol (m)": f"{tol:g}",
-            "Largest error, direct wave (s)": f"{error[~head].max():.1e}",
-            "Largest error, head waves (s)": f"{error[head].max():.1e}",
-            "Points with another first branch": int(np.sum(branches != branch)),
-            "Run time (s)": f"{np.median([r[2] for r in runs]):.2f}",
-        })
-        if tol == TOLERANCES[0]:
-            laytracer_largest = float(error.max())
+    laytracer_rows, laytracer_largest, outputs = laytracer_results(points, exact, branch)
     print(laytracer_rows, flush=True)
 
-    summary, maps = run_solvers(points, exact)
+    if not args.laytracer_only:
+        summary, maps = run_solvers(points, exact)
     bmap = branch_map()
     figure_first_arrivals(bmap, out / "first_arrivals.png")
     figure_error_maps(maps, bmap, out / "error_maps.png")
     figure_convergence(summary, laytracer_largest, out / "convergence.png")
 
-    info = common.run_information(PACKAGES, points=len(points), sweep_change=sweep_check())
-    write_tables(out, summary, laytracer_rows, info)
+    if args.laytracer_only:
+        rerun = common.run_information([p for p in PACKAGES if p not in SOLVER_PACKAGES])
+        write_tables(out, summary, laytracer_rows, full_run, rerun)
+        write_sample(out, points, exact, branch, outputs, rerun)
+    else:
+        info = common.run_information(PACKAGES, points=len(points), sweep_change=sweep_check())
+        write_stored(out, summary, maps, info)
+        write_tables(out, summary, laytracer_rows, info)
+        write_sample(out, points, exact, branch, outputs, info)
     print(f"Results in {out}")
 
 

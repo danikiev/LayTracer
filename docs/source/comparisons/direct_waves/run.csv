@@ -1,0 +1,20 @@
+Item,Value
+Date,2026-12-24
+LayTracer commit,8e43f6d
+Python,3.12.16
+Platform,Windows-11-10.0.26300-SP0
+Processor,"Intel64 Family 6 Model 170 Stepping 4, GenuineIntel"
+numpy,2.5.5
+scipy,1.18.1
+pandas,3.1.2
+mpmath,1.4.1
+pyrocko,2026.6.2
+obspy,1.5.1
+joblib,1.6.0
+matplotlib,3.11.2
+cmcrameri,2.0.2
+Threads,1
+Seed,"20261224, for the model with thin layers (numpy.random.default_rng)"
+cake,radius R = 3e10 m; flat model file to 40 km depth
+TauPy,"Earth-flattening transform with R = 6371 km, velocity tilt 1e-8"
+Command,python comparisons/direct_waves.py

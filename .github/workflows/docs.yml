@@ -62,6 +62,18 @@ jobs:
           python -m pip install --upgrade pip
           pip install -e .[docs]
 
+      - name: Check the stored comparison pages
+        # The comparison pages are computed by hand (comparisons/README.md). This step repeats
+        # the stored LayTracer calls of each page: an outdated page gives a warning on dev, and
+        # an error on main and for a release tag, so that a release cannot publish it
+        env:
+          STRICT: >-
+            ${{ (github.ref == 'refs/heads/main' ||
+                 startsWith(github.ref, 'refs/tags/v') ||
+                 startsWith(inputs.ref, 'refs/tags/v') ||
+                 startsWith(inputs.ref, 'v')) && '--strict' || '' }}
+        run: python comparisons/check_pages.py $STRICT
+
       - name: Record docs version
         id: version
         run: echo "version=$(python -c "from importlib.metadata import version; print(version('laytracer'))")" >> "$GITHUB_OUTPUT"

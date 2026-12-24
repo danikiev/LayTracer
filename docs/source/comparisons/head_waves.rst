@@ -142,7 +142,8 @@ Run
 ---
 
 .. csv-table:: **Table 3.** Information on the run that computed the results of
-   this page.
+   this page. A row "LayTracer rerun", if there is one, names a later run that
+   computed only the LayTracer results again.
    :file: head_waves/run.csv
    :header-rows: 1
 

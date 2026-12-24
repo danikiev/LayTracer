@@ -13,7 +13,9 @@ LayTracer with exact solutions and with other codes.
 
 | Script | Page | Run time |
 |---|---|---|
+| `direct_waves.py` | Direct waves in layered models | 10 to 20 minutes |
 | `head_waves.py` | Head waves and first arrivals | 1 to 2 minutes |
+| `check_pages.py` | All pages: the check of the stored results | seconds |
 
 ## Environment
 
@@ -35,11 +37,68 @@ it, which needs a C compiler.
 From the repository root:
 
 ```bash
+python comparisons/direct_waves.py
 python comparisons/head_waves.py
 ```
 
-The script limits BLAS, OpenMP and Numba to one thread, so that the run times
-of the codes can be compared. Then build the documentation as usual.
+Each script limits BLAS, OpenMP and Numba to one thread, so that the run times
+of the codes can be compared. The reference and the other codes run in
+parallel processes, one on each processor. To use fewer processors, set the
+environment variable `LOKY_MAX_CPU_COUNT`. Then build the documentation as
+usual.
+
+## Check of the stored results
+
+The documentation build does not run the scripts, so a page can show results
+that the current code no longer gives. `check_pages.py` finds such a page.
+
+- **Sample:** each page script also writes `check.npz` into the results folder
+  of its page. The file holds a sample of the LayTracer calls of the page,
+  with their inputs and outputs, the exact reference values, and the error
+  statistics that the page prints.
+- **Check:** `check_pages.py` repeats these calls with the installed LayTracer.
+  It needs only LayTracer and its dependencies, and it takes seconds:
+
+  ```bash
+  python comparisons/check_pages.py
+  ```
+
+- **CI:** the Docs workflow runs the check before the build. On `dev`, an
+  outdated page gives a warning. On `main` and for a release tag, the check
+  runs with `--strict` and the workflow fails, so that a release cannot
+  publish an outdated page.
+
+A page must be recomputed when one of these changes:
+
+- the pattern of missing values (NaN), or an integer output such as a branch;
+- a float output, by more than the tolerance stored with its call. Results
+  that converge to rounding error have a relative tolerance of 1e-12. Results
+  at the default tolerance of LayTracer are not compared one by one, because
+  the last step of the iteration can differ between platforms: their error
+  statistics are compared instead;
+- an error statistic, in the digits that the page prints, unless the stored
+  and the new value are both at the rounding level.
+
+Run times are not checked: each page gives them for the machine and the date
+of its run.
+
+## Recompute an outdated page
+
+After a change of LayTracer, a fast rerun recomputes only the LayTracer
+results of a page, with its figures and tables. It reuses the exact reference
+and the results of the other codes that the last full run stored (`check.npz`
+and `stored.npz`), so it does not need the other codes:
+
+```bash
+python comparisons/direct_waves.py --laytracer-only
+python comparisons/head_waves.py --laytracer-only
+```
+
+The table of the run information on the page keeps the information on the
+full run and gets a row "LayTracer rerun" with the date and the commit of the
+rerun. A full run is needed only when a case of the page or another code
+changes. Run the check again, and commit the new results with the change of
+LayTracer.
 
 ## Rules of every page
 
