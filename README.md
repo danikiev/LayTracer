@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/source/_static/laytracer-logo-full.svg" alt="LayTracer logo" width="720">
+  <img src="https://raw.githubusercontent.com/danikiev/LayTracer/main/docs/source/_static/laytracer-logo-full.svg" alt="LayTracer logo" width="720">
 </p>
 
 [![DOI](https://zenodo.org/badge/1160026484.svg)](https://doi.org/10.5281/zenodo.18850919)
@@ -600,19 +600,19 @@ LayTracer/
 
 ## 📄 License
 
-LayTracer is released under the [MIT License](LICENSE).
+LayTracer is released under the [MIT License](https://github.com/danikiev/LayTracer/blob/main/LICENSE).
 
 ---
 
 ## 👤 Author
 
-[**Denis Anikiev**](@danikiev) — [danikiev@gmail.com](mailto:danikiev@gmail.com)
+[**Denis Anikiev**](https://github.com/danikiev) — [danikiev@gmail.com](mailto:danikiev@gmail.com)
 
 ---
 
 ## 📝 Citation
 
-If you use a LayTracer in your research, please cite:
+If you use LayTracer in your research, please cite:
 
 ```bibtex
 @software{Anikiev2026LayTracer,
