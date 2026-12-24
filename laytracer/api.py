@@ -71,7 +71,7 @@ _COLUMNS = (
 
 @dataclass(frozen=True)
 class Interaction:
-    """One ordered reflection or transmission in a prescribed itinerary.
+    """One ordered reflection, transmission or head wave in a prescribed itinerary.
 
     Parameters
     ----------
@@ -175,7 +175,8 @@ class TraceResult:
         respect to the ray parameter (m^2/s), shape ``(n_rays,)``.
     endpoint_cosines : numpy.ndarray or None
         Cosines of the angle between the ray and the vertical at the source
-        and at the receiver, shape ``(n_rays, 2)``.
+        and at the receiver, shape ``(n_rays, 2)``. They have no sign, so
+        they do not tell whether the ray goes up or down.
     wavefront_curvatures : numpy.ndarray or None
         Principal curvatures of the wavefront (1/m), shape
         ``(n_rays, 2, 2)``: ``[:, 0]`` at the source and ``[:, 1]`` at the

@@ -15,6 +15,7 @@ import laytracer as lt
 import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
+from cmcrameri import cm
 from laytracer.model import discretize_gradient_layer
 
 # sphinx_gallery_thumbnail_number = 2
@@ -96,6 +97,7 @@ lt.plot.rays_2d(
     add_colorbar=True,
     model_alpha=0.6,
     discrete_colorbar=True,
+    layer_colors=cm.batlow(np.linspace(0, 1, len(vel_df))),
     unit="km",
 )
 ax.set_title("Ray paths from deep source to surface receivers")
@@ -333,6 +335,7 @@ lt.plot.rays_2d(
     sources=src_p, receivers=rcvs_p, ax=ax1, 
     vel_type="Vp", model_alpha=0.6,
     plot_model=True, add_colorbar=True, discrete_colorbar=True, unit="km",
+    layer_colors=cm.batlow(np.linspace(0, 1, len(refr_df))),
 )
 ax1.set_title("Ray paths - Discrete Low-Velocity Channel")
 ax1.set_ylim(3.5, 0)
@@ -344,6 +347,7 @@ lt.plot.rays_2d(
     sources=src_p, receivers=rcvs_p, ax=ax2, 
     vel_type="Vp", model_alpha=0.6,
     plot_model=True, add_colorbar=True, discrete_colorbar=False, unit="km",
+    layer_colors=cm.batlow(np.linspace(0, 1, len(grad_df))),
 )
 ax2.set_title("Ray paths - Continuous Velocity Gradient")
 ax2.set_ylim(3.5, 0)

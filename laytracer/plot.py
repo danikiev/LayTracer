@@ -408,7 +408,7 @@ def rays_2d(
     discrete_colorbar : bool
         If *True* (default *False*), quantize the colormap to the
         unique velocity values in the model.
-    layer_colors : sequence of str, optional
+    layer_colors : sequence of colors, optional
         Custom colors, one for each unique velocity of the model in
         ascending order of the velocity, not of the depth. If omitted,
         ``viridis`` is used.
