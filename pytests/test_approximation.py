@@ -397,3 +397,89 @@ def test_second_order_predictor_handles_both_moving_reflected_endpoints():
     first_error = abs(first.travel_times[0] - exact.travel_times[0])
     second_error = abs(second.travel_times[0] - exact.travel_times[0])
     assert second_error < first_error / 100.0
+
+
+@pytest.mark.parametrize("depth", [300.0, np.nextafter(300.0, np.inf)])
+def test_anchor_a_rounding_error_below_an_interface_serves_the_layer_above(depth):
+    """The anchor ray runs in the upper layer, so the anchor covers no source below it."""
+    model = pd.DataFrame({
+        "Depth": [0.0, 300.0], "Vp": [2000.0, 5000.0], "Vs": [1100.0, 2800.0],
+    })
+    receiver = np.array([[1000.0, 0.0, 0.0]])
+    approximator = laytracer.TravelTimeApproximator.fit(
+        np.array([[0.0, 0.0, depth]]), receiver, model,
+        source_max_distance=20.0, receiver_max_distance=1.0, n_jobs=1,
+    )
+    sources = np.array([[0.0, 0.0, 295.0], [0.0, 0.0, 310.0]])
+    prediction = approximator.predict(sources, receiver)
+
+    assert prediction.valid_mask.tolist() == [True, False]
+    exact = np.hypot(1000.0, 295.0) / 2000.0
+    assert prediction.travel_times[0] == pytest.approx(exact, abs=1e-5)
+
+
+@pytest.mark.parametrize("z_src, z_rcv", [
+    (300.0, np.nextafter(300.0, 0.0)), (np.nextafter(300.0, 0.0), 300.0),
+])
+def test_horizontal_anchor_between_both_sides_of_an_interface(z_src, z_rcv):
+    """The anchor ray runs in the upper layer, so it covers no ray in the lower one."""
+    model = pd.DataFrame({
+        "Depth": [0.0, 300.0], "Vp": [2000.0, 5000.0], "Vs": [1100.0, 2800.0],
+    })
+    approximator = laytracer.TravelTimeApproximator.fit(
+        np.array([[0.0, 0.0, z_src]]), np.array([[1000.0, 0.0, z_rcv]]), model,
+        source_max_distance=20.0, receiver_max_distance=20.0, n_jobs=1,
+    )
+    above, below = (
+        approximator.predict(np.array([[0.0, 0.0, z]]), np.array([[1000.0, 0.0, z]]))
+        for z in (295.0, 310.0)
+    )
+    assert above.valid_mask[0]
+    assert above.travel_times[0] == pytest.approx(0.5, rel=1e-14)
+    assert not below.valid_mask[0]
+
+
+@pytest.mark.parametrize("itinerary", [None, laytracer.RayItinerary("P", [])])
+def test_second_order_of_a_horizontal_pair_is_exact(itinerary):
+    """An itinerary without interactions is the direct wave."""
+    fitted = laytracer.TravelTimeApproximator.fit(
+        [0.0, 0.0, 500.0], [300.0, 0.0, 500.0], _model(), itinerary=itinerary,
+        source_max_distance=90.0, receiver_max_distance=90.0, n_jobs=1,
+    )
+    prediction = fitted.predict([0.0, 0.0, 500.0], [300.0, 60.0, 500.0], order=2)
+    assert prediction.travel_times[0] == pytest.approx(np.hypot(300.0, 60.0) / 2600.0, rel=1e-12)
+
+
+def test_second_order_of_a_horizontal_pair_across_a_rounding_error():
+    """The curvature across a horizontal ray counts, although its X_p is infinite."""
+    fitted = laytracer.TravelTimeApproximator.fit(
+        [0.0, 0.0, np.nextafter(700.0, 0.0)], [300.0, 0.0, 700.0], _model(),
+        source_max_distance=90.0, receiver_max_distance=90.0, n_jobs=1,
+    )
+    first, second = (
+        fitted.predict([0.0, 0.0, np.nextafter(700.0, 0.0)], [300.0, 10.0, 700.0], order=order)
+        for order in (1, 2)
+    )
+    exact = np.hypot(300.0, 10.0) / 2600.0
+    assert abs(first.travel_times[0] - exact) > 6e-5
+    assert second.travel_times[0] == pytest.approx(exact, abs=1e-7)
+
+
+@pytest.mark.parametrize("receiver_max_distance", [None, 250.0])
+def test_fit_with_pairs_that_the_itinerary_cannot_reach(receiver_max_distance):
+    """A well that crosses the reflector keeps its receivers down to it."""
+    depths = np.arange(100.0, 1301.0, 200.0)
+    well = np.column_stack([np.full(depths.size, 800.0), np.zeros(depths.size), depths])
+    fitted = laytracer.TravelTimeApproximator.fit(
+        [[0.0, 0.0, 200.0], [50.0, 0.0, 200.0]], well, _model(),
+        itinerary=laytracer.RayItinerary("P", [laytracer.Interaction(700.0, "reflect", "P")]),
+        source_max_distance=60.0, receiver_max_distance=receiver_max_distance, n_jobs=1,
+    )
+    reachable = depths <= 700.0
+    prediction = fitted.predict()
+    for reasons in prediction.reason_matrix:
+        np.testing.assert_array_equal(reasons == "ok", reachable)
+        np.testing.assert_array_equal(reasons == "unreachable_topology", ~reachable)
+    times = fitted.anchor_trace.travel_times
+    for key, time, record in zip(fitted.anchor_topologies, times, fitted.anchor_trace.sensitivities):
+        assert (key is None) == np.isnan(time) == (record is None)

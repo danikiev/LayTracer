@@ -26,3 +26,8 @@ html[data-theme="dark"] {
     background: transparent !important;
     box-shadow: none !important;
 }
+
+/* No vertical scroll bar beside the formulas in Chrome and Edge; wide formulas still scroll sideways */
+div.math mjx-container {
+    overflow-y: hidden;
+}

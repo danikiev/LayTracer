@@ -12,12 +12,48 @@ References
 
 from __future__ import annotations
 
+import cmath
+
 import numpy as np
 
 
-# ═══════════════════════════════════════════════════════════════════════
+def _cosine_from_q(v, q, vmax):
+    r"""Return :math:`\sqrt{1 - p^2 v^2}` from the transformed ray parameter.
+
+    With :math:`q = p\,v_{\max}/\sqrt{1 - p^2 v_{\max}^2}`,
+
+    .. math::
+        1 - p^2 v^2 = \frac{1 + (1 - v^2/v_{\max}^2)\,q^2}{1 + q^2},
+
+    which keeps its precision as :math:`p\,v_{\max} \to 1`, where the direct
+    expression cancels.  The root is imaginary (evanescent) for
+    :math:`v > 1/p`.
+    """
+    s = 1.0 - (v / vmax) ** 2
+    if np.ndim(q) == 0:
+        # Scalar fast path for ray tracing; same branch as scimath.sqrt.
+        q = float(q)
+        return cmath.sqrt((1.0 + s * q * q) / (1.0 + q * q))
+    q = np.asarray(q, dtype=float)
+    return np.asarray(np.lib.scimath.sqrt((1.0 + s * q * q) / (1.0 + q * q)), dtype=complex)
+
+
+def _check_q_vmax(q, vmax) -> None:
+    if (q is None) != (vmax is None):
+        raise ValueError("q and vmax must be given together.")
+
+
+def _check_solids(vs1, vs2) -> None:
+    if not (vs1 > 0.0 and vs2 > 0.0):
+        raise ValueError(
+            "Interface coefficients need a solid on both sides of the interface: Vs must "
+            f"be positive, got {vs1} and {vs2} m/s. Fluid layers are not supported."
+        )
+
+
+# =======================================================================
 #  Transmission coefficients
-# ═══════════════════════════════════════════════════════════════════════
+# =======================================================================
 
 def transmission_normal(
     v1: float,
@@ -33,7 +69,7 @@ def transmission_normal(
     Parameters
     ----------
     v1, rho1 : float
-        Velocity (m/s) and density (kg/m³) on the incident side.
+        Velocity (m/s) and density (kg/m^3) on the incident side.
     v2, rho2 : float
         Velocity and density on the transmitted side.
 
@@ -56,6 +92,9 @@ def sh_rt_coefficients(
     rho1: float,
     vs2: float,
     rho2: float,
+    *,
+    q=None,
+    vmax=None,
 ) -> dict:
     r"""Compute SH-SH reflection and transmission coefficients.
 
@@ -81,17 +120,37 @@ def sh_rt_coefficients(
         S-wave velocity and density of the incident medium.
     vs2, rho2 : float
         S-wave velocity and density of the transmitted medium.
+    q, vmax : float or array_like, optional
+        Transformed ray parameter
+        :math:`q = p\,v_{\max}/\sqrt{1 - p^2 v_{\max}^2}` and the largest
+        velocity :math:`v_{\max}` along the ray, given together.  The
+        vertical slownesses are then evaluated as
+        :math:`\eta_i = v_{Si}^{-1}\sqrt{(1 + (1 - v_{Si}^2/v_{\max}^2)\,q^2)/(1 + q^2)}`,
+        which keeps full precision near grazing incidence, where
+        :math:`p\,v_{\max} \to 1`.
 
     Returns
     -------
     dict
         Keys ``'Rshsh'`` and ``'Tshsh'`` with the same shape as *p*.
+
+    Raises
+    ------
+    ValueError
+        If one of the media is a fluid (zero S-wave velocity), or if only one
+        of *q* and *vmax* is given.
     """
     p = np.asarray(p, dtype=complex)
     csqrt = np.lib.scimath.sqrt
+    _check_q_vmax(q, vmax)
+    _check_solids(vs1, vs2)
 
-    eta1 = csqrt(1.0 / (vs1 * vs1) - p * p)
-    eta2 = csqrt(1.0 / (vs2 * vs2) - p * p)
+    if q is None:
+        eta1 = csqrt(1.0 / (vs1 * vs1) - p * p)
+        eta2 = csqrt(1.0 / (vs2 * vs2) - p * p)
+    else:
+        eta1 = _cosine_from_q(vs1, q, vmax) / vs1
+        eta2 = _cosine_from_q(vs2, q, vmax) / vs2
     zeta1 = rho1 * vs1 * vs1 * eta1
     zeta2 = rho2 * vs2 * vs2 * eta2
     denom = zeta1 + zeta2
@@ -103,9 +162,9 @@ def sh_rt_coefficients(
     return dict(Rshsh=Rshsh, Tshsh=Tshsh)
 
 
-# ═══════════════════════════════════════════════════════════════════════
+# =======================================================================
 #  Full P-SV reflection / transmission matrix
-# ═══════════════════════════════════════════════════════════════════════
+# =======================================================================
 
 def psv_rt_coefficients(
     p,
@@ -115,6 +174,9 @@ def psv_rt_coefficients(
     vp2: float,
     vs2: float,
     rho2: float,
+    *,
+    q=None,
+    vmax=None,
 ) -> dict:
     r"""Compute all eight P-SV reflection/transmission coefficients.
 
@@ -134,6 +196,13 @@ def psv_rt_coefficients(
         P-velocity, S-velocity, density of the *incident* medium.
     vp2, vs2, rho2 : float
         Same for the *transmitted* medium.
+    q, vmax : float or array_like, optional
+        Transformed ray parameter
+        :math:`q = p\,v_{\max}/\sqrt{1 - p^2 v_{\max}^2}` and the largest
+        velocity :math:`v_{\max}` along the ray, given together.  The four
+        vertical slownesses are then evaluated from *q* as in
+        :func:`sh_rt_coefficients`, which keeps full precision near grazing
+        incidence.
 
     Returns
     -------
@@ -141,15 +210,29 @@ def psv_rt_coefficients(
         Keys ``'Rpp'``, ``'Rps'``, ``'Rss'``, ``'Rsp'``,
         ``'Tpp'``, ``'Tps'``, ``'Tss'``, ``'Tsp'``.
         Each value has the same shape as *p* (complex).
+
+    Raises
+    ------
+    ValueError
+        If one of the media is a fluid (zero S-wave velocity), or if only one
+        of *q* and *vmax* is given.
     """
     p = np.asarray(p, dtype=complex)
     csqrt = np.lib.scimath.sqrt
+    _check_q_vmax(q, vmax)
+    _check_solids(vs1, vs2)
 
     # Vertical slownesses
-    eta_a1 = csqrt(1.0 / (vp1 * vp1) - p * p)
-    eta_a2 = csqrt(1.0 / (vp2 * vp2) - p * p)
-    eta_b1 = csqrt(1.0 / (vs1 * vs1) - p * p)
-    eta_b2 = csqrt(1.0 / (vs2 * vs2) - p * p)
+    if q is None:
+        eta_a1 = csqrt(1.0 / (vp1 * vp1) - p * p)
+        eta_a2 = csqrt(1.0 / (vp2 * vp2) - p * p)
+        eta_b1 = csqrt(1.0 / (vs1 * vs1) - p * p)
+        eta_b2 = csqrt(1.0 / (vs2 * vs2) - p * p)
+    else:
+        eta_a1 = _cosine_from_q(vp1, q, vmax) / vp1
+        eta_a2 = _cosine_from_q(vp2, q, vmax) / vp2
+        eta_b1 = _cosine_from_q(vs1, q, vmax) / vs1
+        eta_b2 = _cosine_from_q(vs2, q, vmax) / vs2
 
     a = rho2 * (1.0 - 2.0 * vs2 * vs2 * p * p) - rho1 * (1.0 - 2.0 * vs1 * vs1 * p * p)
     b = rho2 * (1.0 - 2.0 * vs2 * vs2 * p * p) + 2.0 * rho1 * vs1 * vs1 * p * p
@@ -163,7 +246,7 @@ def psv_rt_coefficients(
 
     D = E * F + G * H * p * p
 
-    # At exactly critical or grazing angles D → 0, producing 0/0 (NaN).
+    # At exactly critical or grazing angles D -> 0, producing 0/0 (NaN).
     # Suppress the resulting numpy warnings; the NaN values are correct
     # (the coefficients are singular at those isolated ray parameters).
     with np.errstate(invalid="ignore", divide="ignore"):
@@ -265,9 +348,9 @@ def find_critical_angles(
     return result
 
 
-# ═══════════════════════════════════════════════════════════════════════
+# =======================================================================
 #  Brewster-angle detection
-# ═══════════════════════════════════════════════════════════════════════
+# =======================================================================
 
 def find_brewster_angles(
     rt_coefficients: dict,
@@ -282,13 +365,13 @@ def find_brewster_angles(
     at which a reflection or transmission coefficient passes through
     zero or a deep minimum.  Unlike critical angles, which depend only
     on velocity ratios, Brewster angles depend on *all six* elastic
-    parameters (Vp, Vs, ρ in both media) and arise from destructive
+    parameters (Vp, Vs and density in both media) and arise from destructive
     interference between displacement potentials at the interface.
 
     Parameters
     ----------
     rt_coefficients : dict
-        Output of :func:`psv_rt_coefficients` — each value is a 1-D
+        Output of :func:`psv_rt_coefficients`; each value is a 1-D
         array of complex coefficients.
     angles : array_like
         Incidence angles (degrees) corresponding to the ray-parameter
@@ -319,6 +402,10 @@ def find_brewster_angles(
     result: dict[str, list[float]] = {}
     for key in keys:
         vals = np.abs(rt_coefficients[key])
+        if len(vals) != len(angles):
+            raise ValueError(
+                f"angles has {len(angles)} values, but the {key} coefficients have {len(vals)}."
+            )
         idx = _argrelmin(vals, order=order)[0]
         brewster = [float(angles[i]) for i in idx if vals[i] < threshold]
         if brewster:
@@ -326,9 +413,9 @@ def find_brewster_angles(
     return result
 
 
-# ═══════════════════════════════════════════════════════════════════════
-#  Červený normalized displacement coefficients
-# ═══════════════════════════════════════════════════════════════════════
+# =======================================================================
+#  Cerveny (2001) normalized displacement coefficients
+# =======================================================================
 
 def normalize_rt_coefficient(
     R_bar,
@@ -337,8 +424,11 @@ def normalize_rt_coefficient(
     rho_in: float,
     v_out: float,
     rho_out: float,
+    *,
+    q=None,
+    vmax=None,
 ):
-    r"""Apply Červený (2001) normalization to a displacement R/T coefficient.
+    r"""Apply the :cite:t:`Cerveny2001` normalization to a displacement R/T coefficient.
 
     Eq. 5.3.10:
 
@@ -360,11 +450,17 @@ def normalize_rt_coefficient(
     v_in : float
         Phase velocity of the incident wave (m/s).
     rho_in : float
-        Density of the incident medium (kg/m³).
+        Density of the incident medium (kg/m^3).
     v_out : float
         Phase velocity of the outgoing (reflected/transmitted) wave (m/s).
     rho_out : float
-        Density of the outgoing medium (kg/m³).
+        Density of the outgoing medium (kg/m^3).
+    q, vmax : float or array_like, optional
+        Transformed ray parameter
+        :math:`q = p\,v_{\max}/\sqrt{1 - p^2 v_{\max}^2}` and the largest
+        velocity :math:`v_{\max}` along the ray, given together.  Then
+        :math:`P = \sqrt{(1 + (1 - V^2/v_{\max}^2)\,q^2)/(1 + q^2)}`, which
+        keeps full precision near grazing incidence.
 
     Returns
     -------
@@ -373,8 +469,14 @@ def normalize_rt_coefficient(
     """
     csqrt = np.lib.scimath.sqrt
     p = np.asarray(p)
-    P_in = csqrt(1.0 - v_in**2 * p**2)
-    P_out = csqrt(1.0 - v_out**2 * p**2)
+    _check_q_vmax(q, vmax)
+    if q is None:
+        P_in = csqrt(1.0 - v_in**2 * p**2)
+        P_out = csqrt(1.0 - v_out**2 * p**2)
+    else:
+        q = np.broadcast_to(np.asarray(q, dtype=float), p.shape)
+        P_in = _cosine_from_q(v_in, q, vmax)
+        P_out = _cosine_from_q(v_out, q, vmax)
     denom = v_in * rho_in * P_in
     if p.ndim == 0:
         if abs(denom) < 1e-30:

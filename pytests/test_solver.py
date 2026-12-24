@@ -1,9 +1,12 @@
 r"""Tests for the core solver: offset equation, Newton iteration, and solve()."""
 
+import decimal
 import inspect
+import warnings
 import numpy as np
 import pandas as pd
 import pytest
+from scipy.optimize import brentq
 
 import laytracer
 
@@ -32,6 +35,9 @@ def test_solve_additive_arguments_follow_the_legacy_positional_contract():
         "max_iter",
         "need_complex_coefficient_product",
         "need_diagnostics",
+        "need_doffset_dray_parameter",
+        "need_endpoint_cosines",
+        "need_wavefront_curvatures",
     ]
 
 
@@ -59,6 +65,59 @@ def _homo_model(v=5000.0, depth=5000.0):
         "Qp":    [500.0],
         "Qs":    [250.0],
     })
+
+
+def _grazing_model():
+    """Three-layer model whose half-space is the fastest layer."""
+    return pd.DataFrame({
+        "Depth": [0.0, 1000.0, 2000.0],
+        "Vp":    [1500.0, 5000.0, 7000.0],
+        "Vs":    [857.0, 2857.0, 4000.0],
+        "Rho":   [2000.0, 2400.0, 2700.0],
+        "Qp":    [100.0, 200.0, 400.0],
+        "Qs":    [50.0, 100.0, 200.0],
+    })
+
+
+def _direct_solve(df, z_src, z_rcv, offset, **kwargs):
+    """Solve one direct P ray through the layer stack between two depths."""
+    stack = laytracer.build_layer_stack(df, z_src=z_src, z_rcv=z_rcv)
+    segments = [{
+        "h": stack.h, "v": stack.vp, "vp": stack.vp, "vs": stack.vs, "rho": stack.rho,
+        "qp": stack.qp, "qs": stack.qs, "phase": "P",
+        "start_z": z_src, "end_z": z_rcv
+    }]
+    res = laytracer.solve(
+        stack.h, stack.vp, segments, [], offset, z_src=z_src, z_rcv=z_rcv, **kwargs
+    )
+    return res, stack
+
+
+def _q_reference(h, v, offset):
+    """Cancellation-free direct ray: solve X(q) = offset, evaluate the legs in q.
+
+    Returns q, the leg cosines and the relative geometrical spreading.
+    """
+    vmax = v.max()
+    lmd = v / vmax
+    s = 1.0 - lmd**2
+    q = brentq(
+        lambda q: np.sum(h * lmd * q / np.sqrt(1.0 + s * q * q)) - offset,
+        0.0, 1e15, xtol=1e-300, rtol=4 * np.finfo(float).eps, maxiter=500,
+    )
+    c = np.sqrt((1.0 + s * q * q) / (1.0 + q * q))
+    p = q / (vmax * np.sqrt(1.0 + q * q))
+    dxdp = np.sum(lmd * h / (1.0 + s * q * q) ** 1.5) * vmax * (1.0 + q * q) ** 1.5
+    spreading = np.sqrt(offset * dxdp * c[0] * c[-1] / p)
+    return q, c, spreading
+
+
+def _margin_reference(x, z=1.0):
+    """1 - x / sqrt(x**2 + z**2), evaluated as written in 50-digit arithmetic."""
+    with decimal.localcontext() as ctx:
+        ctx.prec = 50
+        x, z = decimal.Decimal(x), decimal.Decimal(z)
+        return float(1 - x / (x * x + z * z).sqrt())
 
 
 
@@ -195,6 +254,18 @@ class TestNewton:
             
         assert min(residuals) < 1e-2 * X_target
         assert residuals[-1] < residuals[0]
+
+    def test_far_field_quadratic_root_does_not_cancel(self):
+        """A far-field step still moves when 4|AC| is below eps * B**2."""
+        h = np.array([1000.0, 1000.0, 100.0])
+        lmd = np.array([1500.0, 5000.0, 7000.0]) / 7000.0
+        X_target = 105000.0
+        # Iterate at which the textbook root formula returned a zero step
+        q_stalled = 1037.59998733142
+        assert laytracer.offset(q_stalled, h, lmd) - X_target > 1e-4
+
+        _, X_new = laytracer.newton_step(q_stalled, X_target, h, lmd)
+        assert abs(X_new - X_target) < 1e-9
 
 
 # ═══════════════════════════════════════════════════════════════════════
@@ -440,3 +511,220 @@ class TestSolve:
             f"Ray should be flatter in fast deep layer (dx/dz={ratios[0]:.3f}) "
             f"than in slow shallow layer (dx/dz={ratios[-1]:.3f})"
         )
+
+    @pytest.mark.parametrize("tol", [1e-4, 1e-6])
+    def test_far_field_converges_without_fallback(self, tol):
+        """A ray at 50 times the source depth converges in the quadratic step."""
+        df = pd.DataFrame({
+            "Depth": [0.0, 1000.0, 2000.0],
+            "Vp":    [1500.0, 5000.0, 7000.0],
+            "Vs":    [857.0, 2857.0, 4000.0],
+            "Rho":   [2000.0, 2400.0, 2700.0],
+            "Qp":    [100.0, 200.0, 400.0],
+            "Qs":    [50.0, 100.0, 200.0],
+        })
+        z_src, z_rcv = 2100.0, 0.0
+        stack = laytracer.build_layer_stack(df, z_src=z_src, z_rcv=z_rcv)
+
+        h = stack.h
+        v = stack.vp
+        segments = [{
+            "h": h, "v": v, "vp": stack.vp, "vs": stack.vs, "rho": stack.rho,
+            "qp": stack.qp, "qs": stack.qs, "phase": "P",
+            "start_z": z_src, "end_z": z_rcv
+        }]
+
+        res = laytracer.solve(
+            h,
+            v,
+            segments,
+            [],
+            105000.0,
+            z_src=z_src,
+            z_rcv=z_rcv,
+            requested={"travel_times", "diagnostics"},
+            tol=tol,
+        )
+        assert res.diagnostics.method == "q_newton"
+        assert res.diagnostics.iterations <= 2
+        assert res.diagnostics.absolute_offset_residual <= tol
+
+    def test_large_offset_rays_need_no_fallback(self):
+        """Seeded rays at 10-100 times the depth converge without the fallback."""
+        rng = np.random.default_rng(17)
+        for _ in range(200):
+            n = int(rng.integers(2, 21))
+            h = np.exp(rng.uniform(np.log(20.0), np.log(1000.0), n))
+            v = rng.uniform(1500.0, 7000.0, n)
+            z = float(np.sum(h))
+            segments = [{
+                "h": h, "v": v, "vp": v, "vs": v / 1.8, "rho": np.ones(n),
+                "qp": None, "qs": None, "phase": "P",
+                "start_z": z, "end_z": 0.0,
+            }]
+            target = 10.0 ** rng.uniform(1.0, 2.0) * z
+
+            res = laytracer.solve(
+                h,
+                v,
+                segments,
+                [],
+                target,
+                z_src=z,
+                z_rcv=0.0,
+                requested={"travel_times", "diagnostics"},
+                tol=1e-6,
+            )
+            assert res.diagnostics.method == "q_newton", (
+                f"fallback for {n} layers at offset/depth {target / z:.1f}"
+            )
+
+    def test_grazing_ray_outputs_match_q_evaluation(self):
+        """Travel time, t*, spreading and path end stay exact for a grazing ray."""
+        offset = 21000.0
+        res, stack = _direct_solve(
+            _grazing_model(), 2000.1, 0.0, offset,
+            requested={"travel_times", "rays", "tstar", "spreading"}, tol=1e-9,
+        )
+        h, v = stack.h, stack.vp
+        q, c, spreading = _q_reference(h, v, offset)
+        assert q > 1e5
+
+        assert res.travel_time == pytest.approx(np.sum(h / (v * c)), rel=1e-11)
+        assert res.tstar == pytest.approx(np.sum(h / (v * c * stack.qp)), rel=1e-11)
+        assert res.spreading == pytest.approx(spreading, rel=1e-11)
+        assert res.ray_path[-1, 0] == pytest.approx(offset, abs=1e-8)
+
+    @pytest.mark.parametrize("below", [1e-6, 1e-3, 0.1, 1.0])
+    def test_source_just_below_fast_interface(self, below):
+        """A source just below a faster interface gives finite, exact travel times."""
+        tops = np.arange(0.0, 1801.0, 200.0)
+        vp = np.array(
+            [1320.5, 1777.0, 2164.0, 2588.5, 2913.0, 3203.5, 3550.5, 3754.0, 3887.0, 5820.0]
+        )
+        df = pd.DataFrame({"Depth": tops, "Vp": vp, "Vs": vp / 1.75})
+        for z_rcv in (15.0, 455.0):
+            with warnings.catch_warnings():
+                warnings.simplefilter("error")
+                res, stack = _direct_solve(
+                    df, 1800.0 + below, z_rcv, 3000.0,
+                    requested={"travel_times"}, tol=1e-9,
+                )
+            _, c, _ = _q_reference(stack.h, stack.vp, 3000.0)
+            assert res.travel_time == pytest.approx(
+                np.sum(stack.h / (stack.vp * c)), rel=1e-12
+            )
+
+    def test_spreading_returned_at_very_large_q(self):
+        """Spreading stays defined when 1 - (p vmax)^2 is far below 1e-15."""
+        offset = 21000.0
+        res, stack = _direct_solve(
+            _grazing_model(), 2000.0 + 1e-4, 0.0, offset,
+            requested={"travel_times", "spreading", "diagnostics"}, tol=1e-9,
+        )
+        _, _, spreading = _q_reference(stack.h, stack.vp, offset)
+        assert res.diagnostics.final_q > 1e8
+        assert res.spreading == pytest.approx(spreading, rel=1e-11)
+
+    def test_large_offset_travel_times_match_q_evaluation(self):
+        """Seeded rays at 10-100 times the depth: exact travel times and path ends."""
+        rng = np.random.default_rng(18)
+        for _ in range(100):
+            n = int(rng.integers(2, 21))
+            h = np.exp(rng.uniform(np.log(20.0), np.log(1000.0), n))
+            v = rng.uniform(1500.0, 7000.0, n)
+            z = float(np.sum(h))
+            segments = [{
+                "h": h, "v": v, "vp": v, "vs": v / 1.8, "rho": np.ones(n),
+                "qp": None, "qs": None, "phase": "P",
+                "start_z": z, "end_z": 0.0,
+            }]
+            target = 10.0 ** rng.uniform(1.0, 2.0) * z
+
+            res = laytracer.solve(
+                h,
+                v,
+                segments,
+                [],
+                target,
+                z_src=z,
+                z_rcv=0.0,
+                requested={"travel_times", "rays"},
+                tol=1e-9,
+            )
+            _, c, _ = _q_reference(h, v, target)
+            assert res.travel_time == pytest.approx(np.sum(h / (v * c)), rel=1e-11)
+            assert res.ray_path[-1, 0] == pytest.approx(target, rel=1e-12, abs=1e-8)
+
+    @pytest.mark.parametrize("below", [10.0, 0.1, 1e-3, 1e-4])
+    def test_criticality_margin_keeps_precision_near_grazing(self, below):
+        """The criticality margin equals 1 - p vmax at the solved q to full precision."""
+        res, _ = _direct_solve(
+            _grazing_model(), 2000.0 + below, 0.0, 21000.0,
+            requested={"travel_times", "diagnostics"}, tol=1e-9,
+        )
+        margin = res.diagnostics.criticality_margin
+        assert margin > 0.0
+        assert margin == pytest.approx(
+            _margin_reference(res.diagnostics.final_q), rel=1e-13, abs=0.0
+        )
+
+    # Binary fractions keep 500 - dz exact, so the stack thickness is dz itself
+    @pytest.mark.parametrize("dz", [1.0, 2.0**-7, 2.0**-14])
+    def test_single_leg_criticality_margin_keeps_precision(self, dz):
+        """A nearly horizontal straight leg reports its exact criticality margin."""
+        offset = 10000.0
+        res, _ = _direct_solve(
+            _homo_model(), 500.0, 500.0 - dz, offset,
+            requested={"travel_times", "diagnostics"},
+        )
+        margin = res.diagnostics.criticality_margin
+        assert margin > 0.0
+        assert margin == pytest.approx(_margin_reference(offset, dz), rel=1e-13, abs=0.0)
+
+    def test_single_leg_that_ends_at_an_interaction(self):
+        """The coefficient of an interaction at the end of a path with one leg counts."""
+        segment = {
+            "h": np.array([800.0]), "v": np.array([3000.0]), "vp": np.array([3000.0]),
+            "vs": np.array([1700.0]), "rho": np.array([2300.0]),
+            "phase": "P", "start_z": 200.0, "end_z": 1000.0,
+        }
+        reflection = {
+            "type": "reflection", "depth": 1000.0, "in_phase": "P", "out_phase": "P",
+            "seg_idx": 0, "vp_beyond": 4500.0, "vs_beyond": 2600.0, "rho_beyond": 2600.0,
+        }
+        result = laytracer.solve(
+            segment["h"], segment["v"], [segment], [reflection], 600.0, 200.0, 1000.0,
+            requested={"travel_times", "ray_parameters", "complex_coefficient_product"},
+        )
+        assert result.travel_time == pytest.approx(1000.0 / 3000.0, rel=1e-12)
+        expected = laytracer.psv_rt_coefficients(
+            result.ray_parameter, 3000.0, 1700.0, 2300.0, 4500.0, 2600.0, 2600.0
+        )["Rpp"]
+        assert result.complex_coefficient_product == pytest.approx(complex(expected), rel=1e-12)
+
+    def test_quality_factors_are_needed_for_tstar_only(self):
+        segment = {"h": np.array([500.0, 300.0]), "v": np.array([2000.0, 3000.0]),
+                   "phase": "P", "start_z": 0.0, "end_z": 800.0}
+        args = (segment["h"], segment["v"], [segment], [], 400.0, 0.0, 800.0)
+        assert np.isfinite(laytracer.solve(*args).travel_time)
+        with pytest.raises(ValueError, match="required when tstar"):
+            laytracer.solve(*args, requested={"travel_times", "tstar"})
+
+    def test_zero_tolerance(self):
+        """tol=0 asks for the best offset that double precision gives, also for steep rays."""
+        h, v = np.array([800.0, 1000.0, 500.0]), np.array([2000.0, 3500.0, 3000.0])
+        segment = {"h": h, "v": v, "phase": "P", "start_z": 0.0, "end_z": 2300.0}
+        for offset in np.geomspace(1e-3, 1e5, 60):
+            result = laytracer.solve(
+                h, v, [segment], [], offset, 0.0, 2300.0, tol=0.0,
+                requested={"travel_times", "diagnostics"},
+            )
+            assert result.diagnostics.absolute_offset_residual <= 1e-14 * max(offset, 1.0)
+
+    @pytest.mark.parametrize("offset", [-700.0, np.nan])
+    def test_offset_must_not_be_negative(self, offset):
+        segment = {"h": np.array([500.0]), "v": np.array([2000.0]), "phase": "P",
+                   "start_z": 0.0, "end_z": 500.0}
+        with pytest.raises(ValueError, match="epicentral_dist"):
+            laytracer.solve(segment["h"], segment["v"], [segment], [], offset, 0.0, 500.0)

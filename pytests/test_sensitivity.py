@@ -1,8 +1,11 @@
 """Analytic fixed-topology sensitivity tests."""
 
+import dataclasses
+
 import numpy as np
 import pandas as pd
 import pytest
+from scipy.optimize import brentq
 
 import laytracer
 
@@ -59,6 +62,102 @@ def test_homogeneous_velocity_and_endpoint_sensitivities():
         delta / (velocity * distance),
         rtol=1e-12,
         atol=1e-15,
+    )
+
+
+def test_grazing_sensitivities_match_q_evaluation():
+    """Leg cosines from q keep the sensitivities exact for a grazing ray."""
+    model = pd.DataFrame({
+        "Depth": [0.0, 1000.0, 2000.0],
+        "Vp": [1500.0, 5000.0, 7000.0],
+        "Vs": [857.0, 2857.0, 4000.0],
+    })
+    offset = 21000.0
+    result = _trace(
+        np.array([0.0, 0.0, 2000.1]),
+        np.array([offset, 0.0, 0.0]),
+        model,
+        requested={"travel_times", "sensitivities"},
+    )
+    sensitivity = result.sensitivities[0]
+
+    # Cancellation-free reference: solve X(q) = offset, cosines from q
+    h = np.array([1000.0, 1000.0, 0.1])
+    v = np.array([1500.0, 5000.0, 7000.0])
+    lmd = v / v.max()
+    s = 1.0 - lmd**2
+    q = brentq(
+        lambda q: np.sum(h * lmd * q / np.sqrt(1.0 + s * q * q)) - offset,
+        0.0, 1e15, xtol=1e-300, rtol=4 * np.finfo(float).eps, maxiter=500,
+    )
+    c = np.sqrt((1.0 + s * q * q) / (1.0 + q * q))
+    assert q > 1e5
+
+    assert sensitivity.valid
+    k = list(sensitivity.vp_layer_indices).index(2)
+    assert sensitivity.dtravel_time_dvp[k] == pytest.approx(
+        -h[2] / (v[2] ** 2 * c[2]), rel=1e-11
+    )
+    assert abs(sensitivity.dtravel_time_dsource[2]) == pytest.approx(
+        c[2] / v[2], rel=1e-11
+    )
+
+
+@pytest.mark.parametrize("end", ["source", "receiver"])
+@pytest.mark.parametrize("phase", ["P", "SV"])
+@pytest.mark.parametrize("beyond", [np.spacing(300.0), 5e-10])
+def test_endpoint_a_rounding_error_beyond_an_interface(beyond, phase, end):
+    """A leg too thin for the solver adds nothing to the derivatives either."""
+    model = pd.DataFrame({
+        "Depth": [0.0, 300.0], "Vp": [2000.0, 5000.0], "Vs": [1100.0, 2800.0],
+    })
+
+    def trace(depth):
+        points = [np.array([0.0, 0.0, depth]), np.array([1000.0, 0.0, 0.0])]
+        if end == "receiver":
+            points.reverse()
+        return _trace(*points, model, source_phase=phase,
+                      requested={"travel_times", "sensitivities"}).sensitivities[0]
+
+    on_interface, beyond_it = trace(300.0), trace(300.0 + beyond)
+    assert beyond_it.valid
+    for field in dataclasses.fields(on_interface):
+        if field.name not in ("valid", "reason"):
+            np.testing.assert_allclose(
+                getattr(beyond_it, field.name), getattr(on_interface, field.name),
+                rtol=1e-9, atol=1e-16, err_msg=field.name,
+            )
+    # The ray is a straight line in the upper layer: T = D / v
+    velocity = 2000.0 if phase == "P" else 1100.0
+    derivative = beyond_it.dtravel_time_dvp if phase == "P" else beyond_it.dtravel_time_dvs
+    np.testing.assert_allclose(derivative, [-np.hypot(1000.0, 300.0) / velocity**2], rtol=1e-9)
+
+
+@pytest.mark.parametrize("phase", ["P", "SV"])
+@pytest.mark.parametrize("z_src, z_rcv", [
+    (300.0, np.nextafter(300.0, 0.0)), (np.nextafter(300.0, 0.0), 300.0),
+])
+def test_horizontal_ray_between_both_sides_of_an_interface(z_src, z_rcv, phase):
+    """Rounding puts one endpoint above the interface: the ray runs in the upper layer."""
+    model = pd.DataFrame({
+        "Depth": [0.0, 300.0], "Vp": [2000.0, 5000.0], "Vs": [1100.0, 2800.0],
+    })
+    result = _trace(np.array([0.0, 0.0, z_src]), np.array([1000.0, 0.0, z_rcv]), model,
+                    source_phase=phase, requested={"travel_times", "sensitivities"})
+    sensitivity = result.sensitivities[0]
+    if phase == "P":
+        velocity, layers = 2000.0, sensitivity.vp_layer_indices
+        derivative = sensitivity.dtravel_time_dvp
+    else:
+        velocity, layers = 1100.0, sensitivity.vs_layer_indices
+        derivative = sensitivity.dtravel_time_dvs
+    assert sensitivity.valid
+    np.testing.assert_allclose(result.travel_times, [1000.0 / velocity], rtol=1e-14)
+    np.testing.assert_array_equal(layers, [0])
+    np.testing.assert_allclose(derivative, [-1000.0 / velocity**2], rtol=1e-14)
+    assert sensitivity.ray_parameter == pytest.approx(1.0 / velocity, rel=1e-14)
+    np.testing.assert_allclose(
+        sensitivity.dtravel_time_dreceiver, [1.0 / velocity, 0.0, 0.0], rtol=1e-14
     )
 
 
@@ -169,3 +268,66 @@ def test_chunked_sensitivities_keep_source_major_order():
             -distance / 2000.0**2, rel=1e-12
         )
         assert result.diagnostics[flat_index].converged
+
+
+def _interface_shift(model, row, step, source, receiver, **kwargs):
+    """Time change per metre if only the interface in *row* moves by *step*."""
+    moved = model.copy()
+    moved.loc[row, "Depth"] += step
+    times = [
+        _trace(source, receiver, m, requested={"travel_times"}, **kwargs).travel_times[0]
+        for m in (model, moved)
+    ]
+    return (times[1] - times[0]) / step
+
+
+THREE_LAYERS = pd.DataFrame({
+    "Depth": [0.0, 1000.0, 2000.0],
+    "Vp": [2000.0, 3000.0, 4000.0],
+    "Vs": [1100.0, 1700.0, 2300.0],
+})
+
+
+@pytest.mark.parametrize("z_src, z_rcv, step", [
+    (300.0, 1000.0, 0.01),       # the path ends above the interface at 1000 m
+    (1700.0, 1000.0, -0.01),     # the path ends below it
+    (1000.0, 300.0, 0.01),
+    (300.0, 2000.0, 0.01),       # crosses the interface at 1000 m, ends on the one at 2000 m
+])
+def test_interface_at_the_depth_of_an_endpoint(z_src, z_rcv, step):
+    """The end of the ray moves with the endpoint, not with the interface."""
+    source, receiver = [0.0, 0.0, z_src], [400.0, 0.0, z_rcv]
+    record = _trace(
+        source, receiver, THREE_LAYERS, requested={"travel_times", "sensitivities"}
+    ).sensitivities[0]
+    derivatives = dict(zip(record.interface_indices, record.dtravel_time_dinterface_depths))
+    for row in (1, 2):
+        expected = _interface_shift(THREE_LAYERS, row, step, source, receiver)
+        assert derivatives.get(row, 0.0) == pytest.approx(expected, rel=1e-4, abs=1e-12)
+
+
+def test_rows_with_one_depth_share_the_derivative():
+    """The derivatives of the rows at a repeated depth add up to that of moving them together."""
+    def trace(depth):
+        model = pd.DataFrame({
+            "Depth": [0.0, depth, depth], "Vp": [2000.0, 2500.0, 3000.0],
+            "Vs": [1100.0, 1400.0, 1700.0],
+        })
+        return _trace([0.0, 0.0, 300.0], [900.0, 0.0, 1700.0], model,
+                      requested={"travel_times", "sensitivities"})
+
+    change = laytracer.linearized_ray_change(
+        trace(1000.0).sensitivities[0], delta_interface_depths=[0.0, 1.0, 1.0]
+    )
+    expected = 0.5 * (trace(1001.0).travel_times[0] - trace(999.0).travel_times[0])
+    assert change.delta_travel_time == pytest.approx(expected, rel=1e-4)
+
+
+def test_first_row_of_the_model_is_no_interface():
+    """A ray across the top of the model has one leg in the first layer."""
+    record = _trace(
+        [0.0, 0.0, -200.0], [600.0, 0.0, 500.0], THREE_LAYERS,
+        requested={"travel_times", "sensitivities"},
+    ).sensitivities[0]
+    assert record.interface_indices.size == 0
+    assert record.dtravel_time_dvp[0] == pytest.approx(-np.hypot(600.0, 700.0) / 2000.0**2)

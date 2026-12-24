@@ -12,7 +12,7 @@ import math
 import sys
 import time
 import warnings
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Sequence
 
 import numpy as np
@@ -21,8 +21,20 @@ import psutil
 from joblib import Parallel, delayed, parallel_config
 
 from .model import ModelArrays, build_layer_stack, normalize_phase, velocity_key
-from .sensitivity import RaySensitivity, compute_ray_sensitivity
-from .solver import SolveDiagnostics, solve, transmission_product
+from .sensitivity import (
+    RaySensitivity,
+    _empty_sensitivity,
+    compute_head_wave_sensitivity,
+    compute_ray_sensitivity,
+)
+from .solver import (
+    SolveDiagnostics,
+    _head_wave_times,
+    _normalize_transcoef_method,
+    _solve_head_wave,
+    solve,
+    transmission_product,
+)
 
 
 TRACE_OUTPUTS = frozenset({
@@ -35,6 +47,10 @@ TRACE_OUTPUTS = frozenset({
     "complex_coefficient_product",
     "diagnostics",
     "sensitivities",
+    "branches",
+    "doffset_dray_parameter",
+    "endpoint_cosines",
+    "wavefront_curvatures",
 })
 DEFAULT_REQUESTED = ("travel_times", "rays", "ray_parameters")
 
@@ -45,25 +61,31 @@ _TASKS_PER_WORKER = 16
 _MAX_RAYS_PER_TASK = 65_536
 _MAX_BYTES_PER_TASK = 16 * 2**20
 
-# Per-ray result tuple layout shared by _trace_one and _trace_one_many.
+# Per-ray result tuple layout shared by _trace_one and _trace_one_many. Head-wave
+# and first-arrival tuples append the branch; a shorter tuple means branch -1.
 _COLUMNS = (
     "tt", "rays", "p", "tstar", "spread", "trans", "complex", "diagnostics", "sensitivities",
+    "dxdp", "cosines", "curvatures", "branch",
 )
 
 
 @dataclass(frozen=True)
 class Interaction:
-    """One ordered reflection or transmission in a prescribed itinerary.
+    """One ordered reflection, transmission or head wave in a prescribed itinerary.
 
     Parameters
     ----------
     depth : float
-        Model-interface depth (m, positive downward).
-    kind : {"reflect", "transmit"}
+        Model-interface depth (m, positive downward). ``trace_rays`` accepts
+        a depth within 1e-6 m of an interface and moves it onto the interface.
+    kind : {"reflect", "transmit", "head"}
         Whether propagation reverses or retains its vertical direction.
+        ``"head"`` is a head wave: the ray meets the interface at the
+        critical angle, runs along it in the faster layer beyond it, and
+        leaves it at the critical angle on the side of the endpoints.
     outgoing_phase : {"P", "SV", "SH", "S"}
         Phase immediately after the interaction. ``"S"`` is normalized to
-        ``"SV"``.
+        ``"SV"``. A head wave is pure mode: its phase is the source phase.
     """
 
     depth: float
@@ -75,8 +97,8 @@ class Interaction:
         kind = str(self.kind).lower()
         if not np.isfinite(depth):
             raise ValueError("Interaction depth must be finite.")
-        if kind not in {"reflect", "transmit"}:
-            raise ValueError("Interaction kind must be 'reflect' or 'transmit'.")
+        if kind not in {"reflect", "transmit", "head"}:
+            raise ValueError("Interaction kind must be 'reflect', 'transmit' or 'head'.")
         object.__setattr__(self, "depth", depth)
         object.__setattr__(self, "kind", kind)
         object.__setattr__(self, "outgoing_phase", normalize_phase(self.outgoing_phase))
@@ -84,7 +106,17 @@ class Interaction:
 
 @dataclass(frozen=True)
 class RayItinerary:
-    """An ordered, fixed-topology phase itinerary."""
+    """An ordered, fixed-topology phase itinerary.
+
+    Parameters
+    ----------
+    source_phase : {"P", "SV", "SH", "S"}
+        Phase leaving the source. ``"S"`` is normalized to ``"SV"``.
+    interactions : sequence of Interaction
+        Reflections and transmissions in the order the ray meets them,
+        stored as a tuple. A head-wave interaction is the only interaction
+        of its itinerary.
+    """
 
     source_phase: str
     interactions: Sequence[Interaction]
@@ -95,13 +127,19 @@ class RayItinerary:
             if not isinstance(interaction, Interaction):
                 raise TypeError("RayItinerary interactions must be Interaction objects.")
             normalized.append(interaction)
-        object.__setattr__(self, "source_phase", normalize_phase(self.source_phase))
+        source_phase = normalize_phase(self.source_phase)
+        if any(interaction.kind == "head" for interaction in normalized):
+            if len(normalized) != 1:
+                raise ValueError("A head-wave itinerary must contain exactly one interaction.")
+            if normalized[0].outgoing_phase != source_phase:
+                raise ValueError("A head wave is pure mode: its phase must be the source phase.")
+        object.__setattr__(self, "source_phase", source_phase)
         object.__setattr__(self, "interactions", tuple(normalized))
 
 
 @dataclass
 class TraceResult:
-    """Container for multi-ray tracing results.
+    r"""Container for multi-ray tracing results.
 
     Attributes
     ----------
@@ -127,6 +165,24 @@ class TraceResult:
         Per-ray numerical certificates, if requested.
     sensitivities : list of RaySensitivity or None
         Per-ray fixed-topology analytic derivatives, if requested.
+    branches : numpy.ndarray or None
+        Branch of each ray, shape ``(n_rays,)``: the row of the head-wave
+        interface in the ``Depth`` column of the model, or -1 for a ray
+        that is not a head wave. With ``first_arrival=True`` it names the
+        earliest branch. *None* if not requested.
+    doffset_dray_parameter : numpy.ndarray or None
+        Derivative :math:`X_p = \partial X/\partial p` of the offset with
+        respect to the ray parameter (m^2/s), shape ``(n_rays,)``.
+    endpoint_cosines : numpy.ndarray or None
+        Cosines of the angle between the ray and the vertical at the source
+        and at the receiver, shape ``(n_rays, 2)``. They have no sign, so
+        they do not tell whether the ray goes up or down.
+    wavefront_curvatures : numpy.ndarray or None
+        Principal curvatures of the wavefront (1/m), shape
+        ``(n_rays, 2, 2)``: ``[:, 0]`` at the source and ``[:, 1]`` at the
+        receiver, each with the curvature in the ray plane first and the
+        curvature across it second.  At each endpoint the wave comes from
+        the other endpoint (see the Notes of :func:`trace_rays`).
     """
 
     travel_times: np.ndarray
@@ -139,12 +195,18 @@ class TraceResult:
     complex_coefficient_product: np.ndarray | None = None
     diagnostics: list[SolveDiagnostics | None] | None = None
     sensitivities: list[RaySensitivity | None] | None = None
+    branches: np.ndarray | None = None
+    doffset_dray_parameter: np.ndarray | None = None
+    endpoint_cosines: np.ndarray | None = None
+    wavefront_curvatures: np.ndarray | None = None
 
 
 def _normalize_requested(requested: Sequence[str] | None) -> frozenset[str]:
     """Validate and normalize the requested output names."""
     if requested is None:
         requested = DEFAULT_REQUESTED
+    if isinstance(requested, str):
+        requested = (requested,)
 
     normalized = frozenset(str(name) for name in requested)
     invalid = normalized - TRACE_OUTPUTS
@@ -157,6 +219,16 @@ def _normalize_requested(requested: Sequence[str] | None) -> frozenset[str]:
         raise ValueError("requested must include 'travel_times'")
 
     return normalized
+
+
+def _normalize_points(points, name: str) -> np.ndarray:
+    """Return finite coordinates with the shape ``(N, 3)``."""
+    array = np.atleast_2d(np.asarray(points, dtype=np.float64))
+    if array.ndim != 2 or array.shape[1] != 3:
+        raise ValueError(f"{name} must have shape (N, 3) or (3,).")
+    if not np.all(np.isfinite(array)):
+        raise ValueError(f"{name} must contain only finite coordinates.")
+    return array
 
 
 def _normalize_source_phases(source_phase) -> tuple[tuple[str, ...], bool]:
@@ -217,6 +289,12 @@ def _empty_columns(n: int, kw: dict) -> dict:
         ),
         "diagnostics": _objects(kw["need_diagnostics"]),
         "sensitivities": _objects(kw["need_sensitivities"]),
+        "dxdp": _floats(kw.get("need_doffset_dray_parameter")),
+        "cosines": np.full((n, 2), np.nan) if kw.get("need_endpoint_cosines") else None,
+        "curvatures": (
+            np.full((n, 2, 2), np.nan) if kw.get("need_wavefront_curvatures") else None
+        ),
+        "branch": np.full(n, -1, dtype=np.int64) if kw.get("need_branches") else None,
     }
 
 
@@ -236,7 +314,10 @@ def _scatter_tile(out: dict, columns: dict, tile: tuple, n_rcv: int) -> None:
         if column is None:
             continue
         if isinstance(column, np.ndarray):
-            out[key].reshape(-1, n_rcv)[s0:s1, r0:r1] = column.reshape(s1 - s0, width)
+            tail = column.shape[1:]
+            out[key].reshape(-1, n_rcv, *tail)[s0:s1, r0:r1] = column.reshape(
+                s1 - s0, width, *tail
+            )
         else:
             for row, isrc in enumerate(range(s0, s1)):
                 start = isrc * n_rcv + r0
@@ -291,13 +372,20 @@ def _trace_batch(tile, src_tile, rcv_tile, kw):
     kw = dict(kw)
     source_phases = kw.pop("source_phases")
     return_dict = kw.pop("return_dict")
+    first_arrival = kw.pop("first_arrival", False)
     n = len(src_tile) * len(rcv_tile)
     columns = {phase: _empty_columns(n, kw) for phase in source_phases}
+    kw.pop("need_branches", None)
 
     k = 0
     for src in src_tile:
         for rcv in rcv_tile:
-            if return_dict:
+            if first_arrival:
+                per_phase = {
+                    phase: _trace_first_arrival(src=src, rcv=rcv, source_phase=phase, **kw)
+                    for phase in source_phases
+                }
+            elif return_dict:
                 per_phase = _trace_one_many(
                     src=src, rcv=rcv, source_phases=source_phases, **kw
                 )
@@ -371,13 +459,17 @@ def _direct_trans_product(
     source_phase: str,
     ray_parameter: float | None,
     transcoef_method: str,
+    q: float | None = None,
 ) -> float:
     """Compute direct-path transmission product for a solved ray."""
+    if ray_parameter is not None and np.isnan(ray_parameter):
+        return np.nan  # No ray exists.
     segments = _direct_segments_for_phase(ma, z_src, z_rcv, source_phase)
     if segments is None:
         return 1.0
     p = 0.0 if ray_parameter is None or not np.isfinite(ray_parameter) else float(ray_parameter)
-    return transmission_product(p, segments, [], transcoef_method)
+    q = float(q) if q is not None and np.isfinite(q) else None
+    return transmission_product(p, segments, [], transcoef_method, q=q)
 
 
 def _segment_between(
@@ -417,11 +509,44 @@ def _material_beyond_interaction(
         stack = build_layer_stack(ma, depth, depth + delta)
     else:
         stack = build_layer_stack(ma, depth - delta, depth)
+    # The layer next to the interface: the first row below it, or the last row
+    # above it. A window that ends at the interface has one more row, without
+    # thickness, for the layer below.
+    rows = np.flatnonzero(stack.h > 1e-9)
+    row = rows[0] if going_down else rows[-1]
     return {
-        "vp": float(stack.vp[0]),
-        "vs": float(stack.vs[0]),
-        "rho": float(stack.rho[0]) if stack.rho is not None else 0.0,
+        "vp": float(stack.vp[row]),
+        "vs": float(stack.vs[row]),
+        "rho": float(stack.rho[row]) if stack.rho is not None else 0.0,
     }
+
+
+def _listed_interactions(
+    source_depth: float,
+    receiver_depth: float,
+    refl_list: list[tuple[float, str]],
+    refr_list: list[tuple[float, str]],
+) -> tuple[Interaction, ...]:
+    """Return the ordered interactions of the reflection and refraction lists for one pair.
+
+    The path meets the reflection points in the order of their list.  A
+    refraction point acts wherever the path crosses its depth, and is left out
+    for a pair whose path does not cross it.
+    """
+    interactions: list[Interaction] = []
+    start = source_depth
+    for target, outgoing_phase in [*refl_list, (receiver_depth, None)]:
+        top, bottom = min(start, target) + 1e-9, max(start, target) - 1e-9
+        crossed = sorted(
+            (point for point in refr_list if top < point[0] < bottom),
+            key=lambda point: point[0],
+            reverse=target < start,
+        )
+        interactions += [Interaction(depth, "transmit", phase) for depth, phase in crossed]
+        if outgoing_phase is not None:
+            interactions.append(Interaction(target, "reflect", outgoing_phase))
+        start = target
+    return tuple(interactions)
 
 
 def _compile_ordered_itinerary(
@@ -495,6 +620,24 @@ def _compile_ordered_itinerary(
     return ray_segments, interaction_metadata
 
 
+def _ray_sensitivity(
+    ma: ModelArrays,
+    src: np.ndarray,
+    rcv: np.ndarray,
+    source_phase: str,
+    segments: list[dict],
+    interactions: list[dict],
+    res,
+) -> RaySensitivity:
+    """Sensitivity record of a solved ray; invalid, with the reason, if no ray exists."""
+    if res.failure_reason is not None:
+        return _empty_sensitivity(False, res.failure_reason)
+    return compute_ray_sensitivity(
+        ma, src, rcv, source_phase, segments, res.ray_parameter, q=res.q,
+        interactions=interactions,
+    )
+
+
 def _trace_one_many(
     ma: ModelArrays,
     src: np.ndarray,
@@ -514,6 +657,9 @@ def _trace_one_many(
     transcoef_method: str,
     tol: float,
     max_iter: int,
+    need_doffset_dray_parameter: bool = False,
+    need_endpoint_cosines: bool = False,
+    need_wavefront_curvatures: bool = False,
 ) -> dict[str, tuple]:
     """Trace one source-receiver pair for multiple source phases."""
     sz = float(src[2])
@@ -532,9 +678,11 @@ def _trace_one_many(
         family = velocity_key(source_phase)
 
         if can_share_direct and family in cache:
-            tt, ray3d, p_val, tstar, spreading, _, complex_product, diagnostics, sensitivity = cache[family]
+            base, q_val = cache[family]
+            (tt, ray3d, p_val, tstar, spreading, _, complex_product, diagnostics, sensitivity,
+             *wavefront) = base
             trans = (
-                _direct_trans_product(ma, sz, rz, source_phase, p_val, transcoef_method)
+                _direct_trans_product(ma, sz, rz, source_phase, p_val, transcoef_method, q_val)
                 if need_trans_product else None
             )
             results[source_phase] = (
@@ -547,6 +695,7 @@ def _trace_one_many(
                 complex_product,
                 diagnostics,
                 sensitivity,
+                *wavefront,
             )
             continue
 
@@ -571,13 +720,19 @@ def _trace_one_many(
             transcoef_method=transcoef_method,
             tol=tol,
             max_iter=max_iter,
+            need_doffset_dray_parameter=need_doffset_dray_parameter,
+            need_endpoint_cosines=need_endpoint_cosines,
+            need_wavefront_curvatures=need_wavefront_curvatures,
+            return_q=can_share_direct,
         )
 
         if can_share_direct:
             cache[family] = base
-            tt, ray3d, p_val, tstar, spreading, _, complex_product, diagnostics, sensitivity = base
+            base, q_val = base
+            (tt, ray3d, p_val, tstar, spreading, _, complex_product, diagnostics, sensitivity,
+             *wavefront) = base
             trans = (
-                _direct_trans_product(ma, sz, rz, source_phase, p_val, transcoef_method)
+                _direct_trans_product(ma, sz, rz, source_phase, p_val, transcoef_method, q_val)
                 if need_trans_product else None
             )
             results[source_phase] = (
@@ -590,6 +745,7 @@ def _trace_one_many(
                 complex_product,
                 diagnostics,
                 sensitivity,
+                *wavefront,
             )
         else:
             results[source_phase] = base
@@ -616,8 +772,20 @@ def _trace_one(
     transcoef_method: str,
     tol: float,
     max_iter: int,
+    need_doffset_dray_parameter: bool = False,
+    need_endpoint_cosines: bool = False,
+    need_wavefront_curvatures: bool = False,
+    return_q: bool = False,
 ) -> tuple:
-    """Trace a single source->receiver ray."""
+    """Trace a single source->receiver ray.
+
+    With ``return_q=True`` the per-ray tuple is returned together with the
+    transformed ray parameter *q* of the solved ray, as ``(values, q)``.
+    """
+
+    def _result(values: tuple, q: float | None) -> tuple:
+        return (values, q) if return_q else values
+
     source_phase = normalize_phase(source_phase)
     _validate_sh_coupling(source_phase, refl_list + refr_list)
     sx, sy, sz = float(src[0]), float(src[1]), float(src[2])
@@ -626,11 +794,17 @@ def _trace_one(
     dx, dy = rx - sx, ry - sy
     epic = np.sqrt(dx * dx + dy * dy)
 
-    if not refl_list and not refr_list and not ordered_interactions:
+    if refl_list or refr_list:
+        ordered_interactions = _listed_interactions(sz, rz, refl_list, refr_list)
+
+    if not ordered_interactions:
         stack = build_layer_stack(ma, sz, rz)
         vel = stack.v(velocity_key(source_phase))
 
         valid = stack.h > 1e-9
+        if not np.any(valid) and epic >= 1e-10 and vel[0] == 0.0:
+            # Endpoints at one depth of a fluid: solve returns that no S wave runs there.
+            valid = np.arange(len(stack.h)) == 0
         if not np.any(valid):
             ray3d = np.array([[sx, sy, sz], [rx, ry, rz]]) if need_rays else None
 
@@ -654,7 +828,7 @@ def _trace_one(
                     )
                     if need_sensitivities else None
                 )
-                return (
+                return _result((
                     0.0,
                     ray3d,
                     0.0 if need_ray_parameters else None,
@@ -664,7 +838,10 @@ def _trace_one(
                     1.0 + 0.0j if need_complex_coefficient_product else None,
                     diagnostics,
                     sensitivity,
-                )
+                    np.nan if need_doffset_dray_parameter else None,
+                    np.full(2, np.nan) if need_endpoint_cosines else None,
+                    np.full((2, 2), np.nan) if need_wavefront_curvatures else None,
+                ), 0.0)
 
             v_hz = float(vel[0])
             tt_hz = epic / v_hz
@@ -708,7 +885,7 @@ def _trace_one(
                 if need_sensitivities else None
             )
 
-            return (
+            return _result((
                 tt_hz,
                 ray3d,
                 p_hz if need_ray_parameters else None,
@@ -718,7 +895,10 @@ def _trace_one(
                 complex_hz,
                 diagnostics_hz,
                 sensitivity_hz,
-            )
+                np.inf if need_doffset_dray_parameter else None,
+                np.zeros(2) if need_endpoint_cosines else None,
+                np.full((2, 2), 1.0 / epic) if need_wavefront_curvatures else None,
+            ), np.inf)
 
         h_f = stack.h[valid]
         v_f = vel[valid]
@@ -754,16 +934,17 @@ def _trace_one(
             transcoef_method=transcoef_method,
             tol=tol,
             max_iter=max_iter,
+            need_doffset_dray_parameter=need_doffset_dray_parameter,
+            need_endpoint_cosines=need_endpoint_cosines,
+            need_wavefront_curvatures=need_wavefront_curvatures,
         )
 
         ray3d = _project_ray_to_3d(res.ray_path, sx, sy, dx, dy, epic)
         sensitivity = (
-            compute_ray_sensitivity(
-                ma, src, rcv, source_phase, [seg], res.ray_parameter
-            )
+            _ray_sensitivity(ma, src, rcv, source_phase, [seg], [], res)
             if need_sensitivities else None
         )
-        return (
+        return _result((
             res.travel_time,
             ray3d,
             res.ray_parameter,
@@ -773,171 +954,47 @@ def _trace_one(
             res.complex_coefficient_product,
             res.diagnostics,
             sensitivity,
-        )
+            res.doffset_dray_parameter,
+            res.endpoint_cosines,
+            res.wavefront_curvatures,
+        ), res.q)
 
-    if ordered_interactions:
-        ray_segments, inter_meta = _compile_ordered_itinerary(
-            ma, sz, rz, source_phase, ordered_interactions
-        )
-        if not ray_segments:
-            raise ValueError("The itinerary does not contain a finite-length path.")
-
-        all_h = np.concatenate([segment["h"] for segment in ray_segments])
-        all_v = np.concatenate([segment["v"] for segment in ray_segments])
-        res = solve(
-            h=all_h,
-            v=all_v,
-            segments=ray_segments,
-            interactions=inter_meta,
-            epicentral_dist=epic,
-            z_src=sz,
-            z_rcv=rz,
-            return_ray_path=need_rays,
-            need_ray_parameter=need_ray_parameters or need_sensitivities,
+    if ordered_interactions and ordered_interactions[0].kind == "head":
+        velocities = ma.vp if source_phase == "P" else ma.vs
+        times, glide_layers = _head_wave_times(ma.depths, velocities, sz, rz, epic)
+        # A repeated depth gives several rows for one interface.
+        distance = np.abs(ma.depths[1:] - ordered_interactions[0].depth)
+        rows = 1 + np.flatnonzero(distance == distance.min())
+        row = int(rows[np.argmin(times[rows - 1])])
+        glide_layer = int(glide_layers[row - 1]) if np.isfinite(times[row - 1]) else None
+        return _result(_trace_head_wave(
+            ma=ma,
+            src=src,
+            rcv=rcv,
+            source_phase=source_phase,
+            interface_index=row,
+            glide_layer=glide_layer,
+            need_rays=need_rays,
+            need_ray_parameters=need_ray_parameters,
             need_tstar=need_tstar,
             need_spreading=need_spreading,
             need_trans_product=need_trans_product,
             need_complex_coefficient_product=need_complex_coefficient_product,
             need_diagnostics=need_diagnostics,
-            transcoef_method=transcoef_method,
-            tol=tol,
-            max_iter=max_iter,
-        )
-        ray3d = _project_ray_to_3d(res.ray_path, sx, sy, dx, dy, epic)
-        sensitivity = (
-            compute_ray_sensitivity(
-                ma, src, rcv, source_phase, ray_segments, res.ray_parameter
-            )
-            if need_sensitivities else None
-        )
-        return (
-            res.travel_time,
-            ray3d,
-            res.ray_parameter,
-            res.tstar,
-            res.spreading,
-            res.trans_product,
-            res.complex_coefficient_product,
-            res.diagnostics,
-            sensitivity,
-        )
+            need_sensitivities=need_sensitivities,
+            need_doffset_dray_parameter=need_doffset_dray_parameter,
+            need_endpoint_cosines=need_endpoint_cosines,
+            need_wavefront_curvatures=need_wavefront_curvatures,
+        ), None)
 
-    ray_segments = []
-    curr_z = sz
-    curr_ph = source_phase
-    directional_targets = [(z, ph) for z, ph in refl_list]
-    itinerary_points = directional_targets + [(rz, None)]
-    inter_meta = []
+    ray_segments, inter_meta = _compile_ordered_itinerary(
+        ma, sz, rz, source_phase, ordered_interactions
+    )
+    if not ray_segments:
+        raise ValueError("The itinerary does not contain a finite-length path.")
 
-    for target_z, target_ph_after_turn in itinerary_points:
-        going_down = target_z >= curr_z
-
-        relevant_refr = []
-        for r_z, r_ph in refr_list:
-            if going_down:
-                if curr_z < r_z < target_z:
-                    relevant_refr.append((r_z, r_ph))
-            else:
-                if target_z < r_z < curr_z:
-                    relevant_refr.append((r_z, r_ph))
-
-        if going_down:
-            relevant_refr.sort(key=lambda x: x[0])
-        else:
-            relevant_refr.sort(key=lambda x: x[0], reverse=True)
-
-        sub_targets = relevant_refr + [(target_z, target_ph_after_turn)]
-
-        for sub_z, sub_out_phase in sub_targets:
-            stack = build_layer_stack(ma, curr_z, sub_z)
-            vel = stack.v(velocity_key(curr_ph))
-            valid_mask = stack.h > 1e-9
-
-            if np.any(valid_mask):
-                ray_segments.append({
-                    "h": stack.h[valid_mask],
-                    "v": vel[valid_mask],
-                    "vp": stack.vp[valid_mask],
-                    "vs": stack.vs[valid_mask],
-                    "rho": stack.rho[valid_mask] if stack.rho is not None else None,
-                    "qp": stack.qp[valid_mask] if stack.qp is not None else None,
-                    "qs": stack.qs[valid_mask] if stack.qs is not None else None,
-                    "phase": curr_ph,
-                    "start_z": curr_z,
-                    "end_z": sub_z,
-                })
-
-            is_major_turn = (sub_z == target_z) and (target_ph_after_turn is not None or target_z == rz)
-
-            def _get_material_props(z_int: float, is_down_interaction: bool) -> dict[str, float]:
-                delta = 1.0
-                if is_down_interaction:
-                    p_stack = build_layer_stack(ma, z_int, z_int + delta)
-                else:
-                    p_stack = build_layer_stack(ma, z_int - delta, z_int)
-                return {
-                    "vp": float(p_stack.vp[0]),
-                    "vs": float(p_stack.vs[0]),
-                    "rho": float(p_stack.rho[0]) if p_stack.rho is not None else 0.0,
-                }
-
-            if is_major_turn:
-                if target_ph_after_turn is not None:
-                    props_beyond = _get_material_props(sub_z, going_down)
-                    seg_idx = len(ray_segments) - 1
-                    if seg_idx < 0:
-                        raise ValueError(f"Cannot reflect at the starting depth {sub_z} immediately.")
-
-                    inter_meta.append({
-                        "type": "reflection",
-                        "depth": sub_z,
-                        "in_phase": curr_ph,
-                        "out_phase": target_ph_after_turn,
-                        "seg_idx": seg_idx,
-                        "vp_beyond": props_beyond["vp"],
-                        "vs_beyond": props_beyond["vs"],
-                        "rho_beyond": props_beyond["rho"],
-                    })
-                    curr_ph = target_ph_after_turn
-            else:
-                props_beyond = _get_material_props(sub_z, going_down)
-                seg_idx = len(ray_segments) - 1
-                if seg_idx < 0:
-                    raise ValueError(f"Cannot refract at the starting depth {sub_z} immediately.")
-
-                inter_meta.append({
-                    "type": "refraction",
-                    "depth": sub_z,
-                    "in_phase": curr_ph,
-                    "out_phase": sub_out_phase,
-                    "seg_idx": seg_idx,
-                    "vp_beyond": props_beyond["vp"],
-                    "vs_beyond": props_beyond["vs"],
-                    "rho_beyond": props_beyond["rho"],
-                })
-                curr_ph = sub_out_phase
-
-            curr_z = sub_z
-
-    if len(ray_segments) == 0:
-        ray3d = np.array([[sx, sy, sz], [rx, ry, rz]]) if need_rays else None
-        is_same_point = epic < 1e-10 and abs(sz - rz) < 1e-10
-        return (
-            0.0 if is_same_point else np.nan,
-            ray3d,
-            np.nan if need_ray_parameters else None,
-            np.nan if need_tstar else None,
-            np.nan if need_spreading else None,
-            np.nan if need_trans_product else None,
-            np.nan + 0.0j if need_complex_coefficient_product else None,
-            None,
-            compute_ray_sensitivity(ma, src, rcv, source_phase, [], np.nan)
-            if need_sensitivities else None,
-        )
-
-    all_h = np.concatenate([s["h"] for s in ray_segments])
-    all_v = np.concatenate([s["v"] for s in ray_segments])
-
+    all_h = np.concatenate([segment["h"] for segment in ray_segments])
+    all_v = np.concatenate([segment["v"] for segment in ray_segments])
     res = solve(
         h=all_h,
         v=all_v,
@@ -956,16 +1013,16 @@ def _trace_one(
         transcoef_method=transcoef_method,
         tol=tol,
         max_iter=max_iter,
+        need_doffset_dray_parameter=need_doffset_dray_parameter,
+        need_endpoint_cosines=need_endpoint_cosines,
+        need_wavefront_curvatures=need_wavefront_curvatures,
     )
-
     ray3d = _project_ray_to_3d(res.ray_path, sx, sy, dx, dy, epic)
     sensitivity = (
-        compute_ray_sensitivity(
-            ma, src, rcv, source_phase, ray_segments, res.ray_parameter
-        )
+        _ray_sensitivity(ma, src, rcv, source_phase, ray_segments, inter_meta, res)
         if need_sensitivities else None
     )
-    return (
+    return _result((
         res.travel_time,
         ray3d,
         res.ray_parameter,
@@ -975,7 +1032,195 @@ def _trace_one(
         res.complex_coefficient_product,
         res.diagnostics,
         sensitivity,
+        res.doffset_dray_parameter,
+        res.endpoint_cosines,
+        res.wavefront_curvatures,
+    ), res.q)
+
+
+def _trace_head_wave(
+    ma: ModelArrays,
+    src: np.ndarray,
+    rcv: np.ndarray,
+    source_phase: str,
+    interface_index: int,
+    glide_layer: int | None,
+    need_rays: bool,
+    need_ray_parameters: bool,
+    need_tstar: bool,
+    need_spreading: bool,
+    need_trans_product: bool,
+    need_complex_coefficient_product: bool,
+    need_diagnostics: bool,
+    need_sensitivities: bool,
+    need_doffset_dray_parameter: bool = False,
+    need_endpoint_cosines: bool = False,
+    need_wavefront_curvatures: bool = False,
+) -> tuple:
+    """Trace the head wave along the interface in row *interface_index*.
+
+    *glide_layer* is the layer that carries the head wave, or *None* if no
+    head wave exists; every output is then NaN and the ray path is empty.
+    The per-ray tuple ends with the branch, *interface_index*.
+    """
+    if glide_layer is None:
+        return (
+            np.nan,
+            np.empty((0, 3)) if need_rays else None,
+            np.nan if need_ray_parameters else None,
+            np.nan if need_tstar else None,
+            np.nan if need_spreading else None,
+            np.nan if need_trans_product else None,
+            np.nan + 0.0j if need_complex_coefficient_product else None,
+            None,
+            _empty_sensitivity(False, "No head wave exists for these endpoints.")
+            if need_sensitivities else None,
+            np.nan if need_doffset_dray_parameter else None,
+            np.full(2, np.nan) if need_endpoint_cosines else None,
+            np.full((2, 2), np.nan) if need_wavefront_curvatures else None,
+            interface_index,
+        )
+
+    sx, sy, sz = float(src[0]), float(src[1]), float(src[2])
+    rx, ry, rz = float(rcv[0]), float(rcv[1]), float(rcv[2])
+    dx, dy = rx - sx, ry - sy
+    epic = np.sqrt(dx * dx + dy * dy)
+    depth = float(ma.depths[interface_index])
+    segments = [
+        segment
+        for segment in (
+            _segment_between(ma, sz, depth, source_phase),
+            _segment_between(ma, depth, rz, source_phase),
+        )
+        if segment is not None
+    ]
+    velocities = ma.vp if source_phase == "P" else ma.vs
+    q_factors = ma.qp if source_phase == "P" else ma.qs
+    # The layer next to the interface on the side of the endpoints, past any
+    # layer without thickness.
+    step = -1 if glide_layer == interface_index else 1
+    side_layer = glide_layer + step
+    while (0 < side_layer < len(ma.depths) - 1
+           and ma.depths[side_layer + 1] - ma.depths[side_layer] <= 1e-9):
+        side_layer += step
+    res = _solve_head_wave(
+        segments,
+        source_phase,
+        glide_velocity=float(velocities[glide_layer]),
+        glide_q=None if q_factors is None else float(q_factors[glide_layer]),
+        epicentral_dist=epic,
+        z_src=sz,
+        z_rcv=rz,
+        interface_depth=depth,
+        return_ray_path=need_rays,
+        need_ray_parameter=need_ray_parameters,
+        need_tstar=need_tstar,
+        need_spreading=need_spreading,
+        need_trans_product=need_trans_product,
+        need_complex_coefficient_product=need_complex_coefficient_product,
+        need_diagnostics=need_diagnostics,
+        need_doffset_dray_parameter=need_doffset_dray_parameter,
+        need_endpoint_cosines=need_endpoint_cosines,
+        need_wavefront_curvatures=need_wavefront_curvatures,
+        side_velocity=float(velocities[side_layer]),
     )
+    sensitivity = (
+        compute_head_wave_sensitivity(
+            ma, src, rcv, source_phase, interface_index, glide_layer, side_layer
+        )
+        if need_sensitivities else None
+    )
+    return (
+        res.travel_time,
+        _project_ray_to_3d(res.ray_path, sx, sy, dx, dy, epic),
+        res.ray_parameter,
+        res.tstar,
+        res.spreading,
+        res.trans_product,
+        res.complex_coefficient_product,
+        res.diagnostics,
+        sensitivity,
+        res.doffset_dray_parameter,
+        res.endpoint_cosines,
+        res.wavefront_curvatures,
+        interface_index,
+    )
+
+
+def _trace_first_arrival(
+    ma: ModelArrays,
+    src: np.ndarray,
+    rcv: np.ndarray,
+    source_phase: str,
+    refl_list: list[tuple[float, str]],
+    refr_list: list[tuple[float, str]],
+    ordered_interactions: tuple[Interaction, ...] | None,
+    need_rays: bool,
+    need_ray_parameters: bool,
+    need_tstar: bool,
+    need_spreading: bool,
+    need_trans_product: bool,
+    need_complex_coefficient_product: bool,
+    need_diagnostics: bool,
+    need_sensitivities: bool,
+    transcoef_method: str,
+    tol: float,
+    max_iter: int,
+    need_doffset_dray_parameter: bool = False,
+    need_endpoint_cosines: bool = False,
+    need_wavefront_curvatures: bool = False,
+) -> tuple:
+    """Trace the earliest of the direct wave and the head waves of one pair.
+
+    The per-ray tuple of the earliest branch ends with the branch: -1 for
+    the direct wave, or the row of the head-wave interface. The direct wave
+    wins a tie.
+    """
+    flags = dict(
+        need_rays=need_rays,
+        need_ray_parameters=need_ray_parameters,
+        need_tstar=need_tstar,
+        need_spreading=need_spreading,
+        need_trans_product=need_trans_product,
+        need_complex_coefficient_product=need_complex_coefficient_product,
+        need_diagnostics=need_diagnostics,
+        need_sensitivities=need_sensitivities,
+        need_doffset_dray_parameter=need_doffset_dray_parameter,
+        need_endpoint_cosines=need_endpoint_cosines,
+        need_wavefront_curvatures=need_wavefront_curvatures,
+    )
+    direct = _trace_one(
+        ma=ma,
+        src=src,
+        rcv=rcv,
+        source_phase=source_phase,
+        refl_list=refl_list,
+        refr_list=refr_list,
+        ordered_interactions=ordered_interactions,
+        transcoef_method=transcoef_method,
+        tol=tol,
+        max_iter=max_iter,
+        **flags,
+    )
+    dx, dy = float(rcv[0]) - float(src[0]), float(rcv[1]) - float(src[1])
+    velocities = ma.vp if source_phase == "P" else ma.vs
+    times, glide_layers = _head_wave_times(
+        ma.depths, velocities, float(src[2]), float(rcv[2]), np.sqrt(dx * dx + dy * dy)
+    )
+    if times.size:
+        row = int(np.argmin(times))
+        # The direct time is NaN for S waves in a fluid.
+        if np.isfinite(times[row]) and not direct[0] <= times[row]:
+            return _trace_head_wave(
+                ma=ma,
+                src=src,
+                rcv=rcv,
+                source_phase=source_phase,
+                interface_index=row + 1,
+                glide_layer=int(glide_layers[row]),
+                **flags,
+            )
+    return direct + (-1,)
 
 
 def _unpack_results(
@@ -986,12 +1231,18 @@ def _unpack_results(
     """Unpack a flat list of per-ray result tuples into a TraceResult."""
 
     def _maybe_array(values):
-        if all(v is None for v in values):
+        if values and all(v is None for v in values):
             return None
         return np.array([np.nan if v is None else v for v in values], dtype=float)
 
     def _value(result, index):
         return result[index] if len(result) > index else None
+
+    def _stacked(index, shape):
+        values = [_value(r, index) for r in results]
+        return np.array(
+            [np.full(shape, np.nan) if v is None else v for v in values], dtype=float
+        ).reshape((len(values),) + shape)
 
     tt = np.array([r[0] for r in results], dtype=float)
     rays = [r[1] for r in results] if "rays" in requested else None
@@ -1012,6 +1263,18 @@ def _unpack_results(
     sensitivities = (
         [_value(r, 8) for r in results] if "sensitivities" in requested else None
     )
+    doffset = (
+        _maybe_array([_value(r, 9) for r in results])
+        if "doffset_dray_parameter" in requested else None
+    )
+    cosines = _stacked(10, (2,)) if "endpoint_cosines" in requested else None
+    curvatures = _stacked(11, (2, 2)) if "wavefront_curvatures" in requested else None
+    branches = (
+        np.array(
+            [-1 if _value(r, 12) is None else _value(r, 12) for r in results], dtype=np.int64
+        )
+        if "branches" in requested else None
+    )
 
     return TraceResult(
         travel_times=tt,
@@ -1024,6 +1287,10 @@ def _unpack_results(
         complex_coefficient_product=complex_product,
         diagnostics=diagnostics,
         sensitivities=sensitivities,
+        branches=branches,
+        doffset_dray_parameter=doffset,
+        endpoint_cosines=cosines,
+        wavefront_curvatures=curvatures,
     )
 
 
@@ -1056,6 +1323,7 @@ def trace_rays(
     max_iter: int = 10,
     verbose: bool = True,
     itinerary: RayItinerary | None = None,
+    first_arrival: bool = False,
 ) -> TraceResult | dict[str, TraceResult]:
     r"""Trace rays for all source-receiver pairs.
 
@@ -1077,16 +1345,20 @@ def trace_rays(
         provided, a dictionary of ``TraceResult`` objects keyed by
         canonical phase is returned.
     reflection : list of (depth, phase), optional
-        Reflection points as ``(depth, out_phase)`` tuples.
+        Reflection points as ``(depth, out_phase)`` tuples, in the order the
+        ray meets them.
     refraction : list of (depth, phase), optional
         Refraction / mode-conversion points as ``(depth, out_phase)`` tuples.
+        Each acts wherever the path of a pair crosses its depth.
     requested : sequence of str, optional
         Explicit set of requested outputs. Valid names are
         ``travel_times``, ``rays``, ``ray_parameters``, ``tstar``,
         ``spreading``, ``trans_product``, ``complex_coefficient_product``,
-        ``diagnostics``, and ``sensitivities``. The set must include
-        ``travel_times``. Diagnostic and sensitivity records are allocated
-        only when explicitly requested.
+        ``diagnostics``, ``sensitivities``, ``branches``,
+        ``doffset_dray_parameter``, ``endpoint_cosines``, and
+        ``wavefront_curvatures``. The set must include ``travel_times``.
+        Diagnostic and sensitivity records are allocated only when
+        explicitly requested.
     transcoef_method : str
         ``'standard'`` (Zoeppritz) or ``'normalized'``. The legacy
         spelling ``'angle'`` is an alias for ``'standard'``.
@@ -1114,6 +1386,13 @@ def trace_rays(
         legacy ``reflection`` or ``refraction`` arguments. The itinerary's
         source phase is authoritative; a non-default explicit
         ``source_phase`` must agree with it.
+    first_arrival : bool
+        If *True*, return for each pair the earliest of the direct wave and
+        all head waves. This is the first-arrival time that an eikonal
+        solver computes on a grid; here it comes from rays, without a grid.
+        Each phase is traced on its own velocity, without mode conversion.
+        It cannot be combined with ``itinerary``, ``reflection`` or
+        ``refraction``. The ``branches`` output names the earliest branch.
 
     Returns
     -------
@@ -1121,6 +1400,47 @@ def trace_rays(
 
     Notes
     -----
+    The path must exist: a ``ValueError`` is raised if a pair cannot be
+    connected in the prescribed order, for example a receiver below the
+    reflector of a reflected wave from above.
+
+    An S wave does not cross a layer with ``Vs`` = 0, such as water. Its
+    outputs are then NaN, its ray path is empty, and ``failure_reason`` in the
+    diagnostics says why. The interface coefficients need a solid on both
+    sides: ``trans_product`` and ``complex_coefficient_product`` raise a
+    ``ValueError`` for a P wave that meets the boundary of a fluid layer.
+
+    A head wave (``Interaction(depth, "head", phase)`` or a first arrival
+    with ``branches >= 0``) has a closed-form time, :math:`p = 1/v_n` and
+    path. Where it does not exist, its outputs are NaN and its ray path is
+    empty. Its amplitude is not that of a zero-order ray: it has an extra
+    factor of order :math:`1/\omega` and fails near the critical distance.
+    Its ``spreading``, ``trans_product`` and ``complex_coefficient_product``
+    are therefore NaN.
+
+    ``doffset_dray_parameter``, ``endpoint_cosines`` and
+    ``wavefront_curvatures`` describe the wavefront where the ray meets an
+    endpoint, for a wave that comes from the other endpoint. With the
+    velocity :math:`v_e` and the cosine :math:`c_e` of the ray angle from the
+    vertical at the endpoint, the principal curvatures are
+
+    .. math::
+
+       \kappa_{\mathrm{in}} = \frac{v_e}{c_e^2\,X_p}, \qquad
+       \kappa_{\mathrm{out}} = \frac{p\,v_e}{X}
+
+    in the ray plane and across it, where :math:`X_p = \partial X/\partial p`
+    and :math:`X` is the epicentral distance. :math:`X_p` and the cosines
+    keep full precision near grazing incidence. A vertical ray has
+    :math:`X_p = \sum_k h_k v_k`, and both curvatures equal :math:`v_e/X_p`.
+    A horizontal ray within one layer has an infinite :math:`X_p`, zero
+    cosines and both curvatures equal to :math:`1/X`. A head wave has an
+    infinite :math:`X_p` and :math:`\kappa_{\mathrm{in}} = 0`, because its
+    front is a cone; an endpoint on its interface takes the velocity of the
+    layer on the side of the endpoints. A receiver on the interface of the
+    last interaction meets the outgoing wave there. The three outputs are NaN
+    for coincident endpoints.
+
     Above ``sequential_limit`` the source-receiver matrix is split into
     tiles of at most ``rays_per_chunk`` rays. Each task writes its rays into
     NumPy columns, and the columns are copied into the preallocated output
@@ -1137,6 +1457,12 @@ def trace_rays(
     ``RuntimeWarning`` is issued if the estimated output exceeds the
     available memory.
     """
+    if first_arrival and (
+        itinerary is not None or reflection is not None or refraction is not None
+    ):
+        raise ValueError(
+            "first_arrival cannot be combined with itinerary, reflection or refraction."
+        )
     ordered_interactions: tuple[Interaction, ...] | None = None
     if itinerary is not None:
         if not isinstance(itinerary, RayItinerary):
@@ -1154,6 +1480,7 @@ def trace_rays(
         ordered_interactions = tuple(itinerary.interactions)
 
     source_phases, return_dict = _normalize_source_phases(source_phase)
+    transcoef_method = _normalize_transcoef_method(transcoef_method)
     requested_set = _normalize_requested(requested)
     need_rays = "rays" in requested_set
     need_ray_parameters = "ray_parameters" in requested_set
@@ -1163,9 +1490,13 @@ def trace_rays(
     need_complex_coefficient_product = "complex_coefficient_product" in requested_set
     need_diagnostics = "diagnostics" in requested_set
     need_sensitivities = "sensitivities" in requested_set
+    need_branches = "branches" in requested_set
+    need_doffset_dray_parameter = "doffset_dray_parameter" in requested_set
+    need_endpoint_cosines = "endpoint_cosines" in requested_set
+    need_wavefront_curvatures = "wavefront_curvatures" in requested_set
 
-    sources = np.atleast_2d(sources)
-    receivers = np.atleast_2d(receivers)
+    sources = _normalize_points(sources, "sources")
+    receivers = _normalize_points(receivers, "receivers")
     n_src = sources.shape[0]
     n_rcv = receivers.shape[0]
     n_rays = n_src * n_rcv
@@ -1173,7 +1504,8 @@ def trace_rays(
     refl_list = _normalize_interaction_phases(reflection)
     refr_list = _normalize_interaction_phases(refraction)
 
-    model_depths = velocity_df["Depth"].values
+    ma = ModelArrays.from_dataframe(velocity_df)
+    model_depths = ma.depths
     tol_depth = 1e-6
 
     def _validate_depths(interactions, name):
@@ -1182,11 +1514,11 @@ def trace_rays(
                 raise ValueError(
                     f"Invalid {name} depth {z}. Must match a model interface: {model_depths}"
                 )
-            if name == "reflection" and z < tol_depth:
+            if name == "reflection" and abs(z - model_depths[0]) < tol_depth:
                 raise ValueError(
-                    "Reflection at the surface (z=0.0) is not currently supported "
-                    "for physical amplitude calculations. Please use a shallow "
-                    "internal interface instead."
+                    f"Reflection at the surface (z={z}), the top of the model, is not "
+                    "currently supported for physical amplitude calculations. Please "
+                    "use a shallow internal interface instead."
                 )
             normalize_phase(ph)
 
@@ -1205,6 +1537,28 @@ def trace_rays(
         ]
         _validate_depths(explicit_reflections, "reflection")
         _validate_depths(explicit_transmissions, "transmission")
+        for interaction in ordered_interactions:
+            if interaction.kind == "head" and not np.any(
+                np.abs(model_depths[1:] - interaction.depth) < tol_depth
+            ):
+                raise ValueError(
+                    f"Invalid head-wave depth {interaction.depth}. Must match a model "
+                    f"interface below the top of the model: {model_depths[1:]}"
+                )
+
+    # A depth that is only close to its interface would leave a thin leg beyond
+    # it, or read the material on the wrong side.
+    def _on_interface(depth):
+        return float(model_depths[np.argmin(np.abs(model_depths - depth))])
+
+    refl_list = [(_on_interface(z), ph) for z, ph in refl_list]
+    refr_list = [(_on_interface(z), ph) for z, ph in refr_list]
+    if ordered_interactions is not None:
+        ordered_interactions = tuple(
+            replace(interaction, depth=_on_interface(interaction.depth))
+            for interaction in ordered_interactions
+        )
+
     for phase in source_phases:
         explicit_phases = (
             [(item.depth, item.outgoing_phase) for item in ordered_interactions]
@@ -1217,8 +1571,8 @@ def trace_rays(
     common = refl_z.intersection(refr_z)
     if common:
         raise ValueError(f"Cannot strictly reflect and refract at the same depth(s): {common}")
-
-    ma = ModelArrays.from_dataframe(velocity_df)
+    if len(refr_z) < len(refr_list):
+        raise ValueError("A refraction depth can be given only once.")
 
     common_kw = dict(
         ma=ma,
@@ -1235,12 +1589,40 @@ def trace_rays(
         need_complex_coefficient_product=need_complex_coefficient_product,
         need_diagnostics=need_diagnostics,
         need_sensitivities=need_sensitivities,
+        need_branches=need_branches,
+        need_doffset_dray_parameter=need_doffset_dray_parameter,
+        need_endpoint_cosines=need_endpoint_cosines,
+        need_wavefront_curvatures=need_wavefront_curvatures,
         transcoef_method=transcoef_method,
         tol=tol,
         max_iter=max_iter,
+        first_arrival=first_arrival,
     )
 
     if n_rays <= sequential_limit:
+        if first_arrival:
+            pair_kw = {
+                key: value for key, value in common_kw.items()
+                if key not in ("source_phases", "return_dict", "need_branches", "first_arrival")
+            }
+            results = [
+                {
+                    phase: _trace_first_arrival(
+                        src=sources[i], rcv=receivers[j], source_phase=phase, **pair_kw
+                    )
+                    for phase in source_phases
+                }
+                for i in range(n_src)
+                for j in range(n_rcv)
+            ]
+            if return_dict:
+                return _unpack_multi_results(results, requested_set, source_phases)
+            return _unpack_results(
+                [result[source_phases[0]] for result in results],
+                requested_set,
+                source_phases[0],
+            )
+
         if return_dict:
             results = [
                 _trace_one_many(
@@ -1262,6 +1644,9 @@ def trace_rays(
                     transcoef_method=transcoef_method,
                     tol=tol,
                     max_iter=max_iter,
+                    need_doffset_dray_parameter=need_doffset_dray_parameter,
+                    need_endpoint_cosines=need_endpoint_cosines,
+                    need_wavefront_curvatures=need_wavefront_curvatures,
                 )
                 for i in range(n_src)
                 for j in range(n_rcv)
@@ -1288,12 +1673,17 @@ def trace_rays(
                 transcoef_method=transcoef_method,
                 tol=tol,
                 max_iter=max_iter,
+                need_doffset_dray_parameter=need_doffset_dray_parameter,
+                need_endpoint_cosines=need_endpoint_cosines,
+                need_wavefront_curvatures=need_wavefront_curvatures,
             )
             for i in range(n_src)
             for j in range(n_rcv)
         ]
         return _unpack_results(results, requested_set, source_phases[0])
 
+    if n_jobs == 0:
+        raise ValueError("n_jobs must not be 0.")
     if n_jobs == -1:
         n_workers = min(psutil.cpu_count(logical=False) or 4, n_rays)
     elif n_jobs < 0:
@@ -1393,6 +1783,10 @@ def trace_rays(
             complex_coefficient_product=arr["complex"],
             diagnostics=arr["diagnostics"],
             sensitivities=arr["sensitivities"],
+            branches=arr["branch"],
+            doffset_dray_parameter=arr["dxdp"],
+            endpoint_cosines=arr["cosines"],
+            wavefront_curvatures=arr["curvatures"],
         )
         for phase, arr in out.items()
     }

@@ -1,7 +1,7 @@
 # Release Guide
 
 This project uses `setuptools_scm`, so the package version is derived from Git tags.
-Use semantic tags in the form `vX.Y.Z` (example: `v0.1.1`).
+Use semantic tags in the form `vX.Y.Z` (example: `v0.1.1`). A pre-release appends a PEP 440 segment `aN`, `bN` or `rcN` (example: `v1.0.0rc1`); see [Pre-releases](#pre-releases).
 
 ## 1. One-time setup
 
@@ -106,6 +106,7 @@ python -m twine upload -r pypi dist/*
 - `403 Forbidden`: wrong token or wrong repository (PyPI token vs TestPyPI token).
 - `File already exists`: this version is already uploaded; bump tag/version and rebuild.
 - Unexpected dev version: release tag missing or not fetched in current Git checkout.
+- Live docs show a dev version or an older release after a release: see [Deploying the docs manually](#deploying-the-docs-manually).
 
 ## 5. Tag-push docs automation (`push-tag.yml`)
 
@@ -113,14 +114,15 @@ This repository includes `.github/workflows/push-tag.yml`.
 
 Behavior:
 
-- Push `v*` tag -> validate tag -> build and deploy the documentation for that tag.
+- Push `v*` tag -> validate tag -> start a `Docs` run on `main` with `ref` set to the tag -> that run builds the documentation of the tag, deploys it, and checks that the live site shows its version.
 - Package publishing is intentionally not done here; it is handled by `release-on-published.yml`.
 - Tag validation is shared through `.github/workflows/validate-tag.yml`.
 
+Only `Docs` runs on `main` deploy. GitHub Pages ignores a deployment made from a tag when `main` has already deployed the same commit, and still reports it as successful ([actions/deploy-pages#383](https://github.com/actions/deploy-pages/issues/383)). A release tag sits on a commit that `main` deployed when it was merged, so while tags deployed their own docs, the v0.5.0 site kept showing `0.4.1.dev38+gf9703a9be` although the docs of the tag had built correctly.
+
 Required GitHub setup:
 
-1. Create repository environments:
-    - `github-pages`: in **Settings → Environments → github-pages → Deployment branches and tags**, add a tag rule with pattern `v*` so that tag-triggered releases can deploy docs with the correct version.
+1. Repository environment `github-pages`: deployments come only from `main`, which the environment allows by default. The `v*` tag rule in **Settings → Environments → github-pages → Deployment branches and tags**, which tag deployments needed, is no longer used.
 
 2. Trigger a docs deployment by tag:
 
@@ -135,8 +137,28 @@ Notes:
 
 - The workflow fetches tags so `setuptools_scm` can resolve the release version correctly.
 - Release tags must point to a commit contained in `main`; tags created from `dev` or any other branch are rejected by the workflow.
-- Only strict semver tags in the form `vMAJOR.MINOR.PATCH` are accepted (example: `v1.2.3`).
-- To manually rebuild docs for an existing tag, run the `Docs` workflow and set `ref` to `refs/tags/vX.Y.Z`.
+- Only tags in the form `vMAJOR.MINOR.PATCH` (example: `v1.2.3`) are accepted, optionally followed by a pre-release segment `aN`, `bN` or `rcN` (example: `v1.0.0rc1`).
+
+### Deploying the docs manually
+
+Use this when the live site shows the wrong version, for example when the `Check the deployed version` step of a `Docs` run failed, or to republish the docs of a release:
+
+1. On GitHub, open **Actions → Docs → Run workflow**.
+2. Keep **Use workflow from** at `main`. Runs on any other branch or on a tag build the docs but do not deploy them.
+3. Set **ref** to the release tag, for example `refs/tags/v0.5.0`, or leave it empty to publish the current `main`.
+4. Click **Run workflow**. The run builds the docs from **ref**, checks that the docs of a tag carry its version, deploys them and checks the live site.
+
+The same from a terminal, with the GitHub CLI:
+
+```powershell
+gh workflow run docs.yml --ref main -f ref=refs/tags/v0.5.0
+```
+
+To see which version the live site serves (the random query string bypasses the CDN cache):
+
+```powershell
+curl.exe -s "https://danikiev.github.io/LayTracer/_static/documentation_options.js?$(Get-Random)" | Select-String VERSION
+```
 
 ## 6. Release-event automation (`release-on-published.yml`)
 
@@ -164,7 +186,16 @@ Release order:
 
 - Push the `vX.Y.Z` tag first to deploy versioned docs.
 - Publish the GitHub Release for that tag when you are ready to publish to TestPyPI/PyPI.
-- Both workflows enforce strict semver tags (`vMAJOR.MINOR.PATCH`) before doing release work.
+- Both workflows accept only `vMAJOR.MINOR.PATCH` tags, optionally with a pre-release segment (`aN`, `bN`, `rcN`), before doing release work.
+
+### Pre-releases
+
+A pre-release, such as a release candidate, follows the same flow with a pre-release tag:
+
+- Write the tag in canonical PEP 440 form: `v1.0.0a1`, `v1.0.0b1` or `v1.0.0rc1`. The build checks that the distribution files carry the version of the tag, and `setuptools_scm` normalizes other spellings: `v1.0.0-rc.1` would build `1.0.0rc1`. Tag validation therefore rejects such spellings.
+- Select **Set as a pre-release** when you create the GitHub Release. Its `published` event still starts `release-on-published.yml`, which uploads the pre-release to TestPyPI and PyPI.
+- `pip install laytracer` skips pre-releases. Install one with an explicit version, `pip install laytracer==1.0.0rc1`, or with `pip install --pre laytracer`.
+- The tag push deploys the documentation of the pre-release, so the live site shows its version until the next release.
 
 ## 7. Zenodo release plan (recommended order)
 
@@ -178,12 +209,13 @@ Use this checklist to publish a citable Zenodo record for each tagged release.
 ### Zenodo DOI badge (before first release)
 
 - Get the GitHub repository ID from: `https://api.github.com/repos/{user}/{repo}`.
-- Add a DOI badge to your README before the first release.
+- Add a DOI badge to your README before the first release. Its image needs only the repository ID.
+- After the first release, complete the link of the badge with the concept DOI. Zenodo creates this DOI with the first release. It represents all versions and always resolves to the latest one.
 
 Markdown (`README.md`):
 
 ```markdown
-[![DOI](https://zenodo.org/badge/{github_id}.svg)](https://zenodo.org/badge/latestdoi/{github_id})
+[![DOI](https://zenodo.org/badge/{github_id}.svg)](https://doi.org/10.5281/zenodo.{concept_id})
 ```
 
 reStructuredText (`README.rst`):
@@ -192,16 +224,17 @@ reStructuredText (`README.rst`):
 |DOI|
 
 .. |DOI| image:: https://zenodo.org/badge/{github_id}.svg
-        :target: https://zenodo.org/badge/latestdoi/{github_id}
+        :target: https://doi.org/10.5281/zenodo.{concept_id}
 ```
 
 Example of a badge, this repository:
 
-[![DOI](https://zenodo.org/badge/1160026484.svg)](https://zenodo.org/badge/latestdoi/1160026484)
+[![DOI](https://zenodo.org/badge/1160026484.svg)](https://doi.org/10.5281/zenodo.18850919)
 
 Notes:
 
-- The DOI badge appears only after the first published release, then points to the latest DOI.
+- The DOI badge appears only after the first published release, then shows the DOI of the latest version.
+- Do not link to `https://zenodo.org/badge/latestdoi/{github_id}`. This address was only a redirect on the Zenodo site, and it returns 404 since November 2026.
 - See GitHub documentation for Zenodo webhook/setup details.
 - For this repository, DOI badge setup is already done; keep this section as reference for future migrations/new repos.
 
@@ -210,7 +243,7 @@ Notes:
     - Ensure `LICENSE` and `README.md` are current and consistent with release notes.
 
 2. Create the release in GitHub:
-    - Push the semver tag (`vMAJOR.MINOR.PATCH`).
+    - Push the release tag (`vMAJOR.MINOR.PATCH`, or `vMAJOR.MINOR.PATCHrcN` for a release candidate).
     - Create/publish a GitHub Release for that tag (include highlights from `CHANGELOG.md`).
 
 3. Validate Zenodo deposition:

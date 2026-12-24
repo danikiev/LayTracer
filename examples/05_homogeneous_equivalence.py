@@ -57,6 +57,7 @@ import laytracer as lt
 import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
+from cmcrameri import cm
 
 # sphinx_gallery_thumbnail_number = 2
 
@@ -107,7 +108,7 @@ L_a   = dist * VP
 T_a   = 1.0
 C_a   = T_a / L_a                # combined deterministic amplitude factor
 
-print(f"\n--- Analytical ---")
+print("\n--- Analytical ---")
 print(f"Travel time:      {tt_a:.8f} s")
 print(f"Ray parameter:    {p_a:.10e} s/m")
 print(f"t*:               {ts_a:.10e} s")
@@ -148,7 +149,7 @@ L_h   = float(res_h.spreading[0])
 T_h   = float(res_h.trans_product[0])
 C_h   = T_h / L_h
 
-print(f"\n--- Homogeneous code ---")
+print("\n--- Homogeneous code ---")
 print(f"Travel time:      {tt_h:.8f} s")
 print(f"Ray parameter:    {p_h:.10e} s/m")
 print(f"t*:               {ts_h:.10e} s")
@@ -169,9 +170,10 @@ ax = lt.plot.rays_2d(
     add_colorbar=True,
     model_alpha=0.5,
     discrete_colorbar=True,
+    layer_colors=[cm.batlow(0.5)],
     unit="km",
 )
-ax.set_title("(b) Homogeneous model ??? single layer")
+ax.set_title("(b) Homogeneous model — single layer")
 ax.legend(loc="upper right")
 plt.show()
 
@@ -211,7 +213,7 @@ L_l   = float(res_l.spreading[0])
 T_l   = float(res_l.trans_product[0])
 C_l   = T_l / L_l
 
-print(f"\n--- Layered code (identical layers) ---")
+print("\n--- Layered code (identical layers) ---")
 print(f"Travel time:      {tt_l:.8f} s")
 print(f"Ray parameter:    {p_l:.10e} s/m")
 print(f"t*:               {ts_l:.10e} s")
@@ -236,6 +238,7 @@ ax = lt.plot.rays_2d(
     add_colorbar=True,
     model_alpha=0.5,
     discrete_colorbar=True,
+    layer_colors=[cm.batlow(0.5)],
     unit="km",
 )
 ax.set_title("(c) Two-layer model - identical parameters")
@@ -402,6 +405,7 @@ ax = lt.plot.rays_2d(
     add_colorbar=True,
     model_alpha=0.5,
     discrete_colorbar=True,
+    layer_colors=[cm.batlow(0.5)],
     unit="km",
 )
 ax.set_title("Offset fan - homogeneous model")
@@ -417,6 +421,7 @@ ax = lt.plot.rays_2d(
     add_colorbar=True,
     model_alpha=0.5,
     discrete_colorbar=True,
+    layer_colors=[cm.batlow(0.5)],
     unit="km",
 )
 ax.set_title("Offset fan - two-layer identical model")

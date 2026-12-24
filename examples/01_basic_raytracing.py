@@ -2,7 +2,7 @@ r"""
 01. Basic ray tracing
 =====================
 
-This example demonstrates two-point ray tracing through a simple 3-layer velocity model using LayTracer in 2D and 3D cases.
+This example demonstrates two-point ray tracing through a simple four-layer velocity model using LayTracer in 2D and 3D cases.
 """
 
 ###############################################################################
@@ -13,6 +13,7 @@ import laytracer as lt
 import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
+from cmcrameri import cm
 
 # sphinx_gallery_thumbnail_number = 2
 
@@ -20,7 +21,7 @@ import matplotlib.pyplot as plt
 # Define velocity model
 # ---------------------
 #
-# A 3-layer model with increasing velocity with depth.
+# A four-layer model with increasing velocity with depth.
 
 vel_df = pd.DataFrame({
     "Depth": [0.0, 1000.0, 2000.0, 3500.0],
@@ -64,6 +65,9 @@ print(f"Ray parameter:  {res.ray_parameters[0]:.6e} s/m")
 ###############################################################################
 # Plot the 2-D ray
 # ----------------
+#
+# The layers have the colours of the scientific colour map batlow from the
+# ``cmcrameri`` package, one colour for each velocity.
 
 ax = lt.plot.rays_2d(
     vel_df,
@@ -74,6 +78,7 @@ ax = lt.plot.rays_2d(
     add_colorbar=True,
     model_alpha=0.5,
     discrete_colorbar=True,
+    layer_colors=cm.batlow(np.linspace(0, 1, len(vel_df))),
 )
 plt.show()
 

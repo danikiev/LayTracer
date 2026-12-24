@@ -37,7 +37,8 @@ Branches and releases
 =====================
 
 Development happens on ``dev``, and releases are made from ``main``. Release tags follow
-semantic versioning as ``vMAJOR.MINOR.PATCH`` and must point at a commit contained in
+semantic versioning as ``vMAJOR.MINOR.PATCH``, with an optional PEP 440 pre-release
+segment such as ``rc1`` (``v1.0.0rc1``), and must point at a commit contained in
 ``main``; the version itself is derived from the tag by ``setuptools_scm``. The full
 procedure, including the TestPyPI and PyPI uploads, is described in ``RELEASE.md``.
 
@@ -50,7 +51,7 @@ Run the suite from the repository root:
 
    python -m pytest pytests/
 
-Continuous integration runs the same suite on Python 3.9 to 3.14, validates the Zenodo
+Continuous integration runs the same suite on Python 3.10 to 3.15, validates the Zenodo
 metadata, and builds this documentation.
 
 Please add tests with any change to the solver or to the amplitude attributes. The
@@ -83,5 +84,5 @@ Changelog
 
 ``CHANGELOG.md`` follows `Keep a Changelog <https://keepachangelog.com/en/1.1.0/>`_. Add
 your entry under ``[Unreleased]`` in the appropriate section, referencing the issue or
-pull request number. The documentation page is generated from this file, so there is
-nothing else to update.
+pull request number. The first entry after a release adds this heading again. The
+documentation page is generated from this file, so there is nothing else to update.

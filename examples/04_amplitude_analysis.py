@@ -15,6 +15,8 @@ import laytracer as lt
 import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
+from cmcrameri import cm
+from laytracer.model import discretize_gradient_layer
 
 # sphinx_gallery_thumbnail_number = 2
 
@@ -95,6 +97,7 @@ lt.plot.rays_2d(
     add_colorbar=True,
     model_alpha=0.6,
     discrete_colorbar=True,
+    layer_colors=cm.batlow(np.linspace(0, 1, len(vel_df))),
     unit="km",
 )
 ax.set_title("Ray paths from deep source to surface receivers")
@@ -253,8 +256,9 @@ plt.show()
 # 1. **Low-Velocity Channel**: Discrete layers funnelling rays.
 # 2. **Continuous Gradient**: Smoothly varying velocity (discretized).
 #
-# In flat 1D media, even with strong refraction, 
-# geometrical spreading for reflections remains growing and caustic-free.
+# In flat layers of constant velocity, the offset of a reflection always
+# grows with the ray parameter, so a reflection has no caustic. Its
+# spreading can still decrease with offset.
 #
 # Comparative Analysis of the Results:
 # 
@@ -269,18 +273,17 @@ plt.show()
 #    - The **Discrete Channel (Green)** follows a predictable parabolic 
 #      growth. The refraction is "lumped" at a single interface, after 
 #      which the rays travel straight.
-#    - The **Continuous Gradient (Blue)** stays "flatter" for mid-offsets 
-#      but then undergoes an aggressive "upturn" at large offsets (>12 km). 
-#      This happens because the continuous refraction makes the horizontal 
-#      offset :math:`x(p)` extremely sensitive to changes in take-off angle 
-#      as rays become grazing.
+#    - The **Continuous Gradient (Blue)** grows until about 8 km and then
+#      decreases. The rays bend down along their whole path, so the ray that
+#      leaves the source horizontally comes back to the surface at 14.2 km.
+#      Towards this offset, the rays become horizontal at both ends, and the
+#      spreading of a continuous gradient goes to zero.
+#    - The rise beyond 13 km comes from the layers of 50 m: in a layer of
+#      constant velocity, a nearly horizontal ray can reach any offset. A
+#      continuous gradient has no reflection beyond 14.2 km.
 #
-# 3. **Monotonicity**: Importantly, neither curve shows a "dip" or 
-#    singularity. In 1D flat media, :math:`dx/dp` remains positive for 
-#    reflections, meaning we see no caustics, only varying rates of 
-#    wavefield divergence.
-
-from laytracer.model import discretize_gradient_layer
+# 3. **No Caustics**: :math:`dx/dp` stays positive in both models, so
+#    neither curve has a singularity.
 
 # --- 1. Define Models & Trace Rays ---
 
@@ -334,6 +337,7 @@ lt.plot.rays_2d(
     sources=src_p, receivers=rcvs_p, ax=ax1, 
     vel_type="Vp", model_alpha=0.6,
     plot_model=True, add_colorbar=True, discrete_colorbar=True, unit="km",
+    layer_colors=cm.batlow(np.linspace(0, 1, len(refr_df))),
 )
 ax1.set_title("Ray paths - Discrete Low-Velocity Channel")
 ax1.set_ylim(3.5, 0)
@@ -345,6 +349,7 @@ lt.plot.rays_2d(
     sources=src_p, receivers=rcvs_p, ax=ax2, 
     vel_type="Vp", model_alpha=0.6,
     plot_model=True, add_colorbar=True, discrete_colorbar=False, unit="km",
+    layer_colors=cm.batlow(np.linspace(0, 1, len(grad_df))),
 )
 ax2.set_title("Ray paths - Continuous Velocity Gradient")
 ax2.set_ylim(3.5, 0)

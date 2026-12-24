@@ -26,6 +26,7 @@ laytracer/version.py
 *.jpeg
 *.pdf
 !docs/source/_static/laytracer-logo-full.pdf
+!docs/source/comparisons/**/*.png
 
 # Cache
 .cache

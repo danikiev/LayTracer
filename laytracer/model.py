@@ -50,7 +50,7 @@ class LayerStack:
     vs : numpy.ndarray
         S-wave velocities (m/s), shape ``(N,)``.
     rho : numpy.ndarray or None
-        Densities (kg/m³), shape ``(N,)``, or *None*.
+        Densities (kg/m^3), shape ``(N,)``, or *None*.
     qp : numpy.ndarray or None
         P-wave quality factors, shape ``(N,)``, or *None*.
     qs : numpy.ndarray or None
@@ -105,6 +105,20 @@ class ModelArrays:
     Use :meth:`from_dataframe` to construct once and pass to
     :func:`build_layer_stack` to avoid repeated DataFrame
     column access when tracing many rays.
+
+    Parameters
+    ----------
+    depths : numpy.ndarray
+        Layer-top depths (m, positive downward), shape ``(L,)``, from the
+        ``Depth`` column.  The last layer extends to infinite depth.
+    vp, vs : numpy.ndarray
+        P- and S-wave velocities (m/s), shape ``(L,)``.
+    rho : numpy.ndarray or None
+        Densities (kg/m^3), shape ``(L,)``, or *None* if the model has no
+        ``Rho`` column.
+    qp, qs : numpy.ndarray or None
+        P- and S-wave quality factors, shape ``(L,)``, or *None* if the
+        model has no ``Qp`` or ``Qs`` column.
     """
 
     depths: np.ndarray
@@ -117,8 +131,14 @@ class ModelArrays:
     @classmethod
     def from_dataframe(cls, vel_df: pd.DataFrame) -> "ModelArrays":
         """Extract arrays once from *vel_df*."""
+        depths = vel_df["Depth"].values.astype(np.float64)
+        # Layers of 1e-9 m or less do not count, so rounding may swap two rows.
+        if not np.all(np.isfinite(depths)) or np.any(np.diff(depths) < -1e-9):
+            raise ValueError(
+                "The Depth column must hold finite values that do not decrease from row to row."
+            )
         return cls(
-            depths=vel_df["Depth"].values.astype(np.float64),
+            depths=depths,
             vp=vel_df["Vp"].values.astype(np.float64),
             vs=vel_df["Vs"].values.astype(np.float64),
             rho=vel_df["Rho"].values.astype(np.float64) if "Rho" in vel_df.columns else None,
@@ -209,7 +229,7 @@ def build_layer_stack(
     i_top = _layer_index(z_top, depths)
     i_bot = _layer_index(z_bot, depths)
 
-    # ── Single-layer case ──
+    # -- Single-layer case --
     if i_top == i_bot:
         h_arr = np.array([z_bot - z_top])
         slc = slice(i_top, i_top + 1)
@@ -222,17 +242,17 @@ def build_layer_stack(
             qs=qs_all[slc].copy() if has_qs else None,
         )
 
-    # ── Multi-layer case ──
+    # -- Multi-layer case --
     n = i_bot - i_top + 1
     h_arr = np.empty(n)
 
-    # First (shallowest) layer — partial
+    # First (shallowest) layer: partial
     if i_top + 1 < len(depths):
         h_arr[0] = depths[i_top + 1] - z_top
     else:
         h_arr[0] = z_bot - z_top  # only layer
 
-    # Middle layers — full thickness
+    # Middle layers: full thickness
     for k in range(1, n - 1):
         idx = i_top + k
         if idx + 1 < len(depths):
@@ -240,7 +260,7 @@ def build_layer_stack(
         else:
             h_arr[k] = z_bot - depths[idx]
 
-    # Last (deepest) layer — partial
+    # Last (deepest) layer: partial
     h_arr[n - 1] = z_bot - depths[i_bot]
 
     slc = slice(i_top, i_bot + 1)
@@ -267,6 +287,9 @@ def discretize_gradient_layer(
     """
     Discretize a gradient layer into thin constant-velocity layers.
 
+    Each thin layer has the velocity at its middle depth.  The last one ends at
+    *z_bot* and is thinner than *dz* if *dz* does not divide the thickness.
+
     Parameters
     ----------
     z_top : float
@@ -283,10 +306,12 @@ def discretize_gradient_layer(
     pd.DataFrame
         DataFrame with columns ``Depth``, ``Vp``, ``Vs``, ``Rho``.
     """
-    depths = np.arange(z_top, z_bot, dz)
-    z_mid = depths + dz / 2.0
-    v_vals = v_func(z_mid)
-    
+    # A rounding error must not add a layer without thickness at z_bot.
+    n_layers = int(np.ceil((z_bot - z_top) / dz - 1e-9))
+    edges = np.append(z_top + dz * np.arange(n_layers), z_bot)
+    depths = edges[:-1]
+    v_vals = np.array([float(v_func(z)) for z in 0.5 * (depths + edges[1:])])
+
     df = pd.DataFrame({
         "Depth": depths,
         "Vp": v_vals,

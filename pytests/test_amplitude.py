@@ -258,6 +258,59 @@ class TestTransmission:
         transmitted_flux_ratio = np.real(zeta2) / np.real(zeta1) * abs(RT["Tshsh"]) ** 2
         assert transmitted_flux_ratio == pytest.approx(0.0, abs=1e-14)
 
+    def test_q_form_matches_p_form_away_from_grazing(self):
+        """Coefficients evaluated from q agree with the p form where p does not cancel."""
+        vp1, vs1, rho1 = 5000.0, 2900.0, 2600.0
+        vp2, vs2, rho2 = 3500.0, 2000.0, 2300.0
+        vmax = vp1
+        q = np.array([0.0, 0.1, 1.0, 10.0])
+        p = q / (vmax * np.sqrt(1.0 + q * q))
+
+        RT_p = laytracer.psv_rt_coefficients(p, vp1, vs1, rho1, vp2, vs2, rho2)
+        RT_q = laytracer.psv_rt_coefficients(
+            p, vp1, vs1, rho1, vp2, vs2, rho2, q=q, vmax=vmax
+        )
+        for key in RT_p:
+            np.testing.assert_allclose(RT_q[key], RT_p[key], rtol=1e-12, atol=1e-15)
+
+        SH_p = laytracer.sh_rt_coefficients(p, vs1, rho1, vs2, rho2)
+        SH_q = laytracer.sh_rt_coefficients(p, vs1, rho1, vs2, rho2, q=q, vmax=vmax)
+        for key in SH_p:
+            np.testing.assert_allclose(SH_q[key], SH_p[key], rtol=1e-12, atol=1e-15)
+
+        N_p = laytracer.normalize_rt_coefficient(RT_p["Tps"], p, vp1, rho1, vs2, rho2)
+        N_q = laytracer.normalize_rt_coefficient(
+            RT_q["Tps"], p, vp1, rho1, vs2, rho2, q=q, vmax=vmax
+        )
+        np.testing.assert_allclose(N_q, N_p, rtol=1e-12, atol=1e-15)
+
+    @pytest.mark.parametrize("q", [1e3, 1e6, 1e8])
+    def test_psv_normalized_energy_conservation_near_grazing(self, q):
+        """Normalized P-SV coefficients from q conserve energy flux near grazing."""
+        vp1, vs1, rho1 = 5000.0, 2900.0, 2600.0  # fastest medium, grazing P
+        vp2, vs2, rho2 = 3500.0, 2000.0, 2300.0
+        p = q / (vp1 * np.sqrt(1.0 + q * q))
+        kw = {"q": q, "vmax": vp1}
+
+        RT = laytracer.psv_rt_coefficients(p, vp1, vs1, rho1, vp2, vs2, rho2, **kw)
+        normalized = [
+            laytracer.normalize_rt_coefficient(RT["Rpp"], p, vp1, rho1, vp1, rho1, **kw),
+            laytracer.normalize_rt_coefficient(RT["Rps"], p, vp1, rho1, vs1, rho1, **kw),
+            laytracer.normalize_rt_coefficient(RT["Tpp"], p, vp1, rho1, vp2, rho2, **kw),
+            laytracer.normalize_rt_coefficient(RT["Tps"], p, vp1, rho1, vs2, rho2, **kw),
+        ]
+        energy_sum = sum(abs(value) ** 2 for value in normalized)
+        assert energy_sum == pytest.approx(1.0, abs=1e-12)
+
+    def test_q_and_vmax_must_be_given_together(self):
+        """q without vmax, or vmax without q, is rejected."""
+        with pytest.raises(ValueError, match="together"):
+            laytracer.psv_rt_coefficients(
+                1e-4, 5000.0, 2900.0, 2600.0, 3500.0, 2000.0, 2300.0, q=1.0
+            )
+        with pytest.raises(ValueError, match="together"):
+            laytracer.sh_rt_coefficients(1e-4, 2900.0, 2600.0, 2000.0, 2300.0, vmax=5000.0)
+
 
 # =====================================================================================================================================================================================================================
 #  t* computation
@@ -555,7 +608,7 @@ class TestBrewsterAngles:
         assert result == {}
 
     def test_p_incident_rps_brewster(self):
-        """For Ammon model, |Rps| has a Brewster angle near 37.9??."""
+        """For Ammon model, |Rps| has a Brewster angle near 37.9°."""
         RT_P, angle_P, _, _ = _ammon_model_rt()
         result = laytracer.find_brewster_angles(RT_P, angle_P, keys=["Rps"])
         assert "Rps" in result
@@ -563,7 +616,7 @@ class TestBrewsterAngles:
         assert result["Rps"][0] == pytest.approx(37.9, abs=0.5)
 
     def test_sv_incident_rss_brewster(self):
-        """For Ammon model, |Rss| has a Brewster angle near 19.8??."""
+        """For Ammon model, |Rss| has a Brewster angle near 19.8°."""
         _, _, RT_SV, angle_SV = _ammon_model_rt()
         result = laytracer.find_brewster_angles(RT_SV, angle_SV, keys=["Rss"])
         assert "Rss" in result
@@ -571,7 +624,7 @@ class TestBrewsterAngles:
         assert result["Rss"][0] == pytest.approx(19.8, abs=0.5)
 
     def test_sv_incident_rsp_two_brewsters(self):
-        """For Ammon model, |Rsp| has two Brewster angles near 21?? and 40??."""
+        """For Ammon model, |Rsp| has two Brewster angles near 21° and 40°."""
         _, _, RT_SV, angle_SV = _ammon_model_rt()
         result = laytracer.find_brewster_angles(RT_SV, angle_SV, keys=["Rsp"])
         assert "Rsp" in result
@@ -596,7 +649,7 @@ class TestBrewsterAngles:
         assert abs(RT["Rshsh"]) == pytest.approx(0.0, abs=1e-12)
 
     def test_sh_reflection_brewster_detected(self):
-        """For Ammon model, |Rshsh| has a Brewster-like zero near 35.17??."""
+        """For Ammon model, |Rshsh| has a Brewster-like zero near 35.17°."""
         vs1, rho1 = 2.9e3, 2667.0
         vs2, rho2 = 4.6e3, 3380.0
         p = np.linspace(0, 1.0 / vs1, 5000 + 1)
@@ -630,6 +683,11 @@ class TestBrewsterAngles:
         n_strict = len(strict.get("Rps", []))
         n_loose = len(loose.get("Rps", []))
         assert n_loose >= n_strict
+
+    def test_angles_must_match_the_coefficients(self):
+        coefficients, angles = _ammon_model_rt()[:2]
+        with pytest.raises(ValueError, match="angles has 1000 values"):
+            laytracer.find_brewster_angles(coefficients, angles[:-1])
 
 
 class TestCriticalAngles:
@@ -666,3 +724,114 @@ class TestCriticalAngles:
         assert result["T(P)"] == pytest.approx(np.rad2deg(np.arcsin(4.98 / 8.0)))
         assert result["T(SV)"] is None
 
+
+UPPER, LOWER = (3000.0, 1700.0, 2300.0), (4500.0, 2600.0, 2600.0)
+
+
+def _welded_contact(p, upper, lower, incident):
+    """Reflected P and SV and transmitted P and SV of a plane wave from above.
+
+    Solves the continuity of displacement and traction.  The media are
+    ``(vp, vs, rho)``.  A P displacement is positive along the ray and an SV
+    displacement where its horizontal part points forward; the vertical
+    slowness of an evanescent wave is imaginary and positive.
+    """
+    def wave(medium, phase, down):
+        vp, vs, rho = medium
+        mu = rho * vs**2
+        lam = rho * vp**2 - 2.0 * mu
+        v = vp if phase == "P" else vs
+        sign = 1.0 if down else -1.0
+        eta = np.sqrt(complex(1.0 / v**2 - p**2))
+        ux, uz = (p * v, sign * eta * v) if phase == "P" else (eta * v, -sign * p * v)
+        return np.array([
+            ux, uz,
+            lam * (p * ux + sign * eta * uz) + 2.0 * mu * sign * eta * uz,
+            mu * (sign * eta * ux + p * uz),
+        ])
+
+    matrix = np.column_stack([
+        wave(upper, "P", False), wave(upper, "SV", False),
+        -wave(lower, "P", True), -wave(lower, "SV", True),
+    ])
+    scale = np.abs(matrix).max(axis=1)
+    return np.linalg.solve(matrix / scale[:, None], -wave(upper, incident, True) / scale)
+
+
+class TestSignsAndPhases:
+    """The signs that the magnitudes and the energy balance do not show."""
+
+    @pytest.mark.parametrize("p", [0.0, 1e-4, 2e-4, 2.6e-4])     # 1/4500 s/m is critical
+    @pytest.mark.parametrize("upper, lower", [(UPPER, LOWER), (LOWER, UPPER)])
+    def test_psv_coefficients_solve_the_boundary_conditions(self, p, upper, lower):
+        actual = laytracer.psv_rt_coefficients(p, *upper, *lower)
+        vmax = max(upper[0], lower[0])
+        from_q = actual if p * vmax >= 1.0 else laytracer.psv_rt_coefficients(
+            p, *upper, *lower, q=p * vmax / np.sqrt(1.0 - (p * vmax) ** 2), vmax=vmax
+        )
+        for incident, v, keys in (("P", upper[0], ("Rpp", "Rps", "Tpp", "Tps")),
+                                  ("SV", upper[1], ("Rsp", "Rss", "Tsp", "Tss"))):
+            if p * v >= 1.0:
+                continue                                        # no incident wave
+            expected = _welded_contact(p, upper, lower, incident)
+            for result in (actual, from_q):
+                np.testing.assert_allclose(
+                    [complex(result[key]) for key in keys], expected, rtol=1e-9, atol=1e-12
+                )
+
+    @pytest.mark.parametrize("kind, out, z_rcv", [
+        ("reflect", "P", 700.0), ("reflect", "SV", 700.0),
+        ("transmit", "P", 1300.0), ("transmit", "SV", 1300.0),
+    ])
+    def test_normalized_interaction(self, kind, out, z_rcv):
+        """The energy-flux factor uses the velocity and density on the side of each wave."""
+        model = _simple_model()
+        itinerary = laytracer.RayItinerary("P", [laytracer.Interaction(1000.0, kind, out)])
+        standard, normalized = (
+            laytracer.trace_rays(
+                [0.0, 0.0, 200.0], [600.0, 0.0, z_rcv], model, itinerary=itinerary,
+                transcoef_method=method,
+                requested={"travel_times", "ray_parameters", "complex_coefficient_product"},
+            )
+            for method in ("standard", "normalized")
+        )
+        layer = model.iloc[0 if kind == "reflect" else 1]
+        p, v = standard.ray_parameters[0], layer["Vp" if out == "P" else "Vs"]
+
+        def flux(velocity, density):
+            return velocity * density * np.sqrt(1.0 - (p * velocity) ** 2)
+
+        factor = np.sqrt(flux(v, layer["Rho"]) / flux(3000.0, 2200.0))
+        np.testing.assert_allclose(
+            normalized.complex_coefficient_product,
+            standard.complex_coefficient_product * factor, rtol=1e-12,
+        )
+
+    def test_vertical_reflection(self):
+        result = laytracer.trace_rays(
+            [0.0, 0.0, 200.0], [0.0, 0.0, 300.0], _simple_model(), reflection=[(1000.0, "P")],
+            requested={"travel_times", "trans_product", "complex_coefficient_product"},
+        )
+        z1, z2 = 3000.0 * 2200.0, 4500.0 * 2500.0
+        expected = (z2 - z1) / (z2 + z1)
+        assert result.complex_coefficient_product[0] == pytest.approx(expected, rel=1e-12)
+        assert result.trans_product[0] == pytest.approx(expected, rel=1e-12)
+
+
+def test_tstar_of_a_horizontal_s_ray_uses_qs():
+    result = laytracer.trace_rays(
+        [0.0, 0.0, 500.0], [900.0, 0.0, 500.0], _simple_model(), source_phase="SV",
+        requested={"travel_times", "tstar"},
+    )
+    assert result.tstar[0] == pytest.approx(900.0 / 1500.0 / 100.0)
+
+
+@pytest.mark.parametrize("media", [
+    ((1500.0, 0.0, 1000.0), UPPER), (UPPER, (1500.0, 0.0, 1000.0)),
+])
+def test_coefficients_of_a_fluid_are_refused(media):
+    (vp1, vs1, rho1), (vp2, vs2, rho2) = media
+    with pytest.raises(ValueError, match="solid on both sides"):
+        laytracer.psv_rt_coefficients(1e-4, vp1, vs1, rho1, vp2, vs2, rho2)
+    with pytest.raises(ValueError, match="solid on both sides"):
+        laytracer.sh_rt_coefficients(1e-4, vs1, rho1, vs2, rho2)

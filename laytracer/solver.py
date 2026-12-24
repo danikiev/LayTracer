@@ -5,19 +5,19 @@ Implements the method of :cite:t:`FangChen2019`:
 
 *   Dimensionless ray parameter :math:`q` for numerical stability
 *   Vectorised offset equation :math:`X(q)` and its derivatives
-*   Asymptotic initial estimate (Section 2.2 of the paper)
-*   Second-order Newton iteration (Section 2.3 of the paper)
+*   Asymptotic initial estimate (Section 2.2 of Fang and Chen, 2019)
+*   Second-order Newton iteration (Section 2.3 of Fang and Chen, 2019)
 """
 
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 import numpy as np
 import scipy.optimize as opt
 
-from .model import LayerStack, normalize_phase, q_factor_key
+from .model import normalize_phase, q_factor_key, velocity_key
 
 _FLOAT_EPS = np.finfo(float).eps
 
@@ -30,12 +30,17 @@ SOLVE_OUTPUTS = frozenset({
     "trans_product",
     "complex_coefficient_product",
     "diagnostics",
+    "doffset_dray_parameter",
+    "endpoint_cosines",
+    "wavefront_curvatures",
 })
 
 
 def _normalize_requested(requested):
     if requested is None:
         return None
+    if isinstance(requested, str):
+        requested = (requested,)
 
     normalized = frozenset(str(name) for name in requested)
     invalid = normalized - SOLVE_OUTPUTS
@@ -73,9 +78,9 @@ def _normalize_transcoef_method(method: str) -> str:
     return method
 
 
-# ═══════════════════════════════════════════════════════════════════════
+# =======================================================================
 #  Offset equation and derivatives
-# ═══════════════════════════════════════════════════════════════════════
+# =======================================================================
 
 def _offset_from_s(
     q: float,
@@ -108,7 +113,7 @@ def offset(q: float, h: np.ndarray, lmd: np.ndarray) -> float:
     -------
     float
     """
-    s = 1.0 - lmd * lmd          # (1 − λ²)
+    s = 1.0 - lmd * lmd          # (1 - lambda^2)
     return _offset_from_s(q, h, lmd, s)
 
 
@@ -130,6 +135,20 @@ def offset_dq(q: float, h: np.ndarray, lmd: np.ndarray) -> float:
         = \sum_{k=1}^{N}
           \frac{\lambda_k\,h_k}
                {\bigl[1 + (1 - \lambda_k^2)\,q^2\bigr]^{3/2}}
+
+    Parameters
+    ----------
+    q : float
+        Dimensionless ray parameter.
+    h : numpy.ndarray
+        Layer thicknesses (m), shape ``(N,)``.
+    lmd : numpy.ndarray
+        Velocity ratios :math:`\lambda_k = v_k / v_{\max}`, shape ``(N,)``.
+
+    Returns
+    -------
+    float
+        :math:`\mathrm{d}X/\mathrm{d}q` (m), positive for :math:`q \ge 0`.
     """
     s = 1.0 - lmd * lmd
     return _offset_dq_from_s(q, h, lmd, s)
@@ -153,19 +172,53 @@ def offset_dq2(q: float, h: np.ndarray, lmd: np.ndarray) -> float:
         = -3\,q\,\sum_{k=1}^{N}
           \frac{(1 - \lambda_k^2)\,\lambda_k\,h_k}
                {\bigl[1 + (1 - \lambda_k^2)\,q^2\bigr]^{5/2}}
+
+    Parameters
+    ----------
+    q : float
+        Dimensionless ray parameter.
+    h : numpy.ndarray
+        Layer thicknesses (m), shape ``(N,)``.
+    lmd : numpy.ndarray
+        Velocity ratios :math:`\lambda_k = v_k / v_{\max}`, shape ``(N,)``.
+
+    Returns
+    -------
+    float
+        :math:`\mathrm{d}^2X/\mathrm{d}q^2` (m), zero or negative for
+        :math:`q \ge 0`.
     """
     s = 1.0 - lmd * lmd
     return _offset_dq2_from_s(q, h, lmd, s)
 
 
-# ═══════════════════════════════════════════════════════════════════════
+# =======================================================================
 #  Parameter conversions
-# ═══════════════════════════════════════════════════════════════════════
+# =======================================================================
 
 def q_from_p(p: float, vmax: float) -> float:
     r"""Convert horizontal slowness *p* to dimensionless parameter *q*.
 
     .. math:: q = \frac{p\,v_{\max}}{\sqrt{1 - p^2\,v_{\max}^2}}
+
+    Parameters
+    ----------
+    p : float
+        Horizontal slowness (s/m), with :math:`0 \le p\,v_{\max} < 1`.
+    vmax : float
+        Largest velocity along the path (m/s).
+
+    Returns
+    -------
+    float
+        Dimensionless ray parameter :math:`q \ge 0`.
+
+    Notes
+    -----
+    Near grazing incidence, where :math:`p\,v_{\max} \to 1`, the difference
+    :math:`1 - p^2 v_{\max}^2` cancels and the relative error of the result
+    grows like :math:`\varepsilon\,q^2`.  For a solved ray, use the exact
+    :attr:`RayResult.q` instead of converting its ray parameter.
     """
     pv = p * vmax
     return pv / np.sqrt(1.0 - pv * pv)
@@ -175,13 +228,41 @@ def p_from_q(q: float, vmax: float) -> float:
     r"""Convert dimensionless parameter *q* to horizontal slowness *p*.
 
     .. math:: p = \frac{q}{v_{\max}\,\sqrt{1 + q^2}}
+
+    Parameters
+    ----------
+    q : float
+        Dimensionless ray parameter, :math:`q \ge 0`.
+    vmax : float
+        Largest velocity along the path (m/s).
+
+    Returns
+    -------
+    float
+        Horizontal slowness (s/m), with :math:`0 \le p\,v_{\max} < 1` for
+        finite *q*.
     """
     return q / (vmax * np.sqrt(1.0 + q * q))
 
 
-# ═══════════════════════════════════════════════════════════════════════
+def _criticality_margin(q: float) -> float:
+    r"""Return :math:`1 - p\,v_{\max}` from *q* without cancellation.
+
+    .. math::
+        1 - p\,v_{\max} = 1 - \frac{q}{\sqrt{1 + q^2}}
+        = \frac{1}{\sqrt{1 + q^2}\,\bigl(\sqrt{1 + q^2} + q\bigr)}
+
+    A horizontal ray, :math:`q = \infty`, has a margin of zero.
+    """
+    if not math.isfinite(q):
+        return 0.0
+    root = math.sqrt(1.0 + q * q)
+    return 1.0 / (root * (root + q))
+
+
+# =======================================================================
 #  Initial estimate
-# ═══════════════════════════════════════════════════════════════════════
+# =======================================================================
 
 def initial_q(
     X_target: float,
@@ -207,6 +288,21 @@ def initial_q(
     *   :math:`q_0 = (X - b_\infty) / m_\infty` otherwise.
 
     where :math:`X^* = m_0\,q^*` and :math:`q^* = b_\infty/(m_0-m_\infty)`.
+
+    Parameters
+    ----------
+    X_target : float
+        Requested horizontal range :math:`X_R` (m).
+    h : numpy.ndarray
+        Layer thicknesses (m), shape ``(N,)``.
+    lmd : numpy.ndarray
+        Velocity ratios :math:`\lambda_k = v_k / v_{\max}`, shape ``(N,)``.
+
+    Returns
+    -------
+    float
+        Initial estimate :math:`q_0`, at least ``1e-10``.  If
+        :math:`m_0` vanishes, the estimate is ``1.0``.
     """
     m0 = float(np.sum(lmd * h))  # near-field slope
 
@@ -236,9 +332,9 @@ def initial_q(
     return max(q0, 1e-10)
 
 
-# ═══════════════════════════════════════════════════════════════════════
+# =======================================================================
 #  Second-order Newton iteration
-# ═══════════════════════════════════════════════════════════════════════
+# =======================================================================
 
 def newton_step(
     q_i: float,
@@ -255,7 +351,12 @@ def newton_step(
         + X'(q_i)\,\Delta q
         + \bigl[X(q_i) - X_R\bigr] = 0
 
-    and selects the root that minimises :math:`|X(q_i+\Delta q)-X_R|`.
+    and selects, among the roots with :math:`q_i+\Delta q > 0`, the one that
+    minimises :math:`|X(q_i+\Delta q)-X_R|`.
+    With :math:`A = \tfrac{1}{2}X''(q_i)`, :math:`B = X'(q_i) > 0` and
+    :math:`C = X(q_i) - X_R`, the roots are evaluated as :math:`C/Q` and
+    :math:`Q/A` with :math:`Q = -\tfrac{1}{2}\bigl(B + \sqrt{B^2 - 4AC}\bigr)`,
+    which keeps the small root accurate when :math:`4|AC| \ll B^2`.
 
     Parameters
     ----------
@@ -298,9 +399,12 @@ def _newton_step_from_s(
         if disc < 0:
             dq = -C / B if abs(B) > 1e-15 else 0.0
         else:
-            sd = np.sqrt(disc)
-            dq1 = (-B + sd) / (2.0 * A)
-            dq2 = (-B - sd) / (2.0 * A)
+            # Cancellation-free roots: B = X'(q) > 0, so qq < 0 and the small
+            # root C/qq stays accurate when 4|AC| << B^2.
+            sd = math.sqrt(disc)
+            qq = -0.5 * (B + sd)
+            dq1 = C / qq
+            dq2 = qq / A
 
             q1, q2 = q_i + dq1, q_i + dq2
             ok1, ok2 = q1 > 0, q2 > 0
@@ -321,9 +425,9 @@ def _newton_step_from_s(
     return q_new, _offset_from_s(q_new, h, lmd, s)
 
 
-# ═══════════════════════════════════════════════════════════════════════
+# =======================================================================
 #  Result container
-# ═══════════════════════════════════════════════════════════════════════
+# =======================================================================
 
 @dataclass(frozen=True)
 class SolveDiagnostics:
@@ -332,10 +436,15 @@ class SolveDiagnostics:
     Attributes
     ----------
     converged : bool
-        Whether the independently recomputed offset meets ``tol``.
+        Whether the independently recomputed offset meets the tolerance.
+        :func:`solve` raises :class:`RuntimeError` when it does not, so the
+        diagnostics of a ray always have ``converged=True``.  It is *False*
+        only where no ray exists; ``failure_reason`` then says why.
     method : str
-        ``"q_newton"`` for the quadratic iteration or ``"q_brentq"`` for
-        the safeguarded bracketed fallback.
+        ``"q_newton"`` for the quadratic iteration, ``"q_brentq"`` for
+        the safeguarded bracketed fallback, ``"head_wave"`` for the
+        closed-form head wave, which has ``q`` infinite, or ``"none"`` where
+        no ray exists.
     iterations : int
         Number of quadratic Newton updates attempted.
     fallback_iterations : int
@@ -351,9 +460,13 @@ class SolveDiagnostics:
         zero-offset limit is reported as one.
     criticality_margin : float
         ``1 - p * vmax``; values approaching zero indicate grazing
-        propagation in the fastest traversed leg.
+        propagation in the fastest traversed leg.  It is evaluated as
+        ``1 / (sqrt(1 + q**2) * (sqrt(1 + q**2) + q))``, which keeps full
+        precision as the margin approaches zero.
     failure_reason : str or None
-        Populated only when a numerical certificate cannot be produced.
+        Why no ray exists, or *None*.  An S wave does not cross a layer
+        without S velocity, such as a fluid.  The numerical fields are then
+        NaN.  Failed solves of an existing ray raise instead.
     """
 
     converged: bool
@@ -395,6 +508,25 @@ class RayResult:
         Signed/complex cumulative interface coefficient, if requested.
     diagnostics : SolveDiagnostics or None
         Numerical certificate, if requested.
+    q : float or None
+        Transformed ray parameter
+        :math:`q = p\,v_{\max}/\sqrt{1 - p^2 v_{\max}^2}` of the solved ray.
+        Leg cosines evaluated from *q* keep full precision near grazing
+        incidence, where :math:`p\,v_{\max} \to 1`.
+    doffset_dray_parameter : float or None
+        Derivative :math:`X_p = \partial X/\partial p` of the offset with
+        respect to the ray parameter (m^2/s), if requested.
+    endpoint_cosines : numpy.ndarray or None
+        Cosines of the angle between the ray and the vertical at the source
+        and at the receiver, shape ``(2,)``, if requested.
+    wavefront_curvatures : numpy.ndarray or None
+        Principal curvatures of the wavefront (1/m), shape ``(2, 2)``, if
+        requested.  Row 0 is the source and row 1 the receiver; column 0 is
+        the curvature in the ray plane and column 1 the curvature across
+        it.  At each endpoint the wave comes from the other endpoint.
+    failure_reason : str or None
+        Why no ray exists, or *None* for a ray.  Where no ray exists, the
+        outputs are NaN and the ray path is empty.
     """
 
     travel_time: float
@@ -405,6 +537,89 @@ class RayResult:
     trans_product: float | None = None
     complex_coefficient_product: complex | None = None
     diagnostics: SolveDiagnostics | None = None
+    q: float | None = None
+    doffset_dray_parameter: float | None = None
+    endpoint_cosines: np.ndarray | None = None
+    wavefront_curvatures: np.ndarray | None = None
+    failure_reason: str | None = None
+
+
+def _outgoing_wave(
+    segments: list[dict], interactions: list[dict],
+) -> tuple[float, float] | None:
+    """Return the velocity and the direction of the wave at a receiver on the last interaction.
+
+    A receiver on the interface of the last interaction has no leg after it,
+    but the wave there is the outgoing one.  The direction is +1 downward and
+    -1 upward.  Returns *None* if the path ends with a leg.
+    """
+    if not interactions or int(interactions[-1]["seg_idx"]) != len(segments) - 1:
+        return None
+    inter, seg = interactions[-1], segments[-1]
+    going_down = seg["end_z"] >= seg["start_z"]
+    key = velocity_key(inter["out_phase"]).lower()
+    if inter["type"] == "reflection":
+        return float(seg[key][-1 if going_down else 0]), -1.0 if going_down else 1.0
+    return float(inter[f"{key}_beyond"]), 1.0 if going_down else -1.0
+
+
+def _endpoint_velocities(
+    segments: list[dict], interactions: list[dict],
+) -> tuple[float, float]:
+    """Return the phase velocities of the path at the source and at the receiver."""
+    first_seg = segments[0]
+    last_seg = segments[-1]
+    first_down = first_seg["end_z"] >= first_seg["start_z"]
+    last_down = last_seg["end_z"] >= last_seg["start_z"]
+    outgoing = _outgoing_wave(segments, interactions)
+    return (
+        float(first_seg["v"][0 if first_down else -1]),
+        float(last_seg["v"][-1 if last_down else 0]) if outgoing is None else outgoing[0],
+    )
+
+
+def _no_ray(
+    reason: str,
+    ray_path: bool,
+    ray_parameter: bool,
+    tstar: bool,
+    spreading: bool,
+    trans_product: bool,
+    complex_product: bool,
+    diagnostics: bool,
+    doffset: bool,
+    cosines: bool,
+    curvatures: bool,
+) -> RayResult:
+    """Return the result of a path without a ray: NaN outputs and an empty path."""
+    return RayResult(
+        travel_time=np.nan,
+        ray_path=np.empty((0, 2)) if ray_path else None,
+        ray_parameter=np.nan if ray_parameter else None,
+        tstar=np.nan if tstar else None,
+        spreading=np.nan if spreading else None,
+        trans_product=np.nan if trans_product else None,
+        complex_coefficient_product=complex(np.nan, 0.0) if complex_product else None,
+        diagnostics=SolveDiagnostics(
+            converged=False,
+            method="none",
+            iterations=0,
+            initial_q=np.nan,
+            final_q=np.nan,
+            initial_ray_parameter=np.nan,
+            ray_parameter=np.nan,
+            signed_offset_residual=np.nan,
+            absolute_offset_residual=np.nan,
+            conditioning=np.nan,
+            criticality_margin=np.nan,
+            failure_reason=reason,
+        ) if diagnostics else None,
+        q=np.nan,
+        doffset_dray_parameter=np.nan if doffset else None,
+        endpoint_cosines=np.full(2, np.nan) if cosines else None,
+        wavefront_curvatures=np.full((2, 2), np.nan) if curvatures else None,
+        failure_reason=reason,
+    )
 
 
 def _validate_dynamic_inputs(
@@ -452,9 +667,9 @@ def _validate_dynamic_inputs(
             )
 
 
-# ═══════════════════════════════════════════════════════════════════════
+# =======================================================================
 #  Main solver
-# ═══════════════════════════════════════════════════════════════════════
+# =======================================================================
 
 def solve(
     h: np.ndarray,
@@ -475,6 +690,9 @@ def solve(
     max_iter: int = 10,
     need_complex_coefficient_product: bool = False,
     need_diagnostics: bool = False,
+    need_doffset_dray_parameter: bool = False,
+    need_endpoint_cosines: bool = False,
+    need_wavefront_curvatures: bool = False,
 ) -> RayResult:
     r"""Solve the two-point ray tracing problem for an arbitrary path.
 
@@ -487,11 +705,102 @@ def solve(
     segments : list of dict
         Metadata for each logical monotonic segment (used for reconstruction).
         Dict keys: 'h', 'v', 'phase', 'start_z', 'end_z'.
+        Interface coefficients also use 'vp', 'vs' and 'rho', and t* uses
+        'qp' or 'qs'.
     interactions : list of dict
         Metadata for interactions (reflections/refractions) impacting amplitude.
         Dict keys: 'type', 'depth', 'in_phase', 'out_phase', 'seg_idx'.
-    interactions are assumed to occur at the END of the defined segment.
+        Interface coefficients also use 'vp_beyond', 'vs_beyond' and
+        'rho_beyond'.  An interaction occurs at the end of the segment
+        given by 'seg_idx'.  At a receiver on the interface of the last
+        interaction, the spreading and the wavefront outputs use the
+        velocities of the outgoing wave from the same keys.
+    epicentral_dist : float
+        Horizontal source-receiver distance :math:`X_R` (m).
+    z_src, z_rcv : float
+        Source and receiver depths (m, positive downward).  They locate the
+        endpoints of the returned ray path.
+    requested : collection of str, optional
+        Outputs to compute: ``travel_times``, ``rays``, ``ray_parameters``,
+        ``tstar``, ``spreading``, ``trans_product``,
+        ``complex_coefficient_product``, ``diagnostics``,
+        ``doffset_dray_parameter``, ``endpoint_cosines`` and
+        ``wavefront_curvatures``.  The set must include ``travel_times``.
+        When given, it overrides the boolean flags below.
+    return_ray_path : bool
+        Return the ray path.
+    need_ray_parameter : bool
+        Return the horizontal slowness *p*.
+    need_tstar : bool
+        Compute the attenuation operator :math:`t^*`.  Requires finite,
+        positive Q values in the segments.
+    need_spreading : bool
+        Compute the relative geometrical spreading.
+    need_trans_product : bool
+        Compute the product of interface-coefficient magnitudes.  Requires
+        finite, positive densities on both sides of every interface crossed.
+    transcoef_method : str
+        ``'standard'`` (Zoeppritz) or ``'normalized'`` (energy-flux
+        normalized) interface coefficients.  The legacy spelling ``'angle'``
+        is an alias for ``'standard'``.
+    tol : float
+        Absolute tolerance on the offset :math:`|X(q) - X_R|` (m) that ends
+        the quadratic iteration.  The independent recheck of the final ray
+        accepts a residual up to ``max(tol, 64 * eps * max(X_R, 1 m))``,
+        where ``eps`` is the machine epsilon.
+    max_iter : int
+        Maximum number of quadratic Newton updates before the bracketed
+        Brent fallback.
+    need_complex_coefficient_product : bool
+        Compute the signed or complex product of interface coefficients.
+    need_diagnostics : bool
+        Return a :class:`SolveDiagnostics` record.
+    need_doffset_dray_parameter : bool
+        Return :math:`X_p = \partial X/\partial p` (m^2/s).
+    need_endpoint_cosines : bool
+        Return the cosines of the angle between the ray and the vertical at
+        the source and at the receiver.
+    need_wavefront_curvatures : bool
+        Return the principal curvatures of the wavefront at the source and
+        at the receiver (see Notes).
+
+    Returns
+    -------
+    RayResult
+        The solved ray.  Outputs that were not requested are *None*.  Where
+        no ray exists, the outputs are NaN, the ray path is empty and
+        ``failure_reason`` says why.
+
+    Raises
+    ------
+    ValueError
+        If *requested* or *transcoef_method* is invalid, if *epicentral_dist*
+        is negative or NaN, or if Q values or densities required by a
+        requested output are missing or invalid.
+    RuntimeError
+        If the root in *q* cannot be bracketed, or if the recomputed offset
+        misses the tolerance.
+
+    Notes
+    -----
+    At an endpoint with the velocity :math:`v_e` and the cosine :math:`c_e`,
+    the wavefront of a wave that comes from the other endpoint has the
+    principal curvatures
+
+    .. math::
+
+       \kappa_{\mathrm{in}} = \frac{v_e}{c_e^2\,X_p}, \qquad
+       \kappa_{\mathrm{out}} = \frac{p\,v_e}{X}
+
+    in the ray plane and across it.  :math:`X_p` and the cosines are
+    evaluated from *q*, without cancellation near grazing incidence.  A
+    vertical ray has :math:`X_p = \sum_k h_k v_k`, and both curvatures equal
+    :math:`v_e / X_p`.  At a receiver on the interface of the last
+    interaction, :math:`v_e` and :math:`c_e` are those of the outgoing wave;
+    if that wave is evanescent, the outputs with :math:`c_e` are NaN.
     """
+    if not epicentral_dist >= 0.0:
+        raise ValueError(f"epicentral_dist must not be negative or NaN, got {epicentral_dist}.")
     requested = _normalize_requested(requested)
     if requested is not None:
         return_ray_path = "rays" in requested
@@ -501,10 +810,30 @@ def solve(
         need_trans_product = "trans_product" in requested
         need_complex_coefficient_product = "complex_coefficient_product" in requested
         need_diagnostics = "diagnostics" in requested
+        need_doffset_dray_parameter = "doffset_dray_parameter" in requested
+        need_endpoint_cosines = "endpoint_cosines" in requested
+        need_wavefront_curvatures = "wavefront_curvatures" in requested
 
     need_coefficients = need_trans_product or need_complex_coefficient_product
+    need_wavefront = (
+        need_doffset_dray_parameter or need_endpoint_cosines or need_wavefront_curvatures
+    )
     if need_coefficients:
         transcoef_method = _normalize_transcoef_method(transcoef_method)
+    if np.any(np.asarray(v) == 0.0):
+        return _no_ray(
+            "No S wave crosses a layer without S velocity, such as a fluid.",
+            ray_path=return_ray_path,
+            ray_parameter=need_ray_parameter,
+            tstar=need_tstar,
+            spreading=need_spreading,
+            trans_product=need_trans_product,
+            complex_product=need_complex_coefficient_product,
+            diagnostics=need_diagnostics,
+            doffset=need_doffset_dray_parameter,
+            cosines=need_endpoint_cosines,
+            curvatures=need_wavefront_curvatures,
+        )
     if need_tstar or need_coefficients:
         _validate_dynamic_inputs(
             segments,
@@ -515,7 +844,7 @@ def solve(
 
     N = len(h)
 
-    # ── Vertical / zero-offset ray ──
+    # -- Vertical / zero-offset ray --
     if epicentral_dist < 1e-10:
         tt = float(np.sum(h / v))
         pts = None
@@ -580,6 +909,14 @@ def solve(
 
             tstar = float(tstar_val) if need_tstar else None
 
+        dXdp_val = cosines_val = curvatures_val = None
+        if need_wavefront:
+            # p -> 0 limits: X_p = sum(h_k * v_k), and p * v_e / X -> v_e / X_p.
+            dXdp_val = float(np.sum(h * v))
+            v_ends = np.array(_endpoint_velocities(segments, interactions))
+            cosines_val = np.ones(2)
+            curvatures_val = np.column_stack((v_ends / dXdp_val, v_ends / dXdp_val))
+
         diagnostics = SolveDiagnostics(
             converged=True,
             method="q_newton",
@@ -603,10 +940,14 @@ def solve(
             trans_product=trans_prod_val,
             complex_coefficient_product=complex_prod_val,
             diagnostics=diagnostics,
+            q=0.0,
+            doffset_dray_parameter=dXdp_val if need_doffset_dray_parameter else None,
+            endpoint_cosines=cosines_val if need_endpoint_cosines else None,
+            wavefront_curvatures=curvatures_val if need_wavefront_curvatures else None,
         )
 
-    # ── Same-layer (direct line) ──
-    if N == 1:
+    # -- Same-layer (direct line) --
+    if N == 1 and not interactions:
         # Simple straight line in one uniform block
         # dZ is total vertical distance traversed
         dz = np.sum(h) 
@@ -631,8 +972,17 @@ def solve(
              if need_complex_coefficient_product:
                  complex_prod = 1.0 + 0.0j
 
-        pv = float(p * v[0])
-        q_direct = q_from_p(p, float(v[0])) if pv < 1.0 else np.inf
+        dXdp_val = cosines_val = curvatures_val = None
+        if need_wavefront:
+            # A straight ray of length R: c = dz / R, X_p = v R / c^2 and both
+            # curvatures equal 1 / R.
+            cos_ray = dz / dist
+            dXdp_val = float(v[0] * dist / cos_ray**2)
+            cosines_val = np.full(2, cos_ray)
+            curvatures_val = np.full((2, 2), 1.0 / dist)
+
+        # q = tan(theta) of the straight leg; q_from_p(p) would cancel near grazing
+        q_direct = float(epicentral_dist / dz) if dz > 0.0 else np.inf
         diagnostics = SolveDiagnostics(
             converged=True,
             method="q_newton",
@@ -644,7 +994,7 @@ def solve(
             signed_offset_residual=0.0,
             absolute_offset_residual=0.0,
             conditioning=0.0 if not np.isfinite(q_direct) else 1.0,
-            criticality_margin=max(0.0, 1.0 - pv),
+            criticality_margin=_criticality_margin(q_direct),
         ) if need_diagnostics else None
 
         return RayResult(
@@ -656,9 +1006,13 @@ def solve(
             trans_product=trans_prod,
             complex_coefficient_product=complex_prod,
             diagnostics=diagnostics,
+            q=float(q_direct),
+            doffset_dray_parameter=dXdp_val if need_doffset_dray_parameter else None,
+            endpoint_cosines=cosines_val if need_endpoint_cosines else None,
+            wavefront_curvatures=curvatures_val if need_wavefront_curvatures else None,
         )
 
-    # ── General multi-layer case ──
+    # -- General multi-layer case --
     vmax = float(np.max(v))
     lmd = v / vmax
     offset_s = 1.0 - lmd * lmd
@@ -700,28 +1054,21 @@ def solve(
         else:
             raise RuntimeError("Could not bracket the transformed ray-parameter root.")
 
-        if need_diagnostics:
+        if f_hi == 0.0:
+            q = q_hi
+        else:
+            # The tiny xtol leaves the relative tolerance, also for a small root.
             q, fallback_result = opt.brentq(
                 _signed_residual,
                 0.0,
                 q_hi,
-                xtol=1e-14,
+                xtol=np.finfo(float).tiny,
                 rtol=4.0 * _FLOAT_EPS,
                 maxiter=200,
                 full_output=True,
                 disp=False,
             )
             fallback_iterations = int(fallback_result.iterations)
-        else:
-            q = opt.brentq(
-                _signed_residual,
-                0.0,
-                q_hi,
-                xtol=1e-14,
-                rtol=4.0 * _FLOAT_EPS,
-                maxiter=200,
-                disp=False,
-            )
 
     # 4. Convert to ray parameter
     p = p_from_q(q, vmax)
@@ -752,11 +1099,11 @@ def solve(
             signed_offset_residual=float(signed_residual),
             absolute_offset_residual=float(abs(signed_residual)),
             conditioning=float(conditioning),
-            criticality_margin=float(max(0.0, 1.0 - p * vmax)),
+            criticality_margin=_criticality_margin(float(q)),
             fallback_iterations=fallback_iterations,
         )
 
-    # ── Propagate ray ──
+    # -- Propagate ray --
     tt = 0.0
     tstar_val = 0.0
     trans_prod_val = 1.0 if need_trans_product else None
@@ -765,6 +1112,7 @@ def solve(
     pts_list = [[0.0, z_src]] if return_ray_path else None
     x_cum = 0.0
     z_cum = z_src
+    root_q = math.sqrt(1.0 + q * q)
     
     # We iterate over SEGMENTS to reconstruct the path logic
     # The solver treated 'h' and 'v' as one giant array.
@@ -776,7 +1124,7 @@ def solve(
         seg_v = seg["v"]
         
         # Amplitude stuff for this segment
-        seg_q = seg[q_factor_key(seg["phase"])]
+        seg_q = seg[q_factor_key(seg["phase"])] if need_tstar else None
         # Determine direction for Z update
         start_z = seg["start_z"]
         end_z = seg["end_z"]
@@ -791,9 +1139,12 @@ def solve(
             val_v = seg_v[k]
             val_h = seg_h[k]
             
-            eta_k = np.sqrt(1.0 / (val_v ** 2) - p ** 2)
-            dx_k = val_h * p / eta_k
-            dt_k = val_h / (val_v ** 2 * eta_k)
+            # Evaluate the leg in q: sqrt(1/v^2 - p^2) cancels as p*vmax -> 1.
+            # dx_k are the terms of X(q), so the path ends at the solved offset.
+            lmd_k = val_v / vmax
+            root_k = math.sqrt(1.0 + (1.0 - lmd_k * lmd_k) * q * q)
+            dx_k = val_h * lmd_k * q / root_k
+            dt_k = val_h * root_q / (val_v * root_k)
             
             tt += dt_k
             x_cum += dx_k
@@ -824,14 +1175,14 @@ def solve(
                     
                     coeff = _calc_intra_transmission(
                         p, k, k_next, seg, transcoef_method,
-                        magnitude=False,
+                        magnitude=False, q=q, vmax=vmax,
                     )
                     if need_trans_product:
                         trans_prod_val *= abs(coeff)
                     if need_complex_coefficient_product:
                         complex_prod_val *= coeff
 
-        # ── Explicit Interaction at End of Segment ──
+        # -- Explicit Interaction at End of Segment --
         # Check if there is an interaction defined for this segment index
         if need_coefficients:
             # Find interaction where seg_idx == seg_i
@@ -840,7 +1191,7 @@ def solve(
                 if inter["seg_idx"] == seg_i:
                     coeff = _calc_interaction_coeff(
                         p, inter, segments, seg_i, transcoef_method,
-                        magnitude=False,
+                        magnitude=False, q=q, vmax=vmax,
                     )
                     if need_trans_product:
                         trans_prod_val *= abs(coeff)
@@ -849,31 +1200,39 @@ def solve(
 
     pts = np.array(pts_list) if return_ray_path else None
 
-    # ── Geometrical spreading ──
+    # -- Geometrical spreading and the wavefront at the endpoints --
     spreading_val = None
-    if need_spreading:
+    dXdp_val = cosines_val = curvatures_val = None
+    if need_spreading or need_wavefront:
         dXdq = offset_dq(q, h, lmd)
-        pv = p * vmax
-        denom_dp = (1.0 - pv * pv)
-        if denom_dp > 1e-15:
-            dqdp = vmax / denom_dp ** 1.5
-            dXdp = dXdq * dqdp
+        # dq/dp = vmax / (1 - p^2 vmax^2)^1.5 = vmax (1 + q^2)^1.5, and the
+        # source- and receiver-side cosines are taken from q, without cancellation.
+        dqdp = vmax * root_q ** 3
+        dXdp = dXdq * dqdp
 
-            first_seg = segments[0]
-            last_seg = segments[-1]
-            first_down = first_seg["end_z"] >= first_seg["start_z"]
-            last_down = last_seg["end_z"] >= last_seg["start_z"]
-            v_sourceside = float(first_seg["v"][0 if first_down else -1])
-            v_receiverside = float(last_seg["v"][-1 if last_down else 0])
-            
-            cos_is = np.sqrt(max(1.0 - (p * v_sourceside) ** 2, 0.0))
-            cos_ir = np.sqrt(max(1.0 - (p * v_receiverside) ** 2, 0.0))
+        v_sourceside, v_receiverside = _endpoint_velocities(segments, interactions)
 
-            if p > 1e-15 and abs(dXdp) > 0:
-                # Relative geometrical spreading (Cerveny, 2001)
-                spreading_val = float(
-                    np.sqrt(epicentral_dist * abs(dXdp) * cos_is * cos_ir / p)
-                )
+        cos_is = math.sqrt(1.0 + (1.0 - (v_sourceside / vmax) ** 2) * q * q) / root_q
+        # Negative for an outgoing wave that is evanescent.
+        square_ir = 1.0 + (1.0 - (v_receiverside / vmax) ** 2) * q * q
+        cos_ir = math.sqrt(square_ir) / root_q if square_ir >= 0.0 else math.nan
+
+        if need_spreading and abs(dXdp) > 0:
+            # Relative geometrical spreading (Cerveny, 2001). For an almost
+            # vertical ray, X / p tends to dX/dp and the cosines tend to 1.
+            spreading_val = float(
+                np.sqrt(epicentral_dist * abs(dXdp) * cos_is * cos_ir / p)
+                if p > 1e-15 else abs(dXdp)
+            )
+
+        if need_wavefront:
+            # Principal curvatures in and across the ray plane (see Notes).
+            cosines_val = np.array([cos_is, cos_ir])
+            curvatures_val = np.array([
+                [v_sourceside / (cos_is * cos_is * dXdp), p * v_sourceside / epicentral_dist],
+                [v_receiverside / (cos_ir * cos_ir * dXdp), p * v_receiverside / epicentral_dist],
+            ])
+            dXdp_val = float(dXdp)
 
     return RayResult(
         travel_time=tt,
@@ -884,6 +1243,310 @@ def solve(
         trans_product=trans_prod_val,
         complex_coefficient_product=complex_prod_val,
         diagnostics=diagnostics,
+        q=float(q),
+        doffset_dray_parameter=dXdp_val if need_doffset_dray_parameter else None,
+        endpoint_cosines=cosines_val if need_endpoint_cosines else None,
+        wavefront_curvatures=curvatures_val if need_wavefront_curvatures else None,
+    )
+
+
+# =======================================================================
+#  Head waves
+# =======================================================================
+
+def _head_wave_times(
+    depths: np.ndarray,
+    velocities: np.ndarray,
+    z_src: float,
+    z_rcv: float,
+    epicentral_dist: float,
+) -> tuple[np.ndarray, np.ndarray]:
+    r"""Closed-form head-wave times along every model interface.
+
+    A head wave runs along the interface at depth :math:`d` in the layer
+    beyond it: the layer below :math:`d` if both endpoints are above it, and
+    the layer above :math:`d` if both are below it.  With the thicknesses
+    :math:`h_k` and velocities :math:`v_k` of the legs between the endpoints
+    and the interface, and the velocity :math:`v_n` beyond it,
+
+    .. math::
+
+       T = \frac{X}{v_n} + \sum_k h_k \sqrt{\frac{1}{v_k^2} - \frac{1}{v_n^2}},
+       \qquad
+       X_{\mathrm{crit}} = \sum_k \frac{h_k v_k}{\sqrt{v_n^2 - v_k^2}}.
+
+    The head wave exists if every leg is slower than :math:`v_n` and
+    :math:`X \ge X_{\mathrm{crit}}`.  An endpoint on the interface has a leg
+    of zero length.  If both endpoints are on it, the faster side is taken.
+    A layer without thickness, from a repeated depth, carries no head wave.
+
+    Parameters
+    ----------
+    depths : numpy.ndarray
+        Layer-top depths (m, positive downward), shape ``(L,)``.  The first
+        layer extends upward and the last downward without limit.
+    velocities : numpy.ndarray
+        Phase velocity of each layer (m/s), shape ``(L,)``.
+    z_src, z_rcv : float
+        Endpoint depths (m, positive downward).
+    epicentral_dist : float
+        Horizontal endpoint distance :math:`X` (m).
+
+    Returns
+    -------
+    times : numpy.ndarray
+        Head-wave time along the interface in each row ``1, ..., L - 1`` of
+        *depths* (s), shape ``(L - 1,)``; ``inf`` where no head wave exists.
+    glide_layers : numpy.ndarray of int
+        Index of the layer that carries each head wave, shape ``(L - 1,)``.
+    """
+    depths = np.asarray(depths, dtype=np.float64)
+    v = np.asarray(velocities, dtype=np.float64)
+    rows = np.arange(1, len(depths))
+    if rows.size == 0:
+        return np.empty(0), np.empty(0, dtype=np.int64)
+
+    tops = depths.copy()
+    tops[0] = -np.inf
+    bottoms = np.append(depths[1:], np.inf)
+    # Endpoints above the interface: the head wave runs in the layer below it.
+    below = _head_waves_below_endpoints(tops, bottoms, v, (z_src, z_rcv), epicentral_dist)
+    # Endpoints below the interface: the same in the model turned upside down.
+    above = _head_waves_below_endpoints(
+        -bottoms[::-1], -tops[::-1], v[::-1], (-z_src, -z_rcv), epicentral_dist
+    )[::-1]
+    return np.minimum(below, above), np.where(above < below, rows - 1, rows)
+
+
+def _head_waves_below_endpoints(
+    tops: np.ndarray,
+    bottoms: np.ndarray,
+    v: np.ndarray,
+    ends: tuple[float, float],
+    epicentral_dist: float,
+) -> np.ndarray:
+    r"""Head-wave times along the interfaces below both endpoints.
+
+    The interface in row ``j`` is the top of layer ``j``, and its head wave
+    runs in that layer.  Returns the times for rows ``1, ..., L - 1``, with
+    ``inf`` where no head wave exists.  Only the rows that pass these O(L)
+    checks are summed: the layer below the interface must have a thickness
+    and be faster than every leg, no leg may have zero velocity (S waves in
+    a fluid), and the lower bound :math:`\sum_k h_k v_k / v_n` of
+    :math:`X_{\mathrm{crit}}` must not exceed the offset.
+    """
+    depth_tolerance = 1e-9
+    roundoff = 64.0 * _FLOAT_EPS * max(epicentral_dist, 1.0)
+    # Leg length of both endpoints in each layer k above an interface below them.
+    h = sum(np.clip(bottoms[:-1] - np.maximum(z, tops[:-1]), 0.0, None) for z in ends)
+    legs = h > depth_tolerance
+    h = np.where(legs, h, 0.0)
+    v_legs = v[:-1]
+    v_n = v[1:]
+    fastest_leg = np.maximum.accumulate(np.where(legs, v_legs, 0.0))
+    slowest_leg = np.minimum.accumulate(np.where(legs, v_legs, np.inf))
+    candidates = np.flatnonzero(
+        (max(ends) <= tops[1:] + depth_tolerance)
+        & (bottoms[1:] - tops[1:] > depth_tolerance)
+        & (v_n > fastest_leg)
+        & (slowest_leg > 0.0)
+        & (np.cumsum(h * v_legs) <= (epicentral_dist + roundoff) * v_n)
+    )
+    times = np.full(v_n.size, np.inf)
+    if candidates.size == 0:
+        return times
+
+    # Rows: candidate interfaces; columns: the layers above the deepest of them.
+    # The candidates are taken in blocks, because the arrays of all of them
+    # would need about 1 GB for 5000 layers.
+    block = max(1, 200_000 // (candidates[-1] + 1))
+    for first in range(0, candidates.size, block):
+        rows = candidates[first:first + block]
+        n_columns = rows[-1] + 1
+        v_k = v_legs[:n_columns]
+        v_c = v_n[rows][:, None]
+        above = np.arange(n_columns) <= rows[:, None]
+        h_c = np.where(above, h[:n_columns], 0.0)
+        on_leg = h_c > 0.0
+        root = np.sqrt(np.where(on_leg, (v_c - v_k) * (v_c + v_k), 1.0))
+        x_crit = np.sum(h_c * v_k / root, axis=1)
+        intercept = np.sum(h_c * root / (np.where(on_leg, v_k, 1.0) * v_c), axis=1)
+        exists = epicentral_dist >= x_crit - roundoff
+        times[rows] = np.where(exists, epicentral_dist / v_c[:, 0] + intercept, np.inf)
+    return times
+
+
+def _solve_head_wave(
+    segments: list[dict],
+    phase: str,
+    glide_velocity: float,
+    glide_q: float | None,
+    epicentral_dist: float,
+    z_src: float,
+    z_rcv: float,
+    interface_depth: float,
+    return_ray_path: bool = True,
+    need_ray_parameter: bool = True,
+    need_tstar: bool = False,
+    need_spreading: bool = False,
+    need_trans_product: bool = False,
+    need_complex_coefficient_product: bool = False,
+    need_diagnostics: bool = False,
+    need_doffset_dray_parameter: bool = False,
+    need_endpoint_cosines: bool = False,
+    need_wavefront_curvatures: bool = False,
+    side_velocity: float | None = None,
+) -> RayResult:
+    r"""Trace a head wave in closed form.
+
+    The ray meets the interface at the critical angle, runs the glide length
+    :math:`L = X - X_{\mathrm{crit}}` along it at the velocity :math:`v_n` of
+    the layer beyond it, and leaves it at the critical angle.  With
+    :math:`p = 1/v_n` and :math:`r_k = \sqrt{(v_n - v_k)(v_n + v_k)} =
+    v_n\cos\theta_k`, a leg layer adds :math:`h_k v_k / r_k` to the offset
+    and :math:`h_k v_n / (v_k r_k)` to the time, so that
+
+    .. math::
+
+       T = \frac{X}{v_n} + \sum_k \frac{h_k r_k}{v_k v_n}, \qquad
+       t^* = \sum_k \frac{h_k v_n}{v_k r_k Q_k} + \frac{L}{v_n Q_n}.
+
+    A head wave is not a zero-order ray, so the spreading and the
+    coefficient products are NaN.  Its front is a cone: :math:`X_p` is
+    infinite, the curvature in the ray plane is zero, and the curvature
+    across it is :math:`p\,v_e/X`.  The caller checks that the head wave
+    exists (see :func:`_head_wave_times`).
+
+    Parameters
+    ----------
+    segments : list of dict
+        The source leg toward the interface and the receiver leg away from
+        it, with keys 'h', 'v', 'phase', 'start_z', 'end_z' and, for t*,
+        'qp' or 'qs'.  A leg of zero length is omitted.
+    phase : str
+        Canonical phase of the head wave.
+    glide_velocity : float
+        Velocity :math:`v_n` of the layer beyond the interface (m/s).
+    glide_q : float or None
+        Quality factor :math:`Q_n` of that layer, needed for t*.
+    epicentral_dist : float
+        Horizontal source-receiver distance :math:`X` (m).
+    z_src, z_rcv : float
+        Source and receiver depths (m, positive downward).
+    interface_depth : float
+        Depth of the interface (m, positive downward).
+    return_ray_path, need_ray_parameter, need_tstar : bool
+        Outputs to compute, as in :func:`solve`.
+    need_spreading, need_trans_product, need_complex_coefficient_product : bool
+        Outputs returned as NaN.
+    need_diagnostics : bool
+        Return a :class:`SolveDiagnostics` record with ``method="head_wave"``.
+    need_doffset_dray_parameter, need_endpoint_cosines, need_wavefront_curvatures : bool
+        Wavefront outputs, as in :func:`solve`.
+    side_velocity : float or None
+        Velocity of the layer next to the interface on the side of the
+        endpoints (m/s).  An endpoint on the interface has no leg and takes
+        its cosine and its velocity from this layer.  Needed for the
+        wavefront outputs.
+
+    Returns
+    -------
+    RayResult
+        The head-wave ray.  Outputs that were not requested are *None*.
+    """
+    v_n = float(glide_velocity)
+    if need_tstar:
+        _validate_dynamic_inputs(segments, [], need_tstar=True, need_coefficients=False)
+        if glide_q is None:
+            raise ValueError(f"{q_factor_key(phase).upper()} is required when tstar is requested.")
+        if not np.isfinite(glide_q) or glide_q <= 0.0:
+            raise ValueError("Requested tstar requires finite, positive Q values.")
+
+    tt = epicentral_dist / v_n
+    tstar_val = 0.0
+    x_legs = 0.0
+    pts_list = [[0.0, z_src]]
+    # Velocities at the source and at the receiver; an endpoint without a leg
+    # is on the interface.
+    v_ends = [side_velocity, side_velocity]
+    for seg in segments:
+        going_down = seg["end_z"] >= seg["start_z"]
+        order = slice(None) if going_down else slice(None, None, -1)
+        seg_h = np.asarray(seg["h"], dtype=np.float64)[order]
+        seg_v = np.asarray(seg["v"], dtype=np.float64)[order]
+        if seg["end_z"] == interface_depth:
+            v_ends[0] = float(seg_v[0])
+        else:
+            v_ends[1] = float(seg_v[-1])
+        root = np.sqrt((v_n - seg_v) * (v_n + seg_v))
+        dx = seg_h * seg_v / root
+        tt += float(np.sum(seg_h * root / (seg_v * v_n)))
+        x_legs += float(np.sum(dx))
+        if need_tstar:
+            seg_q = np.asarray(seg[q_factor_key(seg["phase"])], dtype=np.float64)[order]
+            tstar_val += float(np.sum(seg_h * v_n / (seg_v * root * seg_q)))
+        if return_ray_path:
+            step_z = seg_h if going_down else -seg_h
+            z = seg["start_z"] + np.cumsum(step_z)
+            z[-1] = seg["end_z"]
+            if seg["end_z"] == interface_depth:
+                # Source leg: from the source to the start of the glide.
+                x = np.cumsum(dx)
+            else:
+                # Receiver leg: from the end of the glide to the receiver.
+                remaining = np.cumsum(dx[::-1])[::-1]
+                x = epicentral_dist - np.append(remaining[1:], 0.0)
+                pts_list.append([epicentral_dist - remaining[0], interface_depth])
+            pts_list.extend(np.column_stack((x, z)).tolist())
+
+    glide_length = max(epicentral_dist - x_legs, 0.0)
+    if need_tstar:
+        tstar_val += glide_length / (v_n * glide_q)
+
+    pts = None
+    if return_ray_path:
+        if not segments or segments[-1]["end_z"] == interface_depth:
+            # No receiver leg: the glide ends at the receiver.
+            pts_list.append([epicentral_dist, z_rcv])
+        pts = np.array(pts_list)
+
+    p = 1.0 / v_n
+    diagnostics = SolveDiagnostics(
+        converged=True,
+        method="head_wave",
+        iterations=0,
+        initial_q=np.inf,
+        final_q=np.inf,
+        initial_ray_parameter=p,
+        ray_parameter=p,
+        signed_offset_residual=0.0,
+        absolute_offset_residual=0.0,
+        conditioning=0.0,
+        criticality_margin=0.0,
+    ) if need_diagnostics else None
+
+    cosines_val = curvatures_val = None
+    if need_doffset_dray_parameter or need_endpoint_cosines or need_wavefront_curvatures:
+        v_ends = np.array(v_ends, dtype=np.float64)
+        cosines_val = np.sqrt((v_n - v_ends) * (v_n + v_ends)) / v_n
+        across = p * v_ends / epicentral_dist if epicentral_dist > 0.0 else np.full(2, np.inf)
+        curvatures_val = np.column_stack((np.zeros(2), across))
+
+    return RayResult(
+        travel_time=tt,
+        ray_path=pts,
+        ray_parameter=p if need_ray_parameter else None,
+        tstar=tstar_val if need_tstar else None,
+        spreading=np.nan if need_spreading else None,
+        trans_product=np.nan if need_trans_product else None,
+        complex_coefficient_product=(
+            complex(np.nan, 0.0) if need_complex_coefficient_product else None
+        ),
+        diagnostics=diagnostics,
+        q=np.inf,
+        doffset_dray_parameter=np.inf if need_doffset_dray_parameter else None,
+        endpoint_cosines=cosines_val if need_endpoint_cosines else None,
+        wavefront_curvatures=curvatures_val if need_wavefront_curvatures else None,
     )
 
 
@@ -892,10 +1555,16 @@ def transmission_product(
     segments: list[dict],
     interactions: list[dict],
     transcoef_method: str = "standard",
+    q: float | None = None,
 ) -> float:
-    """Return the product of interface-coefficient magnitudes."""
+    """Return the product of interface-coefficient magnitudes.
+
+    When the transformed ray parameter *q* of the ray is given, vertical
+    slownesses are evaluated from it, which keeps full precision near
+    grazing incidence.
+    """
     magnitude_product, _ = _coefficient_products(
-        p, segments, interactions, transcoef_method
+        p, segments, interactions, transcoef_method, q
     )
     return magnitude_product
 
@@ -905,10 +1574,14 @@ def complex_coefficient_product(
     segments: list[dict],
     interactions: list[dict],
     transcoef_method: str = "standard",
+    q: float | None = None,
 ) -> complex:
-    """Return the signed/complex cumulative interface coefficient."""
+    """Return the signed/complex cumulative interface coefficient.
+
+    *q* is used as in :func:`transmission_product`.
+    """
     _, complex_product = _coefficient_products(
-        p, segments, interactions, transcoef_method
+        p, segments, interactions, transcoef_method, q
     )
     return complex_product
 
@@ -918,6 +1591,7 @@ def _coefficient_products(
     segments: list[dict],
     interactions: list[dict],
     transcoef_method: str,
+    q: float | None = None,
 ) -> tuple[float, complex]:
     method = _normalize_transcoef_method(transcoef_method)
     _validate_dynamic_inputs(
@@ -926,6 +1600,9 @@ def _coefficient_products(
         need_tstar=False,
         need_coefficients=True,
     )
+    vmax = None
+    if q is not None:
+        vmax = max(float(np.max(seg["v"])) for seg in segments if len(seg["v"]))
     magnitude_product = 1.0
     complex_product = 1.0 + 0.0j
 
@@ -941,7 +1618,7 @@ def _coefficient_products(
             if has_next_layer:
                 k_next = (k + 1) if going_down else (k - 1)
                 coeff = _calc_intra_transmission(
-                    p, k, k_next, seg, method, magnitude=False
+                    p, k, k_next, seg, method, magnitude=False, q=q, vmax=vmax
                 )
                 magnitude_product *= abs(coeff)
                 complex_product *= coeff
@@ -949,7 +1626,7 @@ def _coefficient_products(
         for inter in interactions:
             if inter["seg_idx"] == seg_i:
                 coeff = _calc_interaction_coeff(
-                    p, inter, segments, seg_i, method, magnitude=False
+                    p, inter, segments, seg_i, method, magnitude=False, q=q, vmax=vmax
                 )
                 magnitude_product *= abs(coeff)
                 complex_product *= coeff
@@ -958,6 +1635,7 @@ def _coefficient_products(
 
 def _calc_interaction_coeff(
     p, inter, segments, seg_idx, method, magnitude: bool = True,
+    q: float | None = None, vmax: float | None = None,
 ):
     from .amplitude import psv_rt_coefficients, sh_rt_coefficients, normalize_rt_coefficient
 
@@ -995,12 +1673,12 @@ def _calc_interaction_coeff(
 
     prefix = "R" if itype == "reflection" else "T"
     if in_phase == "SH":
-        RT = sh_rt_coefficients(p, vs1, rho1, vs2, rho2)
+        RT = sh_rt_coefficients(p, vs1, rho1, vs2, rho2, q=q, vmax=vmax)
         key = f"{prefix}shsh"
         R_bar = RT.get(key, 0.0)
     else:
         key = f"{prefix}{_psv_key_phase(in_phase)}{_psv_key_phase(out_phase)}"
-        RT = psv_rt_coefficients(p, vp1, vs1, rho1, vp2, vs2, rho2)
+        RT = psv_rt_coefficients(p, vp1, vs1, rho1, vp2, vs2, rho2, q=q, vmax=vmax)
         R_bar = RT.get(key, 0.0)
     
     if method == "normalized":
@@ -1009,7 +1687,9 @@ def _calc_interaction_coeff(
         if itype == "reflection":
             v_out = vp1 if out_phase == "P" else vs1
             rho2 = rho1
-        value = normalize_rt_coefficient(R_bar, p, v_in, rho1, v_out, rho2)
+        value = normalize_rt_coefficient(
+            R_bar, p, v_in, rho1, v_out, rho2, q=q, vmax=vmax
+        )
     else:
         value = R_bar
 
@@ -1023,6 +1703,8 @@ def _calc_intra_transmission(
     seg: dict,
     method: str,
     magnitude: bool = True,
+    q: float | None = None,
+    vmax: float | None = None,
 ) -> float | complex:
     """Calculate transmission coefficient between two adjacent layers within a monotonic segment."""
     from .amplitude import psv_rt_coefficients, sh_rt_coefficients, normalize_rt_coefficient
@@ -1038,64 +1720,20 @@ def _calc_intra_transmission(
     
     ph = normalize_phase(seg["phase"])
     if ph == "SH":
-        RT = sh_rt_coefficients(p, vs1, rho1, vs2, rho2)
+        RT = sh_rt_coefficients(p, vs1, rho1, vs2, rho2, q=q, vmax=vmax)
         R_bar = RT.get("Tshsh", 0.0)
     else:
         key = "Tpp" if ph == "P" else "Tss"
-        RT = psv_rt_coefficients(p, vp1, vs1, rho1, vp2, vs2, rho2)
+        RT = psv_rt_coefficients(p, vp1, vs1, rho1, vp2, vs2, rho2, q=q, vmax=vmax)
         R_bar = RT.get(key, 0.0)
     
     if method == "normalized":
         v_in = vp1 if ph == "P" else vs1
         v_out = vp2 if ph == "P" else vs2
-        value = normalize_rt_coefficient(R_bar, p, v_in, rho1, v_out, rho2)
+        value = normalize_rt_coefficient(
+            R_bar, p, v_in, rho1, v_out, rho2, q=q, vmax=vmax
+        )
     else:
         value = R_bar
 
     return float(abs(value)) if magnitude else complex(value)
-
-
-
-# ── Transmission helper ──
-
-def _interface_transmission(
-    p: float,
-    k_above: int,
-    k_below: int,
-    stack: LayerStack,
-    vel_type: str,
-    method: str,
-) -> float:
-    """Transmission coefficient at the interface between layers *k_above* and *k_below*."""
-    from .amplitude import psv_rt_coefficients, sh_rt_coefficients, normalize_rt_coefficient
-
-    v_above = stack.v(vel_type)[k_above]
-    v_below = stack.v(vel_type)[k_below]
-
-    if stack.rho is None:
-        return 1.0  # can't compute without density
-
-    rho_above = stack.rho[k_above]
-    rho_below = stack.rho[k_below]
-
-    vel_type_norm = str(vel_type).lower()
-    if vel_type_norm in ("vp", "vs"):
-        ph = "P" if vel_type_norm == "vp" else "SV"
-    else:
-        ph = normalize_phase(vel_type)
-    vp_a, vs_a = stack.vp[k_above], stack.vs[k_above]
-    vp_b, vs_b = stack.vp[k_below], stack.vs[k_below]
-    if ph == "SH":
-        RT = sh_rt_coefficients(p, vs_a, rho_above, vs_b, rho_below)
-        R_bar = RT["Tshsh"]
-    else:
-        RT = psv_rt_coefficients(p, vp_a, vs_a, rho_above, vp_b, vs_b, rho_below)
-        key = "Tpp" if ph == "P" else "Tss"
-        R_bar = RT[key]
-
-    if method == "normalized":
-        v_in = float(v_above)
-        v_out = float(v_below)
-        return float(abs(normalize_rt_coefficient(R_bar, p, v_in, rho_above, v_out, rho_below)))
-
-    return float(abs(R_bar))

@@ -54,10 +54,114 @@ legs, so a layer crossed more than once contributes more than once to the
 offset and traveltime while retaining one physical model-parameter index.
 
 The legacy ``reflection`` and ``refraction`` tuple arguments compile to the
-same representation.  In that legacy spelling, ``refraction`` denotes a
-prescribed transmission or mode conversion.  It does not enumerate a
-critically refracted head wave.  The solver does not perform branch discovery,
-automatic phase search, or global first-arrival selection.
+same representation for each source-receiver pair.  In that legacy spelling,
+``refraction`` denotes a prescribed transmission or mode conversion, not a
+head wave, and acts wherever the path crosses its depth.  Head waves have
+their own interaction kind, ``head``, described in the next section.  Apart
+from the first-arrival mode of that section, the solver does not perform
+branch discovery or automatic phase search.
+
+The path must exist.  If the endpoints cannot be connected in the prescribed
+order, LayTracer raises a ``ValueError``, for example for a receiver below the
+reflector of a wave that comes from above.
+
+----
+
+.. _head-waves-first-arrivals:
+
+Head waves and first arrivals
+=============================
+
+A ray cannot turn inside a flat layer of constant velocity.  The first arrival
+between two points is therefore the direct wave or a head wave.  A head wave
+runs along an interface at depth :math:`d` in the layer beyond it: in the layer
+below :math:`d` if both endpoints are above :math:`d`, and in the layer above
+:math:`d` if both endpoints are below it.  Let :math:`v_n` be the velocity of
+that layer, and let :math:`h_k` and :math:`v_k` be the thicknesses and
+velocities of the legs between the endpoints and the interface.  The head wave
+has the closed form
+
+.. math::
+   p = \frac{1}{v_n}, \qquad
+   T = \frac{X}{v_n} + \sum_k h_k \sqrt{\frac{1}{v_k^2} - \frac{1}{v_n^2}},
+
+with the critical distance and the length of the path along the interface
+
+.. math::
+   X_{\mathrm{crit}} = \sum_k h_k \tan\theta_k, \quad
+   \sin\theta_k = \frac{v_k}{v_n}, \qquad
+   L = X - X_{\mathrm{crit}}.
+
+The head wave exists only if every :math:`v_k < v_n` and
+:math:`X \ge X_{\mathrm{crit}}`.  At :math:`X = X_{\mathrm{crit}}` its time
+equals that of the critically reflected wave.  An endpoint on the interface
+has a leg of zero length.
+
+``Interaction(depth, "head", phase)`` is the only interaction of its
+itinerary, and its phase is the source phase.  LayTracer evaluates the closed
+form without a root solve, and the diagnostics report ``method="head_wave"``.
+Where the head wave does not exist, its outputs are NaN and its ray path is
+empty.  The attenuation operator adds :math:`L/(v_n Q_n)` for the path along
+the interface.  The sensitivities use the leg derivatives of
+`Fixed-topology analytic sensitivities`_ at :math:`p = 1/v_n` and add
+
+.. math::
+   \frac{\partial T}{\partial v_n} = -\frac{L}{v_n^2}, \qquad
+   \frac{\partial p}{\partial v_n} = -\frac{1}{v_n^2}.
+
+The ray parameter does not depend on the geometry.  Therefore
+:math:`\partial X/\partial p` is infinite, and all other ray-parameter
+derivatives are zero.
+
+With ``first_arrival=True``, :func:`~laytracer.trace_rays` traces the direct
+wave, evaluates every head wave that exists, and returns the earliest.  The
+``branches`` output is -1 for the direct wave, or the row of the head-wave
+interface in the ``Depth`` column.  Each phase is traced on its own velocity,
+without mode conversion.  The result is the first-arrival time that an
+eikonal solver computes on a grid of Vp or Vs, but LayTracer computes it
+from rays, without a grid.
+A velocity gradient split into thin layers of constant velocity gives a chain
+of head waves.  As the layers get thinner, their first arrival approaches that
+of the diving wave.
+
+.. _head-wave-amplitude:
+
+Head-wave amplitude
+-------------------
+
+A head wave is not a zero-order ray.  It comes from the branch point of the
+plane-wave reflection coefficient :math:`R(p)` at :math:`p^* = 1/v_n`, where
+the vertical slowness :math:`\eta_n` in the layer beyond the interface is
+zero.  Near this point :math:`R` changes linearly with :math:`\eta_n`, and the
+leading term of the head wave has an extra factor :math:`1/\omega`
+(:cite:t:`CervenyRavindra1971`).  If both legs are in one layer of velocity
+:math:`v_1`, and the point source has unit amplitude at 1 m, the amplitude
+is
+
+.. math::
+   A_{\mathrm{head}} = \frac{\left|\partial R/\partial\eta_n\right| p^*}
+                            {\omega\,\eta_1\,X^{1/2}\,L^{3/2}},
+   \qquad
+   \eta_1 = \sqrt{\frac{1}{v_1^2} - \frac{1}{v_n^2}},
+
+with :math:`R = R_{PP}` for a P head wave and the derivative taken at
+:math:`\eta_n = 0`.  For legs through several layers, see
+:cite:t:`CervenyRavindra1971`.
+
+The formula fails near the critical distance.  As :math:`L \to 0` it grows
+without bound, while the true amplitude stays finite.  There the head wave
+and the reflected wave arrive within about one period of each other and
+interfere.  The zero-order amplitude of the reflected wave is not reliable
+there either, because :math:`R` changes fast near :math:`p^*`.  The formula
+holds only where the head wave arrives more than about one period before
+the reflected wave.  At a higher frequency, this zone starts closer to
+:math:`X_{\mathrm{crit}}`.  Farther out, the head wave can be the first
+arrival and still be much weaker than the reflected wave.
+
+The spreading and the coefficient products of LayTracer do not depend on
+frequency, so they are NaN for a head wave.  See
+:ref:`sphx_glr_examples_07_head_waves_first_arrivals.py` for the amplitudes
+of one model and where the formula fails.
 
 ----
 
@@ -157,7 +261,13 @@ step, :math:`X(q)` is expanded to second order about the current iterate
    + \bigl[X(q_i) - X_R\bigr] = 0
 
 This quadratic equation in :math:`\Delta q` yields two roots.  The root
-minimising :math:`|X(q_i + \Delta q) - X_R|` is selected.  The iteration is
+minimising :math:`|X(q_i + \Delta q) - X_R|` is selected.  With
+:math:`A = \tfrac{1}{2}X''(q_i)`, :math:`B = X'(q_i) > 0` and
+:math:`C = X(q_i) - X_R`, the roots are evaluated as :math:`C/Q` and
+:math:`Q/A`, where :math:`Q = -\tfrac{1}{2}\bigl(B + \sqrt{B^2 - 4AC}\bigr)`.
+Near convergence and in the far field :math:`4|AC| \ll B^2`; the textbook form
+:math:`(-B \pm \sqrt{B^2 - 4AC})/(2A)` then cancels to a zero step, whereas
+:math:`C/Q` approaches the Newton step :math:`-C/B`.  The iteration is
 usually rapid, but convergence is not inferred from a fixed iteration count;
 the independently recomputed endpoint residual below is the acceptance test.
 
@@ -173,7 +283,9 @@ is not met, monotonicity of :math:`X(q)` is used to construct a bracket on
 returned :class:`~laytracer.SolveDiagnostics` record identifies the accepted
 route (``q_newton`` or ``q_brentq``), primary and fallback iteration counts,
 initial and final :math:`q` and :math:`p`, signed and absolute endpoint
-residuals, the criticality margin :math:`1-pv_{\max}`, and the dimensionless
+residuals, the criticality margin
+:math:`1-pv_{\max} = 1/\bigl(\sqrt{1+q^2}\,(\sqrt{1+q^2}+q)\bigr)`, evaluated in
+this form to avoid cancellation near grazing incidence, and the dimensionless
 logarithmic slope
 
 .. math::
@@ -197,6 +309,20 @@ each layer is
 
 where :math:`\eta_k = \sqrt{1/v_k^2 - p^2}` is the vertical slowness in
 layer :math:`k`.  The total travel time is :math:`t = \sum_k \Delta t_k`.
+
+Near grazing incidence, where :math:`p\,v_{\max} \to 1`, the difference under
+the root cancels.  Each leg is therefore evaluated from :math:`q`, with
+:math:`\lambda_k = v_k/v_{\max}` and
+
+.. math::
+   1 - p^2 v_k^2 = \frac{1 + (1-\lambda_k^2)\,q^2}{1 + q^2},
+   \qquad
+   \Delta t_k = \frac{h_k\sqrt{1+q^2}}{v_k\sqrt{1 + (1-\lambda_k^2)\,q^2}}.
+
+The horizontal step of the leg, :math:`h_k\lambda_k q/\sqrt{1 + (1-\lambda_k^2)\,q^2}`,
+is the corresponding term of :math:`X(q)`, so the ray path ends at the solved
+offset.  The same cosines are used for :math:`t^*`, the geometrical spreading,
+the interface coefficients and the sensitivities below.
 
 ----
 
@@ -238,7 +364,8 @@ is perturbed so that the ray still joins the same endpoints.  For atomic leg
    c_j=\sqrt{1-p^2v_j^2},\qquad
    X_p=\sum_j\frac{h_jv_j}{c_j^3}.
 
-Here :math:`p` is the physical horizontal slowness, :math:`h_j` and :math:`v_j`
+Here :math:`p` is the physical horizontal slowness (the cosines :math:`c_j` are
+evaluated from :math:`q` as in the travel-time section), :math:`h_j` and :math:`v_j`
 are the leg thickness and phase velocity, and :math:`X_p` measures the local
 change in offset with ray parameter.  If :math:`X_m` and :math:`T_m` denote the
 partial offset and travel-time changes at fixed :math:`p`, implicit
@@ -266,18 +393,26 @@ derivatives for :math:`V_P` and :math:`V_S` in each physical layer.  Thus a
 multiple that crosses one layer several times contributes to that layer's
 single model parameter rather than creating duplicate columns.  Signed
 incidence coefficients map thickness derivatives to interface-depth
-derivatives.  Endpoint derivatives are returned for source and receiver
+derivatives.  The two ends of the ray move with the source and the receiver,
+not with an interface that happens to lie at their depth.  Endpoint
+derivatives are returned for source and receiver
 ``x``, ``y``, and ``z`` coordinates, together with derivatives of the physical
 ray parameter :math:`p`.  Calculating the derivatives in :math:`p` avoids
 introducing an artificial discontinuity when the identity of the fastest
 traversed leg changes.
 
-These are deliberately **local** derivatives.  They are valid only while the
-endpoint layer membership, prescribed phase itinerary, and propagating branch
-remain unchanged.  A perturbation that moves an endpoint across an interface,
-creates or removes a leg, changes the selected arrival, or reaches a critical
-or evanescent path is outside this linearization; such sensitivity records are
-marked invalid rather than being silently extrapolated.
+These are deliberately **local** derivatives of the solved ray.  They are
+valid only while the endpoint layer membership, prescribed phase itinerary,
+and propagating branch remain unchanged.  A perturbation that moves an
+endpoint across an interface, creates or removes a leg, changes the selected
+arrival, or reaches critical incidence is outside this linearization, and
+the derivatives themselves do not detect it.  A sensitivity record is marked
+invalid, with a reason, only when the ray cannot be differentiated: no ray
+exists, its ray parameter is not finite, a leg is at or beyond critical
+incidence, or :math:`X_p` is not positive and finite.  Near-critical rays, whose
+linearization holds only for small perturbations, can be identified with the
+``criticality_margin`` and ``conditioning`` fields of
+:class:`~laytracer.SolveDiagnostics`.
 
 ----
 
@@ -315,8 +450,9 @@ curvature is
 The zero-offset limit replaces the second term by
 :math:`\|\delta\mathbf{r}\|^2/X_p`.  LayTracer adds :math:`T''/2` to the
 linear prediction.  Direct endpoints in the same physical layer use the exact
-homogeneous straight-path traveltime instead, including horizontal and
-coincident limits.  Second order remains a local, fixed-topology
+homogeneous straight-path traveltime instead, including the horizontal limit.
+Coincident endpoints have no derivatives, so an anchor pair of this kind
+predicts nothing.  Second order remains a local, fixed-topology
 approximation; it does not make extrapolation across a layer boundary or ray
 branch valid.
 
@@ -417,6 +553,82 @@ analytically via the chain rule:
    \qquad
    \frac{\mathrm{d}q}{\mathrm{d}p}
    = \frac{v_{\max}}{(1 - p^2\,v_{\max}^2)^{3/2}}
+   = v_{\max}\,(1 + q^2)^{3/2},
+
+which is evaluated in its :math:`q` form, as are :math:`\cos\theta_s` and
+:math:`\cos\theta_r`.
+
+----
+
+.. _wavefront-at-endpoints:
+
+Wavefront at the endpoints
+==========================
+
+The spreading combines :math:`X_p = \partial X/\partial p` with the cosines
+of the ray at the source and at the receiver.  On request,
+:func:`~laytracer.trace_rays` returns these quantities as
+``doffset_dray_parameter`` and ``endpoint_cosines``, and the two principal
+curvatures of the wavefront at both endpoints as ``wavefront_curvatures``.
+Some uses need the shape of the front where the ray meets an endpoint.  For
+example, the response of a free surface near the S-wave critical angle
+depends on the curvature of the incident front.
+
+Take an endpoint with the velocity :math:`v_e` and the cosine
+:math:`c_e = \cos\theta_e`, where :math:`\theta_e` is the angle between the
+ray and the vertical, and a wave that comes from the other endpoint.  If the
+endpoint moves horizontally in the ray plane,
+:math:`\mathrm{d}T/\mathrm{d}X = p`, so
+
+.. math::
+   \frac{\partial^2 T}{\partial X^2} = \frac{\mathrm{d}p}{\mathrm{d}X}
+   = \frac{1}{X_p}.
+
+Near the endpoint the velocity is constant and the rays are straight.  The
+second derivative of :math:`T` is then :math:`\kappa / v_e` along the front,
+where :math:`\kappa` is the curvature of the front, and zero along the ray.
+A horizontal step in the ray plane has the component :math:`c_e` along the
+front, so :math:`\partial^2 T/\partial X^2 = c_e^2\,\kappa_{\mathrm{in}}/v_e`.
+A horizontal step across the ray plane is along the front, and the
+cylindrical symmetry of the model gives
+:math:`\partial^2 T/\partial y^2 = p/X` for it.  The two principal
+curvatures are therefore
+
+.. math::
+   \kappa_{\mathrm{in}} = \frac{v_e}{c_e^2\,X_p}, \qquad
+   \kappa_{\mathrm{out}} = \frac{p\,v_e}{X} = \frac{\sin\theta_e}{X}
+
+in the ray plane and across it.  A front that moves away from the other
+endpoint has positive curvatures.  ``wavefront_curvatures[:, 0]`` holds
+:math:`(\kappa_{\mathrm{in}}, \kappa_{\mathrm{out}})` at the source, for a
+wave from the receiver, and ``wavefront_curvatures[:, 1]`` holds them at the
+receiver.
+
+Special cases:
+
+- **Homogeneous model:** :math:`X = R\sin\theta` and
+  :math:`X_p = v R/\cos^2\theta`, where :math:`R` is the source-receiver
+  distance, so both curvatures equal :math:`1/R` at both endpoints.  In a
+  layered model the radii of the front differ from :math:`R`.
+- **Vertical ray** (:math:`p = 0`): :math:`X_p = \sum_k h_k v_k`, and both
+  curvatures equal :math:`v_e/X_p`.
+- **Horizontal ray within one layer:** :math:`X_p` is infinite, the cosines
+  are zero, and both curvatures equal :math:`1/X`.
+- **Head wave:** :math:`X_p` is infinite and
+  :math:`\kappa_{\mathrm{in}} = 0`, because the front of a head wave is a
+  cone.  An endpoint on the interface takes the velocity of the layer on the
+  side of the endpoints.
+- **Receiver on the interface of the last interaction:** the wave at the
+  receiver is the outgoing one, with its velocity and cosine.  The spreading,
+  the coefficient product and the derivatives belong to the same wave.
+- **Coincident endpoints:** the three outputs are NaN.
+
+For every ray except a head wave, each leg adds
+:math:`h_k v_k/c_k^3 > 0` to :math:`X_p`.  :math:`X_p` is therefore
+positive, :math:`\kappa_{\mathrm{in}}` is positive and finite, and no
+caustic occurs.  As for the spreading, :math:`X_p` and the cosines are
+evaluated from :math:`q`, so they keep full precision near grazing
+incidence.
 
 ----
 
@@ -429,6 +641,11 @@ LayTracer computes interface coefficients using the full angle-dependent P-SV Zo
 - ``"standard"`` — displacement-amplitude coefficients (Zoeppritz); this is the default.
 - ``"normalized"`` — energy-flux-normalized coefficients following :cite:t:`Cerveny2001`, Eq. 5.3.10.
 
+The formulations hold for a solid on both sides of the interface.  At the
+boundary of a fluid layer (:math:`v_S = 0`), the coefficient outputs raise a
+``ValueError``, while travel times of P waves remain available.  An S wave does
+not cross a fluid layer, so its outputs are NaN there.
+
 Angle-dependent P-SV formulation (welded solid-solid interface)
 ---------------------------------------------------------------
 
@@ -437,9 +654,13 @@ For horizontal slowness (ray parameter) :math:`p`, the vertical slownesses are
 .. math::
    \eta_{\alpha i} = \sqrt{\frac{1}{v_{Pi}^2} - p^2},
    \qquad
-   \eta_{\beta i} = \sqrt{\frac{1}{v_{Si}^2} - p^2},
+   \eta_{\beta i} = \sqrt{\frac{1}{v_{Si}^2} - p^2}.
 
-and the auxiliary quantities
+Along a traced ray, they are evaluated from :math:`q` as in the travel-time
+section, :math:`\eta = v^{-1}\sqrt{(1 + (1 - v^2/v_{\max}^2)\,q^2)/(1 + q^2)}`;
+:func:`~laytracer.psv_rt_coefficients`, :func:`~laytracer.sh_rt_coefficients`
+and :func:`~laytracer.normalize_rt_coefficient` accept ``q`` and ``vmax`` for
+this purpose.  The auxiliary quantities are
 
 .. math::
    a = \rho_2\!\left(1-2v_{S2}^2p^2\right)-\rho_1\!\left(1-2v_{S1}^2p^2\right),
