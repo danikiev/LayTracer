@@ -23,9 +23,13 @@ All pages use the same rules:
 
 Each page states the software versions, the date of the run, and the seed of
 the random numbers, if any. ``comparisons/README.md`` tells how to run the
-scripts again.
+scripts again. At each push, a check in the documentation workflow repeats a
+stored sample of the LayTracer calls of each page. It reports a page whose
+results the current code no longer gives, and such a page is then computed
+again.
 
 .. toctree::
    :maxdepth: 1
 
+   direct_waves
    head_waves

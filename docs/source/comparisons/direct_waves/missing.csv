@@ -1,0 +1,14 @@
+Model,Deeper point (m),Shallower point (m),Waves,Offsets without an arrival (m),Fastest layer above the shallower point (m)
+Low-velocity layer,1900,1500,P and S,1000 to 50000,600 to 1500
+Low-velocity layer,2300,1500,P and S,1000 to 50000,600 to 1500
+Low-velocity layer,2300,1900,P and S,1000 to 50000,600 to 1500
+Thin fast layer,1800,1225,P and S,1000 to 50000,1200 to 1225
+Thin fast layer,2500,1225,P and S,1000 to 50000,1200 to 1225
+Thin fast layer,2500,1800,P and S,1000 to 50000,1200 to 1225
+Thin fast layer,3200,1225,P and S,2000 to 50000,1200 to 1225
+Thin fast layer,3200,1800,P and S,2000 to 50000,1200 to 1225
+Thin fast layer,3200,2500,P and S,1000 to 50000,1200 to 1225
+Thin layers,836.25,425.1,P and S,2000 to 50000,0 to 146.5
+Thin layers,1170,425.1,P and S,2000 to 50000,0 to 146.5
+Thin layers,1170,836.25,P and S,1000 to 50000,0 to 146.5
+Thin layers,2564.6,2264.6,P and S,300 to 50000,1543.6 to 1644.9

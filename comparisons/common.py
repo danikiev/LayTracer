@@ -56,13 +56,15 @@ def legs_between(depths, velocities, z_from: float, z_to: float):
     return legs
 
 
-def reference_two_point(legs, offset: float, digits: int = REFERENCE_DIGITS) -> float:
+def reference_two_point(legs, offset: float, digits: int = REFERENCE_DIGITS,
+                        full: bool = False):
     """Two-point travel time of a ray from its leg list, in mpmath.
 
     The offset X(q) is a strictly increasing function of the dimensionless ray
     parameter q, so the root of X(q) = offset is unique. It is bracketed, then
     refined by Newton steps that fall back to bisection. The travel time is
-    summed in the horizontal slowness p.
+    summed in the horizontal slowness p. With ``full``, the function returns
+    the tuple (travel time, p, q).
     """
     with mpmath.workdps(digits):
         h = [mpmath.mpf(a) for a, _ in legs]
@@ -101,7 +103,7 @@ def reference_two_point(legs, offset: float, digits: int = REFERENCE_DIGITS) -> 
                 raise RuntimeError("The reference two-point solve did not converge.")
         p = q / (vmax * mpmath.sqrt(1 + q * q))
         t = mpmath.fsum(hj / (vj * mpmath.sqrt(1 - (p * vj) ** 2)) for hj, vj in zip(h, v))
-        return float(t)
+        return (float(t), float(p), float(q)) if full else float(t)
 
 
 def reference_direct(depths, velocities, z_source: float, z_receiver: float,
@@ -113,6 +115,42 @@ def reference_direct(depths, velocities, z_source: float, z_receiver: float,
             return float(mpmath.mpf(offset) / mpmath.mpf(float(velocities[layer])))
     legs = legs_between(depths, velocities, z_source, z_receiver)
     return reference_two_point(legs, offset, digits)
+
+
+def reference_sphere(segments, offset: float, radius: float,
+                     digits: int = REFERENCE_DIGITS) -> float:
+    """Travel time of a ray through shells of constant velocity of a sphere, in mpmath.
+
+    ``segments`` are the (top depth, bottom depth, velocity) of the parts of
+    the shells that the ray crosses, and ``offset`` is the distance along the
+    surface. In a shell of constant velocity v the ray is straight. With the
+    spherical ray parameter p, its closest distance to the centre is p v.
+    Between the radii r_top > r_bottom the ray turns by acos(p v / r_top) -
+    acos(p v / r_bottom) and travels sqrt(r_top^2 - (p v)^2) - sqrt(r_bottom^2
+    - (p v)^2). The angle is an increasing function of p, so the root of
+    angle(p) = offset / radius is unique. It is found by bisection.
+    """
+    with mpmath.workdps(digits):
+        big = mpmath.mpf(radius)
+        shells = [(big - mpmath.mpf(top), big - mpmath.mpf(bottom), mpmath.mpf(v))
+                  for top, bottom, v in segments]
+        target = mpmath.mpf(offset) / big
+        p = mpmath.mpf(0)
+        if target > 0:
+            def angle(p):
+                return mpmath.fsum(mpmath.acos(p * v / r_top) - mpmath.acos(p * v / r_bottom)
+                                   for r_top, r_bottom, v in shells)
+
+            lo, hi = mpmath.mpf(0), min(r_bottom / v for _, r_bottom, v in shells)
+            for _ in range(int(3.5 * digits) + 20):
+                p = (lo + hi) / 2
+                if angle(p) > target:
+                    hi = p
+                else:
+                    lo = p
+        return float(mpmath.fsum(
+            (mpmath.sqrt(r_top ** 2 - (p * v) ** 2) - mpmath.sqrt(r_bottom ** 2 - (p * v) ** 2)) / v
+            for r_top, r_bottom, v in shells))
 
 
 def reference_head_wave(legs, v_head: float, offset: float,

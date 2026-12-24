@@ -1,0 +1,3 @@
+Offset tolerance tol (m),Rays from the deeper point (s),Rays from the shallower point (s),Points at the same depth (s),Two directions (s),Relative error of p
+1e-4,2.5e-08,2.5e-08,0,7.1e-15,5.0e-07
+1e-9,3.5e-13,3.5e-13,0,7.1e-15,6.8e-12

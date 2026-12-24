@@ -1,0 +1,7 @@
+Code,Four layers (ms),Low-velocity layer (ms),Thin fast layer (ms),Thin layers (ms),TauP model build (s)
+"LayTracer, tol = 1e-4 m (default)",0.23,0.21,0.19,0.37,
+"LayTracer, tol = 1e-9 m",0.24,0.28,0.24,0.36,
+"cake, R = 3e10 m",2.5,2.4,2.7,9.1,
+"TauPy, ray_param_tol = 0.1 s/rad (default)",14,11,12,84,1.9 to 30
+"TauPy, ray_param_tol = 1e-6 s/rad",15,14,16,66,1.9 to 30
+"TauPy, finer sampling, ray_param_tol = 1e-6 s/rad",13,10,16,110,3.9 to 140
