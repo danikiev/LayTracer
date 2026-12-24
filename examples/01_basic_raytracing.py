@@ -2,7 +2,7 @@ r"""
 01. Basic ray tracing
 =====================
 
-This example demonstrates two-point ray tracing through a simple 3-layer velocity model using LayTracer in 2D and 3D cases.
+This example demonstrates two-point ray tracing through a simple four-layer velocity model using LayTracer in 2D and 3D cases.
 """
 
 ###############################################################################
@@ -20,7 +20,7 @@ import matplotlib.pyplot as plt
 # Define velocity model
 # ---------------------
 #
-# A 3-layer model with increasing velocity with depth.
+# A four-layer model with increasing velocity with depth.
 
 vel_df = pd.DataFrame({
     "Depth": [0.0, 1000.0, 2000.0, 3500.0],
