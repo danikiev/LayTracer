@@ -16,6 +16,9 @@ Model
 .. autoclass:: laytracer.ModelArrays
    :members:
 
+.. autoclass:: laytracer.LayerDip
+   :members:
+
 .. autofunction:: laytracer.build_layer_stack
 
 Solver
@@ -47,6 +50,8 @@ Multi-ray interface
 -------------------
 
 .. autofunction:: laytracer.trace_rays
+
+.. autofunction:: laytracer.trace_all_direct_rays
 
 .. autoclass:: laytracer.TraceResult
    :members:
@@ -106,6 +111,11 @@ Visualisation
 .. autofunction:: laytracer.plot.rays_2d
 
 .. autofunction:: laytracer.plot.rays_3d
+
+.. autofunction:: laytracer.plot.ray_explorer
+
+.. autoclass:: laytracer.plot.RayExplorer
+   :members: save, to_html
 
 .. only:: latex
 

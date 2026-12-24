@@ -586,7 +586,10 @@ class TravelTimeApproximator:
         sources, receivers : array-like
             Endpoint coordinates with shape ``(N, 3)`` or ``(3,)``.
         velocity_model : pandas.DataFrame
-            Layer model accepted by :func:`trace_rays`.
+            Layer model accepted by :func:`trace_rays`, without velocity
+            gradients: a model with nonzero ``dVp_dz`` or ``dVs_dz`` raises
+            ``ValueError``, because the second-order terms assume a constant
+            velocity at the endpoints.
         source_max_distance, receiver_max_distance : float or None
             Maximum endpoint-to-anchor distances (m). ``None`` retains every
             supplied endpoint of that type as an exact anchor.
@@ -609,6 +612,11 @@ class TravelTimeApproximator:
             raise TypeError("velocity_model must be a pandas DataFrame.")
         model_frame = velocity_model.copy(deep=True)
         model = ModelArrays.from_dataframe(model_frame)
+        if model.has_gradients:
+            raise ValueError(
+                "TravelTimeApproximator does not support velocity gradients: its "
+                "second-order terms assume a constant velocity at the endpoints."
+            )
         if itinerary is not None:
             if not isinstance(itinerary, RayItinerary):
                 raise TypeError("itinerary must be a RayItinerary object.")

@@ -1,5 +1,5 @@
 r"""
-05. Homogeneous equivalence quality check
+10. Homogeneous equivalence quality check
 =========================================
 
 A two-layer model whose layers share **identical** elastic parameters must
@@ -360,7 +360,7 @@ else:
 # Offset-dependent equivalence
 # ----------------------------
 #
-# Repeat the comparison for a range of offsets, similarly to example 04,
+# Repeat the comparison for a range of offsets, similarly to example 09,
 # and show that homogeneous and identical-layered models produce overlapping
 # curves for all amplitude-related quantities.
 

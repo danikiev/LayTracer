@@ -12,8 +12,9 @@
 
 **Fast two-point seismic ray tracing in layered media.**
 
-LayTracer is an open-source Python package for computing ray paths, travel times, and amplitude attributes in horizontally layered (1D) velocity models with constant layer velocities.
-It traces direct, reflected, transmitted, converted, and head waves, and it returns first-arrival times without a grid.
+LayTracer is an open-source Python package for computing ray paths, travel times, and amplitude attributes in horizontally layered (1D) velocity models whose layers have a constant velocity or a velocity that changes linearly with depth.
+The layers can also all dip by one angle.
+It traces direct, turning, reflected, transmitted, converted, and head waves, and it returns first-arrival times without a grid.
 It also computes sparse fixed-topology derivatives of traveltime and ray parameter with respect to layer velocities, interface depths, and source/receiver coordinates for sensitivity analysis and inversion.
 The ray tracing core algorithm is based on the dimensionless ray parameter method of [Fang & Chen (2019)](https://doi.org/10.1111/1365-2478.12799), achieving rapid convergence.
 
@@ -27,16 +28,19 @@ Documentation: [https://danikiev.github.io/LayTracer](https://danikiev.github.io
 | :------- | :--------- |
 | **Ray tracing** | Second-order dimensionless-*q* iteration with a checked bracketed fallback, independently verified endpoint residual, and full precision up to grazing incidence |
 | **Phase itineraries** | Explicit prescribed direct, reflected, transmitted, converted, multiple, and head-wave P–SV/SH paths |
-| **Head waves and first arrivals** | Head waves in closed form, and the earliest of the direct wave and all head waves for every source–receiver pair, as from an eikonal solver but without a grid |
+| **Head waves and first arrivals** | Head waves and, in models with gradients, other waves along interfaces in closed form, and the earliest of the direct wave and all these waves for every source–receiver pair, as from an eikonal solver but without a grid |
+| **Gradient layers** | Layers whose velocities change linearly with depth, next to layers of constant velocity: closed-form circular arcs, with the same outputs as in constant layers |
+| **Turning waves** | Direct waves that turn in any layer with a gradient: the earliest ray, or all rays of a triplication, with KMAH indices and the distance to the edge of a branch |
+| **Dipping layers** | Parallel interfaces with one dip and azimuth, traced exactly in the frame of the layers, with derivatives with respect to the dip and its azimuth |
 | **Diagnostics** | Opt-in solve route, iterations, residual, conditioning, and criticality margin for every ray |
-| **Sensitivities** | Sparse fixed-topology derivatives of traveltime and physical ray parameter with respect to layer velocities, interface depths, and endpoints |
+| **Sensitivities** | Sparse fixed-topology derivatives of traveltime and physical ray parameter with respect to layer velocities, velocity gradients, interface depths, endpoints, and the dip of the layers |
 | **Travel time** | Layer-by-layer travel time summation from the solved ray parameter |
 | **Attenuation** | Intrinsic absorption operator *t\** from quality factors *Q* |
 | **Relative amplitude attributes** | Geometrical spreading, attenuation, and angle-dependent P-SV/SH coefficient products; these are not complete synthetic amplitudes |
 | **Wavefront at the endpoints** | Opt-in ∂*X*/∂*p*, ray direction cosines, and principal curvatures of the wavefront at the source and at the receiver |
 | **Brewster angles** | Automatic detection of Brewster-like zeros in R/T coefficient curves |
 | **Parallel execution** | Multi-ray tracing with `joblib` / `loky` backend for large surveys |
-| **Visualisation** | 2-D ray path plots (matplotlib) and interactive 3-D viewer (Plotly) |
+| **Visualisation** | 2-D ray path plots (matplotlib), interactive 3-D viewer (Plotly), and an interactive HTML ray explorer for a line of receivers |
 | **Documentation** | Comprehensive [Sphinx docs](https://danikiev.github.io/LayTracer/) with extensive theory, gallery examples, comparisons with exact solutions and other codes, and API reference |
 
 ---
@@ -202,10 +206,11 @@ print(kernel.vp_layer_indices, kernel.dtravel_time_dvp)
 print(kernel.vs_layer_indices, kernel.dtravel_time_dvs)
 ```
 
-The itinerary is fixed by the caller. Apart from the first-arrival mode below,
-LayTracer does not search for phase branches. The legacy ``reflection=`` and
-``refraction=`` tuple arguments remain available; in that API ``refraction``
-means a prescribed transmission or mode conversion, not a head wave.
+The itinerary is fixed by the caller. Apart from the first-arrival mode and the
+turning waves below, LayTracer does not search for phase branches. The legacy
+``reflection=`` and ``refraction=`` tuple arguments remain available; in that
+API ``refraction`` means a prescribed transmission or mode conversion, not a
+head wave.
 
 ### Trace head waves and first arrivals
 
@@ -261,6 +266,123 @@ other endpoint. In a homogeneous model both are one over the source-receiver
 distance; in a layered model they generally differ from it and from each other.
 ``doffset_dray_parameter`` is ∂*X*/∂*p*, from which the geometrical spreading
 and the curvature in the ray plane follow.
+
+### Trace rays in layers with a velocity gradient
+
+```python
+grad_df = pd.DataFrame({
+    "Depth":  [0.0, 2000.0],
+    "Vp":     [1800.0, 4500.0],
+    "Vs":     [950.0, 2600.0],
+    "dVp_dz": [0.9, 0.0],  # Vp = 1800 + 0.9 z in the first layer
+    "dVs_dz": [0.45, 0.0],
+})
+arc = laytracer.trace_rays(
+    np.array([0.0, 0.0, 1500.0]),
+    np.array([[2000.0, 0.0, 0.0], [4000.0, 0.0, 0.0], [6000.0, 0.0, 0.0]]),
+    grad_df,
+    requested={"travel_times", "rays", "endpoint_directions", "diagnostics"},
+)
+print(arc.travel_times)                 # NaN at 6 km
+print(arc.endpoint_directions[:, 0])    # +1: the ray leaves the source downward
+print(arc.diagnostics[2].failure_reason)
+
+first = laytracer.trace_rays(
+    np.array([0.0, 0.0, 1500.0]),
+    np.array([[6000.0, 0.0, 0.0]]),
+    grad_df,
+    first_arrival=True,
+    requested={"travel_times", "branches"},
+)
+print(first.branches)                   # [1]: the head wave along the basement top
+```
+
+``Vp`` and ``Vs`` are the velocities at the top of each layer, and the optional
+``dVp_dz`` and ``dVs_dz`` columns give their gradients (1/s). Each leg in a
+gradient layer is an arc of a circle with a closed-form offset, time and
+derivatives, and all outputs of constant layers are available. Between two
+endpoints in one gradient layer, the arc can turn: the ray to 4 km leaves the
+source downward. At 6 km, the ray would have to turn in the basement, which has
+no gradient, so the outputs are NaN and the diagnostics give a
+``failure_reason``. There, the first arrival is the head wave along the
+basement top. With gradients, a wave also runs along an interface without a
+velocity jump, or along the largest velocity of a gradient layer next to a
+slower layer, and ``first_arrival=True`` and
+``Interaction(depth, "head", phase)`` include these waves. The traveltime
+approximator is not available for models with gradients.
+
+### Trace turning waves and all rays of a triplication
+
+```python
+zone_df = pd.DataFrame({
+    "Depth":  [0.0, 1000.0, 1100.0],
+    "Vp":     [2000.0, 2300.0, 2600.0],
+    "Vs":     [1155.0, 1328.0, 1501.0],
+    "dVp_dz": [0.3, 3.0, 0.3],  # the velocity increases fast from 1000 to 1100 m
+    "dVs_dz": [0.173, 1.73, 0.173],
+})
+turning = laytracer.trace_all_direct_rays(
+    np.array([0.0, 0.0, 100.0]),
+    np.array([5000.0, 0.0, 0.0]),
+    zone_df,
+    requested={"travel_times", "rays", "turning_layers", "kmah_indices", "diagnostics"},
+)
+print(turning.travel_times)    # three rays, at 2.428, 2.440 and 2.473 s
+print(turning.turning_layers)  # [0 2 1]: the rows of the layers in which they turn
+print(turning.kmah_indices)    # [0 0 1]: the last ray touched a caustic
+```
+
+Where the velocity increases with depth, a ray of the direct wave can turn and
+come back up. ``trace_rays()`` returns the earliest direct ray, also if it turns
+in a layer below or above both endpoints. ``trace_all_direct_rays()`` returns
+all direct rays of one source-receiver pair, sorted by time, and so also the
+later arrivals of a triplication. ``turning_layers`` is -1 for a ray that does
+not turn. ``kmah_indices`` counts the caustics that a ray touches; each one
+shifts the phase of the amplitude by 90 degrees. ``branch_edge_distance`` in the
+diagnostics is the offset distance to the nearest edge of a branch, where the
+amplitudes of ray theory are not accurate. LayTracer traces rays with at most
+one turning point: for a pair in a low-velocity channel, ``channel`` in the
+diagnostics is True, and later arrivals with more turning points exist.
+
+### Trace rays in parallel dipping layers
+
+```python
+dip = laytracer.LayerDip(angle=20.0, azimuth=0.0)  # the layers get deeper toward +x
+dip_df = pd.DataFrame({
+    "Depth": [0.0, 500.0],  # vertical depths at the origin of the dip, (0, 0)
+    "Vp":    [2000.0, 3500.0],
+    "Vs":    [1100.0, 1950.0],
+    "Rho":   [2200.0, 2500.0],
+})
+x = np.array([-2000.0, -1000.0, 0.0, 1000.0, 2000.0])
+reflected = laytracer.trace_rays(
+    np.zeros(3),
+    np.column_stack([x, np.zeros(5), np.zeros(5)]),
+    dip_df,
+    itinerary=laytracer.RayItinerary("P", [laytracer.Interaction(500.0, "reflect", "P")]),
+    dip=dip,
+    requested={"travel_times", "rays", "diagnostics", "sensitivities"},
+)
+print(reflected.travel_times)                        # NaN at -2 km, beyond the outcrop
+print(reflected.diagnostics[0].failure_reason)
+print(reflected.sensitivities[4].dtravel_time_ddip)  # 0.0043 s per degree, at 2 km
+```
+
+With ``dip``, all interfaces are parallel planes with one dip and one
+azimuth. In a frame that turns with the layers, the model is horizontally
+layered, so LayTracer traces the rays exactly in that frame and returns the
+paths and the derivatives in your frame. The model is the log of a vertical
+well at the origin of the dip: ``Depth`` gives the vertical depths of the
+interfaces there, and ``dVp_dz`` and ``dVs_dz`` the vertical gradients.
+``ray_parameters``, ``doffset_dray_parameter``, ``endpoint_cosines`` and
+``endpoint_directions`` refer to the frame of the layers. Here the interface
+reaches the surface at x = -1374 m, so the receiver at -2 km lies below it:
+the reflection has no path to it, and its outputs are NaN, while the other
+receivers keep their values. ``dtravel_time_ddip`` and
+``dtravel_time_dazimuth`` give the derivatives with respect to the dip and its
+azimuth. ``trace_all_direct_rays()`` and the traveltime approximator do not
+take ``dip``. The ray explorer draws dipping layers for receivers on a line
+along the dip direction.
 
 ### Approximate a dense traveltime table from exact anchors
 
@@ -331,6 +453,11 @@ laytracer.plot.velocity_profile(vel_df, param="Vp")
 # Interactive 3-D viewer
 fig = laytracer.plot.rays_3d(vel_df, rays=result.rays, sources=src, receivers=rcvs)
 fig.show()
+
+# Interactive ray explorer: a slider, a Play button and the outputs of each ray.
+# It shows in Jupyter as the last expression of a cell; save() writes an HTML file.
+explorer = laytracer.plot.ray_explorer(vel_df, src, rcvs, {"Direct wave": result})
+explorer.save("explorer.html")
 ```
 
 ---
@@ -341,8 +468,9 @@ fig.show()
 
 | Symbol | Description |
 | --- | --- |
-| `LayerStack` | Data class holding layer thicknesses, velocities (Vp, Vs), densities, and Q-factors |
+| `LayerStack` | Data class holding layer thicknesses, velocities (Vp, Vs) and their gradients, densities, and Q-factors |
 | `ModelArrays` | Pre-extracted NumPy arrays from a velocity DataFrame for efficient repeated tracing |
+| `LayerDip(angle, azimuth, origin)` | Common dip of all interfaces, for the `dip` argument of `trace_rays` and of the plots |
 | `build_layer_stack(vel_model, z_src, z_rcv)` | Extract the traversed layer stack between source and receiver depths (accepts DataFrame or `ModelArrays`) |
 
 ### Solver
@@ -351,7 +479,7 @@ fig.show()
 | --- | --- |
 | `solve(h, v, segments, interactions, ...)` | Low-level two-point solve for a compiled path |
 | `RayResult` | Result container: travel time, ray path, physical and transformed ray parameters, optional attributes, and diagnostics |
-| `SolveDiagnostics` | Solve route, iteration counts, transformed and physical parameters, endpoint residual, conditioning, and criticality margin |
+| `SolveDiagnostics` | Solve route, iteration counts, transformed and physical parameters, endpoint residual, conditioning, and criticality margin; with velocity gradients also the reason where no ray exists, the number of direct rays, the distance to the edge of a branch, and the mark of a low-velocity channel |
 | `offset(q, h, lmd)` | Total horizontal offset *X(q)* |
 | `offset_dq(q, h, lmd)` | First derivative d*X*/d*q* |
 | `offset_dq2(q, h, lmd)` | Second derivative d²*X*/d*q*² |
@@ -374,10 +502,11 @@ The first three functions also take the keyword arguments `q` and `vmax`, with w
 
 | Symbol | Description |
 | --- | --- |
-| `trace_rays(sources, receivers, velocity_df, ...)` | Trace all source–receiver pairs with optional parallelism; multi-phase input returns a phase-keyed result dictionary; `first_arrival=True` returns the earliest of the direct wave and the head waves |
+| `trace_rays(sources, receivers, velocity_df, ...)` | Trace all source–receiver pairs with optional parallelism; multi-phase input returns a phase-keyed result dictionary; `first_arrival=True` returns the earliest of the direct wave and the head waves; `dip=LayerDip(...)` traces parallel dipping layers |
+| `trace_all_direct_rays(source, receiver, velocity_df, ...)` | Trace all rays of the direct wave between one source and one receiver, sorted by time, in a model with velocity gradients |
 | `Interaction` / `RayItinerary` | Ordered, fixed-topology reflection, transmission/mode-conversion and head-wave description |
-| `TraceResult` | Container: source phase, travel times, ray paths, ray parameters, optional attributes, wavefront at the endpoints, diagnostics, sensitivities, and branches |
-| `RaySensitivity` | Sparse fixed-topology derivatives with respect to layer velocities, interface depths, and endpoint coordinates |
+| `TraceResult` | Container: source phase, travel times, ray paths, ray parameters, optional attributes, wavefront and ray directions at the endpoints, turning layers, KMAH indices, diagnostics, sensitivities, and branches |
+| `RaySensitivity` | Sparse fixed-topology derivatives with respect to layer velocities, velocity gradients, interface depths, endpoint coordinates, and the dip and its azimuth |
 
 ### Approximation
 
@@ -392,9 +521,10 @@ The first three functions also take the keyword arguments `q` and `vmax`, with w
 
 | Function | Description |
 | --- | --- |
-| `velocity_profile(vel_df, ...)` | 1-D velocity–depth step profile (matplotlib) |
-| `rays_2d(vel_df, rays, ...)` | 2-D ray paths over layered velocity cross-section (matplotlib) |
-| `rays_3d(vel_df, rays, ...)` | Interactive 3-D ray visualisation (Plotly) |
+| `velocity_profile(vel_df, ...)` | 1-D velocity–depth profile, linear within gradient layers (matplotlib) |
+| `rays_2d(vel_df, rays, ...)` | 2-D ray paths over layered velocity cross-section, also of dipping layers (matplotlib) |
+| `rays_3d(vel_df, rays, ...)` | Interactive 3-D ray visualisation, with dipping interfaces as planes (Plotly) |
+| `ray_explorer(vel_df, source, receivers, results, ...)` | Self-contained HTML app that steps through the rays of a receiver line, with the outputs of each ray and of up to four waves |
 
 ---
 
@@ -403,8 +533,8 @@ The first three functions also take the keyword arguments `q` and `vmax`, with w
 Full documentation is built with [Sphinx](https://www.sphinx-doc.org) and includes:
 
 - **Getting Started** — installation and environment setup
-- **Methodology** — complete mathematical derivations (dimensionless parameter, Newton iteration, travel time, head waves and first arrivals, *t\**, geometrical spreading, wavefront curvatures, Zoeppritz coefficients, critical & Brewster angles, 3-D extension)
-- **Examples Gallery** — runnable scripts rendered with [Sphinx-Gallery](https://sphinx-gallery.github.io)
+- **Methodology** — complete mathematical derivations (dimensionless parameter, Newton iteration, travel time, head waves and first arrivals, *t\**, geometrical spreading, wavefront curvatures, Zoeppritz coefficients, critical & Brewster angles, gradient layers and turning rays, 3-D extension)
+- **Examples Gallery** — runnable scripts for each wave type, with interactive ray explorers, rendered with [Sphinx-Gallery](https://sphinx-gallery.github.io)
 - **Comparisons** — LayTracer against exact solutions and other codes, such as grid eikonal solvers
 - **API Reference** — auto-generated from docstrings with [numpydoc](https://numpydoc.readthedocs.io)
 
@@ -496,6 +626,10 @@ LayTracer implements the method of [Fang & Chen (2019)](https://doi.org/10.1111/
 
 5. **Head waves** travel along an interface with the velocity of the faster layer beyond it, which fixes their ray parameter. Their travel time and path therefore have a closed form. The first-arrival mode takes the earliest of the direct wave and all head waves.
 
+6. **Gradient layers and turning rays**: in a layer whose velocity changes linearly with depth, a ray is an arc of a circle, and its offset and time have a closed form in the same parameter *q*. Where the velocity increases with depth, the direct wave can turn. The rays that turn in one layer form a branch, and where branches fold back or overlap, several rays reach the same receiver.
+
+7. **Parallel dipping layers**: when all interfaces dip by one angle, the model is horizontally layered in a frame that turns with the layers. The rays are traced in that frame and rotated back, and the chain rule gives their derivatives with respect to the dip and its azimuth.
+
 ### Key references
 
 - Fang, X. & Chen, X. (2019). *A fast and robust two-point ray tracing method in layered media with constant or linearly varying layer velocity.* Geophysical Prospecting, 67(7), 1811–1824. [doi:10.1111/1365-2478.12799](https://doi.org/10.1111/1365-2478.12799)
@@ -526,7 +660,12 @@ Test modules:
 - `test_approximation.py` — traveltime approximation from exact anchors
 - `test_generalized.py` — generalized layered-media validation cases
 - `test_homogeneous_equivalence.py` — homogeneous-medium equivalence checks
+- `test_gradient_layers.py` — layers with a velocity gradient against closed forms: arcs, rays without a solution, outputs and sensitivities
+- `test_turning_rays.py` — rays of the direct wave that turn in gradient layers: branches, triplications, all rays of a pair, KMAH indices, edges and sensitivities
+- `test_interface_waves.py` — waves along interfaces, first arrivals and low-velocity channels in gradient models
+- `test_dipping_layers.py` — parallel dipping layers against exact solutions: reflections, head waves, transmissions, gradient layers, pairs without a path, outputs and sensitivities
 - `test_plot.py` — plotting helpers and visualisation options
+- `test_explorer.py` — interactive ray explorer: its data, missing rays, dipping layers and HTML page
 - `test_symmetry.py` — reciprocity and physical consistency checks
 - `test_docstrings.py` — documentation of every public parameter, return value and field
 - `test_source_ascii.py` — plain ASCII in the package source
@@ -539,21 +678,27 @@ Test modules:
 LayTracer/
 ├── laytracer/               # Main package
 │   ├── __init__.py          # Public API exports
-│   ├── model.py             # LayerStack, ModelArrays, build_layer_stack
+│   ├── model.py             # LayerStack, ModelArrays, LayerDip, build_layer_stack
 │   ├── solver.py            # Core ray tracing solver (q-parameter + Newton)
+│   ├── turning.py           # Direct rays that turn in gradient layers, waves along interfaces
 │   ├── sensitivity.py       # Sparse fixed-topology analytic sensitivities
 │   ├── approximation.py     # Traveltime approximation from exact anchors
 │   ├── amplitude.py         # Transmission coefficients, Zoeppritz, Brewster
 │   ├── api.py               # High-level multi-ray interface (trace_rays)
-│   └── plot.py              # Visualisation (2-D, 3-D, velocity profiles)
+│   ├── plot.py              # Visualisation (2-D, 3-D, velocity profiles, ray explorer)
+│   └── _explorer.py         # HTML, CSS and JavaScript of the ray explorer
 ├── examples/                # Sphinx-Gallery example scripts
 │   ├── 01_basic_raytracing.py
-│   ├── 02_paper_examples.py
-│   ├── 03_reflection_transmission.py
-│   ├── 04_amplitude_analysis.py
-│   ├── 05_homogeneous_equivalence.py
-│   ├── 06_visualizing_sensitivities.py
-│   ├── 07_head_waves_first_arrivals.py
+│   ├── 02_direct_waves.py
+│   ├── 03_reflected_waves.py
+│   ├── 04_reflection_transmission.py
+│   ├── 05_head_waves_first_arrivals.py
+│   ├── 06_gradient_layers.py
+│   ├── 07_turning_waves.py
+│   ├── 08_dipping_layers.py
+│   ├── 09_amplitude_analysis.py
+│   ├── 10_homogeneous_equivalence.py
+│   ├── 11_visualizing_sensitivities.py
 │   └── README.txt
 ├── comparisons/             # Scripts of the comparison pages, run by hand
 ├── branding/                # Branding assets and logo source
@@ -569,7 +714,12 @@ LayTracer/
 │   ├── test_approximation.py
 │   ├── test_generalized.py
 │   ├── test_homogeneous_equivalence.py
+│   ├── test_gradient_layers.py
+│   ├── test_turning_rays.py
+│   ├── test_interface_waves.py
+│   ├── test_dipping_layers.py
 │   ├── test_plot.py
+│   ├── test_explorer.py
 │   ├── test_symmetry.py
 │   ├── test_docstrings.py
 │   └── test_source_ascii.py

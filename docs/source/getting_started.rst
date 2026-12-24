@@ -265,13 +265,18 @@ The implementation is separated into focused modules with clear responsibilities
 
 * ``laytracer.model``
 
-    * Defines model-level data containers (for example, ``LayerStack``).
+    * Defines model-level data containers (for example, ``LayerStack``) and the common dip of all layers (``LayerDip``).
     * Converts tabular velocity/depth input into solver-ready layer stacks.
 
 * ``laytracer.solver``
 
     * Implements the core two-point ray tracing algorithm (dimensionless-parameter Newton solver).
     * Computes per-ray kinematics such as travel time and ray geometry.
+
+* ``laytracer.turning``
+
+    * Finds the direct rays that turn in a layer with a velocity gradient, and the waves along interfaces in models with gradients.
+    * Describes the rays that turn in one layer as a branch, whose folds and ends are the edges of the direct wave.
 
 * ``laytracer.amplitude``
 
@@ -350,7 +355,7 @@ Coordinates and anchor distances are in metres, and traveltimes are in
 seconds.  ``receiver_max_distance=None`` keeps every supplied receiver as an
 exact anchor.  Invalid local predictions are ``NaN``; inspect
 ``prediction.reason_matrix`` rather than assuming that every requested branch
-can be extrapolated.  See :ref:`sphx_glr_examples_06_visualizing_sensitivities.py`
+can be extrapolated.  See :ref:`sphx_glr_examples_11_visualizing_sensitivities.py`
 for visual error experiments and :ref:`methodology` for the validity rules.
 
 Design principles

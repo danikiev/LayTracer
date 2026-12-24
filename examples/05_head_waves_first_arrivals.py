@@ -1,12 +1,13 @@
 r"""
-07. Head waves and first arrivals
+05. Head waves and first arrivals
 =================================
 
 This example traces the head waves along the interfaces of a layered model,
 and the first arrival at each receiver: the earliest of the direct wave and
-all head waves. All of them are rays. The first arrival is the travel time
-that an eikonal solver computes on a grid; LayTracer computes it from rays,
-without a grid. The last section shows the amplitudes, and where the
+all head waves. All of them are rays. An interactive explorer first steps
+through these waves, receiver by receiver. The first arrival is the travel
+time that an eikonal solver computes on a grid; LayTracer computes it from
+rays, without a grid. The last section shows the amplitudes, and where the
 amplitude formula of a head wave fails.
 """
 
@@ -39,6 +40,34 @@ vel_df = pd.DataFrame({
 source = np.array([0.0, 0.0, 0.0])
 offsets = np.arange(250.0, 30001.0, 250.0)
 receivers = np.column_stack([offsets, np.zeros_like(offsets), np.zeros_like(offsets)])
+interfaces = vel_df["Depth"].values[1:]
+
+###############################################################################
+# Step through the first arrivals
+# -------------------------------
+#
+# The explorer below shows the direct wave and the three head waves to each
+# receiver. The table gives their outputs and marks the wave that arrives
+# first. Move the slider, press *Play*, or press a button to go to a crossover
+# distance, where another wave becomes the first arrival. Before its critical
+# distance, a head wave has no ray. The next sections explain these waves.
+#
+# .. only:: latex
+#
+#    The explorer is interactive, and only the HTML documentation shows it.
+
+shown = ["travel_times", "rays", "ray_parameters", "diagnostics", "endpoint_cosines", "tstar"]
+waves = {"Direct wave": lt.trace_rays(source, receivers, vel_df, requested=shown,
+                                      verbose=False)}
+for depth in interfaces:
+    itinerary = lt.RayItinerary("P", [lt.Interaction(depth, "head", "P")])
+    waves[f"Head wave, {depth:.0f} m"] = lt.trace_rays(
+        source, receivers, vel_df, itinerary=itinerary, requested=shown, verbose=False)
+fastest = np.nanargmin(np.vstack([wave.travel_times for wave in waves.values()]), axis=0)
+crossovers = offsets[np.flatnonzero(np.diff(fastest)) + 1]
+print("Crossover distances (km):", crossovers / 1000)
+lt.plot.ray_explorer(vel_df, source, receivers, waves, presets=crossovers,
+                     start=crossovers[0])
 
 ###############################################################################
 # Trace the direct wave and the head waves
@@ -50,7 +79,6 @@ receivers = np.column_stack([offsets, np.zeros_like(offsets), np.zeros_like(offs
 
 direct = lt.trace_rays(source, receivers, vel_df, source_phase="P", verbose=False)
 
-interfaces = vel_df["Depth"].values[1:]
 head_times = []
 for depth in interfaces:
     itinerary = lt.RayItinerary("P", [lt.Interaction(depth, "head", "P")])

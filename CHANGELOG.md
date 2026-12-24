@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- layers with a linear velocity gradient, set by the optional ``dVp_dz`` and ``dVs_dz`` columns: their legs are closed-form arcs, which can turn between two endpoints in one layer, with derivatives with respect to the gradients, the opt-in output ``endpoint_directions``, ``SolveDiagnostics.failure_reason`` for itineraries without a ray, plots, and the gallery example 06 (#28)
+- turning rays of the direct wave in models with velocity gradients: the direct wave is the earliest of all rays between its endpoints, also those that turn in a deeper or shallower layer, and ``trace_all_direct_rays`` returns all of them, with their sensitivities, the opt-in outputs ``turning_layers`` and ``kmah_indices`` and the diagnostics ``n_rays`` and ``branch_edge_distance``; ``first_arrival=True`` and head-wave interactions now work in these models and include the waves along an interface without a velocity jump or along the largest velocity of a gradient layer, and ``SolveDiagnostics.channel`` marks pairs in a low-velocity channel, where rays with more turning points can arrive earlier; the gallery example 07 shows these waves and reproduces Figures 12 and 14 of Fang & Chen (2019) (#29)
+- ``plot.ray_explorer``, an interactive HTML app that steps through the rays of a receiver line and shows the outputs of up to four waves at each receiver; it works in Jupyter, in the gallery examples and, with ``RayExplorer.save``, as a standalone page (#30)
+- parallel dipping layers, set by ``LayerDip`` and the new ``dip`` argument of ``trace_rays``: the rays are traced exactly in the frame of the layers, a pair that an itinerary cannot reach gets NaN outputs instead of an error for the whole call, the sensitivity records add the derivatives with respect to the dip and its azimuth, ``rays_2d``, ``rays_3d`` and ``ray_explorer`` draw the dipping interfaces, and the gallery example 08 compares the rays with exact solutions (#32)
+
+### Changed
+
+- example 02 is split into 02 Direct waves and 03 Reflected waves, which reproduce Figures 3, 4, 8, 9, 10, 15c and 16b of Fang & Chen (2019) with the models, source depths, axes and labels of the paper; the examples on wave types and models come first, so examples 03 to 07 become 04, 09, 10, 11 and 05, and examples 02, 03, 05, 06, 07 and 08 start with a ray explorer (#28, #29, #31, #32)
+
 ### Fixed
 
 - the DOI badge shows on GitHub again: it uses Zenodo's image of the DOI of all versions, since Zenodo answers GitHub's image proxy with HTTP 406 for the old ``badge/1160026484.svg`` image

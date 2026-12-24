@@ -6,18 +6,25 @@ They do not select ray branches or differentiate changes in path topology.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import math
+from dataclasses import dataclass, field, replace
 from typing import Sequence
 
 import numpy as np
 
 from .model import ModelArrays, normalize_phase
-from .solver import _outgoing_wave
+from .solver import _atanh_remainder, _outgoing_wave
+from .turning import TurningBranch
 
 
 @dataclass(frozen=True)
 class PathLeg:
-    """One atomic traversal of a physical model layer."""
+    """One atomic traversal of a physical model layer.
+
+    *velocity* is the velocity at *z_start* and *end_velocity* the velocity
+    at *z_end*; they differ only in a layer with the velocity *gradient*
+    (1/s).
+    """
 
     layer_index: int
     phase: str
@@ -25,6 +32,8 @@ class PathLeg:
     z_end: float
     thickness: float
     velocity: float
+    end_velocity: float = np.nan
+    gradient: float = 0.0
 
     @property
     def direction(self) -> float:
@@ -74,6 +83,21 @@ class RaySensitivity:
     dray_parameter_dsource, dray_parameter_dreceiver : numpy.ndarray
         Ray-parameter gradients (s/m^2) with respect to the source and
         receiver coordinates, shape ``(3,)``.
+    dtravel_time_dvp_gradient, dray_parameter_dvp_gradient : numpy.ndarray
+        Derivatives of the traveltime (s^2) and of the ray parameter
+        (s^2/m) with respect to the gradient ``dVp_dz`` of each layer in
+        ``vp_layer_indices``.  For a layer without a gradient, they give
+        the effect of a small gradient.
+    dtravel_time_dvs_gradient, dray_parameter_dvs_gradient : numpy.ndarray
+        The same derivatives with respect to ``dVs_dz``.
+    dtravel_time_ddip, dtravel_time_dazimuth : float
+        Derivatives of the traveltime (s/degree) with respect to the dip
+        angle and the azimuth of the ``dip`` of :func:`~laytracer.trace_rays`.
+        The interfaces turn about the vertical through the origin of the
+        dip, where their ``Depth`` values stay fixed.  NaN without ``dip``
+        and for an invalid record.
+    dray_parameter_ddip, dray_parameter_dazimuth : float
+        The same derivatives of the ray parameter (s/m per degree).
     ray_parameter : float
         Horizontal slowness :math:`p` of the solved ray (s/m).
     doffset_dray_parameter : float
@@ -85,6 +109,23 @@ class RaySensitivity:
         ``ray_parameter`` and ``doffset_dray_parameter`` are NaN.
     reason : str or None
         Why the record is invalid, or *None*.
+
+    Notes
+    -----
+    In a model with velocity gradients, a velocity derivative moves the
+    whole velocity line of the layer, and an interface derivative moves the
+    top of the layer below it together with its velocity line.  The first
+    row of ``Depth`` sets the line of the first layer, but it is not an
+    interface and has no derivative.  A ray that turns has a negative
+    ``doffset_dray_parameter``, except where its branch folds back.  At a
+    fold, :math:`X_p = 0` and the record is invalid.  The derivatives of
+    :math:`p` grow without limit towards a fold; ``branch_edge_distance`` of
+    :class:`~laytracer.SolveDiagnostics` gives the distance to it.
+
+    With the ``dip`` of :func:`~laytracer.trace_rays`, the derivatives are
+    taken with respect to the inputs of the user: the endpoint coordinates,
+    the ``Depth`` values and the vertical gradients.  :math:`p` and
+    :math:`X_p` are those of the frame of the layers.
     """
 
     vp_layer_indices: np.ndarray
@@ -104,6 +145,14 @@ class RaySensitivity:
     doffset_dray_parameter: float = np.nan
     valid: bool = True
     reason: str | None = None
+    dtravel_time_dvp_gradient: np.ndarray = field(default_factory=lambda: np.empty(0))
+    dray_parameter_dvp_gradient: np.ndarray = field(default_factory=lambda: np.empty(0))
+    dtravel_time_dvs_gradient: np.ndarray = field(default_factory=lambda: np.empty(0))
+    dray_parameter_dvs_gradient: np.ndarray = field(default_factory=lambda: np.empty(0))
+    dtravel_time_ddip: float = np.nan
+    dtravel_time_dazimuth: float = np.nan
+    dray_parameter_ddip: float = np.nan
+    dray_parameter_dazimuth: float = np.nan
 
 
 def _empty_sensitivity(valid: bool, reason: str | None = None) -> RaySensitivity:
@@ -137,6 +186,124 @@ def _layer_index(depth: float, boundaries: np.ndarray) -> int:
     return max(int(np.searchsorted(boundaries, depth, side="right")) - 1, 0)
 
 
+def _sensitivity_with_dip(
+    record: RaySensitivity,
+    dip,
+    source: np.ndarray,
+    receiver: np.ndarray,
+    model: ModelArrays,
+) -> RaySensitivity:
+    r"""Return the record of a ray in dipping layers in the frame of the user.
+
+    *record* is that of the endpoints and the model in the frame of the
+    layers of *dip*, a :class:`~laytracer.LayerDip`; for a dip of zero, it
+    is already that of the frame of the user.  *source* and *receiver* are
+    the endpoints and *model* the model of the user.  With the rotation
+    :math:`R`, :math:`\zeta_k = D_k\cos\delta` and
+    :math:`g'_k = g_k/\cos\delta`, the chain rule gives
+
+    .. math::
+
+       T_{\mathbf{P}} = R^{\mathsf{T}}\,T_{\mathbf{P}'}, \qquad
+       T_{D_k} = \cos\delta\,T_{\zeta_k}, \qquad
+       T_{g_k} = T_{g'_k}/\cos\delta,
+
+    and, with these derivatives of the frame of the user,
+
+    .. math::
+
+       T_\delta &= \sum_{\mathbf{P}} T_{\mathbf{P}} \cdot
+       R^{\mathsf{T}} R_\delta\,(\mathbf{P} - \mathbf{O})
+       + \tan\delta\,\Big(-\sum_{k \ge 1} D_k\,T_{D_k}
+       + D_0\,g_0\,T_{V_0} + \sum_k g_k\,T_{g_k}\Big), \\
+       T_\varphi &= \sum_{\mathbf{P}} T_{\mathbf{P}} \cdot
+       R^{\mathsf{T}} R_\varphi\,(\mathbf{P} - \mathbf{O}),
+
+    where the sums over :math:`\mathbf{P}` run over the source and the
+    receiver, and :math:`R_\delta` and :math:`R_\varphi` are the
+    derivatives of :math:`R`.  The term with :math:`D_0` moves the velocity
+    line of the first layer, whose top is not an interface.  The same forms
+    give the derivatives of :math:`p`.  The angle derivatives are returned
+    per degree.  An invalid record is returned unchanged.
+    """
+    if not record.valid:
+        return record
+    dip_angle, azimuth = math.radians(dip.angle), math.radians(dip.azimuth)
+    cos_dip, sin_dip = math.cos(dip_angle), math.sin(dip_angle)
+    cos_azimuth, sin_azimuth = math.cos(azimuth), math.sin(azimuth)
+    rotation = dip.rotation()
+    if dip.angle != 0.0:
+        record = replace(
+            record,
+            dtravel_time_dsource=rotation.T @ record.dtravel_time_dsource,
+            dtravel_time_dreceiver=rotation.T @ record.dtravel_time_dreceiver,
+            dray_parameter_dsource=rotation.T @ record.dray_parameter_dsource,
+            dray_parameter_dreceiver=rotation.T @ record.dray_parameter_dreceiver,
+            dtravel_time_dinterface_depths=record.dtravel_time_dinterface_depths * cos_dip,
+            dray_parameter_dinterface_depths=record.dray_parameter_dinterface_depths * cos_dip,
+            dtravel_time_dvp_gradient=record.dtravel_time_dvp_gradient / cos_dip,
+            dray_parameter_dvp_gradient=record.dray_parameter_dvp_gradient / cos_dip,
+            dtravel_time_dvs_gradient=record.dtravel_time_dvs_gradient / cos_dip,
+            dray_parameter_dvs_gradient=record.dray_parameter_dvs_gradient / cos_dip,
+        )
+
+    rotation_ddip = np.array([
+        [-sin_dip * cos_azimuth, -sin_dip * sin_azimuth, cos_dip],
+        [0.0, 0.0, 0.0],
+        [-cos_dip * cos_azimuth, -cos_dip * sin_azimuth, -sin_dip],
+    ])
+    rotation_dazimuth = np.array([
+        [-cos_dip * sin_azimuth, cos_dip * cos_azimuth, 0.0],
+        [-cos_azimuth, -sin_azimuth, 0.0],
+        [sin_dip * sin_azimuth, -sin_dip * cos_azimuth, 0.0],
+    ])
+    origin = np.array([dip.origin[0], dip.origin[1], 0.0])
+    arms = [
+        [rotation.T @ change @ (np.asarray(point, dtype=np.float64) - origin)
+         for point in (source, receiver)]
+        for change in (rotation_ddip, rotation_dazimuth)
+    ]
+    per_degree = math.pi / 180.0
+
+    def _angle_derivatives(prefix: str) -> tuple[float, float]:
+        d_source = getattr(record, f"{prefix}_dsource")
+        d_receiver = getattr(record, f"{prefix}_dreceiver")
+        model_term = -float(np.dot(
+            model.depths[record.interface_indices],
+            getattr(record, f"{prefix}_dinterface_depths"),
+        ))
+        for name, indices, gradients in (
+            ("vp", record.vp_layer_indices, model.gp),
+            ("vs", record.vs_layer_indices, model.gs),
+        ):
+            if gradients is None or indices.size == 0:
+                continue
+            layer_gradients = gradients[indices]
+            model_term += float(np.dot(
+                layer_gradients, getattr(record, f"{prefix}_d{name}_gradient")
+            ))
+            first = indices == 0
+            model_term += float(model.depths[0]) * float(np.dot(
+                layer_gradients[first], getattr(record, f"{prefix}_d{name}")[first]
+            ))
+        d_dip = (
+            float(d_source @ arms[0][0] + d_receiver @ arms[0][1])
+            + math.tan(dip_angle) * model_term
+        )
+        d_azimuth = float(d_source @ arms[1][0] + d_receiver @ arms[1][1])
+        return d_dip * per_degree, d_azimuth * per_degree
+
+    time_ddip, time_dazimuth = _angle_derivatives("dtravel_time")
+    parameter_ddip, parameter_dazimuth = _angle_derivatives("dray_parameter")
+    return replace(
+        record,
+        dtravel_time_ddip=time_ddip,
+        dtravel_time_dazimuth=time_dazimuth,
+        dray_parameter_ddip=parameter_ddip,
+        dray_parameter_dazimuth=parameter_dazimuth,
+    )
+
+
 def compile_path_legs(
     model: ModelArrays,
     segments: Sequence[dict],
@@ -161,6 +328,7 @@ def compile_path_legs(
         else:
             points = np.concatenate(([z_start], internal[::-1], [z_end]))
 
+        gradients = model.gradient(phase) if model.has_gradients else None
         for leg_start, leg_end in zip(points[:-1], points[1:]):
             if abs(leg_end - leg_start) <= 1e-9:
                 continue
@@ -169,6 +337,12 @@ def compile_path_legs(
             velocity = (
                 model.vp[layer_index] if phase == "P" else model.vs[layer_index]
             )
+            gradient = 0.0 if gradients is None else float(gradients[layer_index])
+            end_velocity = float(velocity)
+            if gradient != 0.0:
+                top = float(boundaries[layer_index])
+                end_velocity = float(velocity + gradient * (leg_end - top))
+                velocity = velocity + gradient * (leg_start - top)
             legs.append(
                 PathLeg(
                     layer_index=layer_index,
@@ -177,6 +351,8 @@ def compile_path_legs(
                     z_end=float(leg_end),
                     thickness=float(abs(leg_end - leg_start)),
                     velocity=float(velocity),
+                    end_velocity=end_velocity,
+                    gradient=gradient,
                 )
             )
 
@@ -240,6 +416,9 @@ def _horizontal_path_sensitivity(
     phase = normalize_phase(source_phase)
     # As in the solver, the ray runs in the layer of the shallower endpoint.
     layer_index = _layer_index(min(float(source[2]), float(receiver[2])), model.depths)
+    gradients = model.gradient(phase) if model.has_gradients else None
+    if gradients is not None and gradients[layer_index] != 0.0:
+        return _arc_sensitivity(model, source, receiver, phase, layer_index)
     velocity = float(model.vp[layer_index] if phase == "P" else model.vs[layer_index])
     unit = delta[:2] / horizontal
     dtime_source = np.array([-unit[0] / velocity, -unit[1] / velocity, 0.0])
@@ -257,6 +436,9 @@ def _horizontal_path_sensitivity(
     kwargs[f"{prefix}_layer_indices"] = np.array([layer_index], dtype=np.int64)
     kwargs[f"dtravel_time_d{prefix}"] = np.array([-horizontal / velocity**2])
     kwargs[f"dray_parameter_d{prefix}"] = np.array([-1.0 / velocity**2])
+    lever = float(source[2]) - float(model.depths[layer_index])
+    kwargs[f"dtravel_time_d{prefix}_gradient"] = np.array([-lever * horizontal / velocity**2])
+    kwargs[f"dray_parameter_d{prefix}_gradient"] = np.array([-lever / velocity**2])
 
     return RaySensitivity(
         **kwargs,
@@ -269,6 +451,412 @@ def _horizontal_path_sensitivity(
         dray_parameter_dreceiver=np.zeros(3),
         ray_parameter=1.0 / velocity,
         doffset_dray_parameter=np.inf,
+    )
+
+
+def _gradient_fields(
+    layer_indices: np.ndarray,
+    phases: np.ndarray,
+    dtime: np.ndarray,
+    dparameter: np.ndarray,
+) -> dict[str, np.ndarray]:
+    """Group per-leg gradient derivatives into the four gradient fields."""
+    fields = {}
+    for name, mask in (("vp", phases == "P"), ("vs", phases != "P")):
+        _, dtime_grouped, dparameter_grouped = _group_layer_derivatives(
+            layer_indices, mask, dtime, dparameter
+        )
+        fields[f"dtravel_time_d{name}_gradient"] = dtime_grouped
+        fields[f"dray_parameter_d{name}_gradient"] = dparameter_grouped
+    return fields
+
+
+def _leg_integrals(
+    h: np.ndarray,
+    va: np.ndarray,
+    vb: np.ndarray,
+    g: np.ndarray,
+    p: float,
+    ca: np.ndarray,
+    cb: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    r"""Depth integrals of legs with a linear velocity, without division by *g*.
+
+    A leg of thickness :math:`h` runs from the velocity :math:`v_a` and the
+    cosine :math:`c_a` at its top to :math:`v_b` and :math:`c_b` at its
+    bottom.  With :math:`w` the depth below the top of the leg, the
+    function returns
+
+    .. math::
+
+       J_0 = \int \frac{\mathrm{d}w}{v^2 c}, \quad
+       M_0 = \int \frac{p\,\mathrm{d}w}{c^3}, \quad
+       J_1 = \int \frac{w\,\mathrm{d}w}{v^2 c}, \quad
+       M_1 = \int \frac{w\,\mathrm{d}w}{c^3}.
+
+    :math:`-J_0` and :math:`M_0` are the changes of the intercept time and
+    of the offset of the leg when its velocity line moves by 1 m/s;
+    :math:`J_1` and :math:`M_1` add the lever of a gradient change.
+    """
+    S = ca * vb + cb * va
+    J0 = h * (va + vb) / (va * vb * S)
+    M0 = p * h * (va + vb) / (ca * cb * S)
+    K = h * (va + vb) / (va * va * cb + vb * vb * ca)
+    J1 = K * h * cb * va / (vb * S) + g * K**3 * _atanh_remainder(g * K)
+    # 1 - p^2 va vb, written without cancellation near grazing incidence.
+    one_minus = 0.5 * (ca * ca + cb * cb) + 0.5 * (p * (va - vb)) ** 2
+    M1 = h * h / (cb * (one_minus + ca * cb))
+    return J0, M0, J1, M1
+
+
+def _leg_tops(legs: Sequence[PathLeg]) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Velocities at the top and the bottom of each leg, and the depth of its top."""
+    down = np.array([leg.direction > 0.0 for leg in legs])
+    v_start = np.array([leg.velocity for leg in legs], dtype=np.float64)
+    v_end = np.array([leg.end_velocity for leg in legs], dtype=np.float64)
+    z_top = np.array([min(leg.z_start, leg.z_end) for leg in legs], dtype=np.float64)
+    return np.where(down, v_start, v_end), np.where(down, v_end, v_start), z_top
+
+
+def _interface_terms(
+    model: ModelArrays,
+    legs: Sequence[PathLeg],
+    eta_start: np.ndarray,
+    eta_end: np.ndarray,
+    x_start: np.ndarray,
+    x_end: np.ndarray,
+    dtime_shift: np.ndarray,
+    doffset_shift: np.ndarray,
+    starts: Sequence[int] = (0,),
+) -> tuple[list[int], list[float], list[float]]:
+    """Time and offset derivatives with respect to the interface depths.
+
+    Moving an interface changes the length of the legs that end at it, at
+    the vertical slowness *eta* and the offset rate *x* of the moving end,
+    which are positive where the ray moves downward.  It also moves the
+    velocity line of the layer below it, which changes every leg in that
+    layer by minus its gradient times *dtime_shift* and *doffset_shift*, the
+    changes for a line moved by 1 m/s.
+
+    *starts* holds the indices of the legs that start a connected path.  The
+    two ends of each path are left out, because they do not move with an
+    interface at their depth.
+    """
+    depths = model.depths
+    layer_indices = np.array([leg.layer_index for leg in legs], dtype=np.int64)
+    gradients = np.array([leg.gradient for leg in legs], dtype=np.float64)
+    # Rows that bound each leg in the direction of the ray.  A leg can also end
+    # inside its layer, where an arc begins at the depth of an endpoint.
+    start_rows = np.where(eta_start > 0.0, layer_indices, layer_indices + 1)
+    end_rows = np.where(eta_end > 0.0, layer_indices + 1, layer_indices)
+    z_start = np.array([leg.z_start for leg in legs], dtype=np.float64)
+    z_end = np.array([leg.z_end for leg in legs], dtype=np.float64)
+    inner_start, inner_end = np.ones(len(legs), dtype=bool), np.ones(len(legs), dtype=bool)
+    for start in starts:
+        inner_start[start:start + 1] = False
+        inner_end[start - 1:][:1] = False
+    rows, dtime, doffset = [], [], []
+    for row in range(1, len(depths)):
+        at_end = inner_end & (end_rows == row) & (np.abs(z_end - depths[row]) <= 1e-8)
+        at_start = inner_start & (start_rows == row) & (np.abs(z_start - depths[row]) <= 1e-8)
+        moved = (layer_indices == row) & (gradients != 0.0)
+        if not (np.any(at_end) or np.any(at_start) or np.any(moved)):
+            continue
+        shift = np.where(moved, -gradients, 0.0)
+        rows.append(row)
+        dtime.append(float(
+            np.sum(at_end * eta_end - at_start * eta_start) + np.sum(shift * dtime_shift)
+        ))
+        doffset.append(float(
+            np.sum(at_end * x_end - at_start * x_start) + np.sum(shift * doffset_shift)
+        ))
+    return rows, dtime, doffset
+
+
+def _path_sensitivity(
+    model: ModelArrays,
+    source: np.ndarray,
+    receiver: np.ndarray,
+    legs: Sequence[PathLeg],
+    p: float,
+    x_p: float,
+    c_start: np.ndarray,
+    c_end: np.ndarray,
+    J0: np.ndarray,
+    M0: np.ndarray,
+    J1: np.ndarray,
+    M1: np.ndarray,
+) -> RaySensitivity:
+    r"""Sensitivity record of a path from the depth integrals of its legs.
+
+    *c_start* and *c_end* are the cosines at the start and the end of each
+    leg, positive where the ray moves downward, and the integrals are those
+    of :func:`_leg_integrals`.  At fixed :math:`p`, a velocity change moves
+    the intercept time of a leg by :math:`-J_0` and its offset by
+    :math:`M_0`; a gradient change of layer :math:`k` adds the lever
+    :math:`z_a - D_k` of the leg top :math:`z_a`, which gives
+    :math:`-(z_a - D_k)\,J_0 - J_1` and :math:`(z_a - D_k)\,M_0 + p\,M_1`.
+    As in :func:`compute_ray_sensitivity`, these are the changes of the time
+    between fixed endpoints, and :math:`p_m = -X_m/X_p`.
+    """
+    layer_indices = np.array([leg.layer_index for leg in legs], dtype=np.int64)
+    phases = np.array([leg.phase for leg in legs])
+    lever = _leg_tops(legs)[2] - model.depths[layer_indices]
+    vp_indices, dtime_dvp, dparameter_dvp = _group_layer_derivatives(
+        layer_indices, phases == "P", -J0, -M0 / x_p
+    )
+    vs_indices, dtime_dvs, dparameter_dvs = _group_layer_derivatives(
+        layer_indices, phases != "P", -J0, -M0 / x_p
+    )
+    gradient_fields = _gradient_fields(
+        layer_indices, phases, -lever * J0 - J1, -(lever * M0 + p * M1) / x_p
+    )
+
+    # Vertical slowness and offset rate at the start and the end of each leg.
+    v_start = np.array([leg.velocity for leg in legs], dtype=np.float64)
+    v_end = np.array([leg.end_velocity for leg in legs], dtype=np.float64)
+    eta_start, eta_end = c_start / v_start, c_end / v_end
+    x_start, x_end = p * v_start / c_start, p * v_end / c_end
+    rows, dtime_interfaces, doffset_interfaces = _interface_terms(
+        model, legs, eta_start, eta_end, x_start, x_end, -J0, M0,
+    )
+
+    delta = receiver - source
+    horizontal = float(np.hypot(delta[0], delta[1]))
+    ux, uy = (delta[0] / horizontal, delta[1] / horizontal) if horizontal > 1e-12 else (0.0, 0.0)
+    return RaySensitivity(
+        vp_layer_indices=vp_indices,
+        dtravel_time_dvp=dtime_dvp,
+        dray_parameter_dvp=dparameter_dvp,
+        vs_layer_indices=vs_indices,
+        dtravel_time_dvs=dtime_dvs,
+        dray_parameter_dvs=dparameter_dvs,
+        interface_indices=np.asarray(rows, dtype=np.int64),
+        dtravel_time_dinterface_depths=np.asarray(dtime_interfaces, dtype=np.float64),
+        dray_parameter_dinterface_depths=-np.asarray(doffset_interfaces, dtype=np.float64) / x_p,
+        dtravel_time_dsource=np.array([-p * ux, -p * uy, -eta_start[0]]),
+        dtravel_time_dreceiver=np.array([p * ux, p * uy, eta_end[-1]]),
+        dray_parameter_dsource=np.array([-ux / x_p, -uy / x_p, x_start[0] / x_p]),
+        dray_parameter_dreceiver=np.array([ux / x_p, uy / x_p, -x_end[-1] / x_p]),
+        ray_parameter=p,
+        doffset_dray_parameter=x_p,
+        **gradient_fields,
+    )
+
+
+def _gradient_ray_sensitivity(
+    model: ModelArrays,
+    source: np.ndarray,
+    receiver: np.ndarray,
+    legs: Sequence[PathLeg],
+    p: float,
+    q: float | None,
+) -> RaySensitivity:
+    """Differentiate a ray whose legs include layers with velocity gradients."""
+    h = np.array([leg.thickness for leg in legs], dtype=np.float64)
+    g = np.array([leg.gradient for leg in legs], dtype=np.float64)
+    direction = np.array([leg.direction for leg in legs], dtype=np.float64)
+    va, vb, _ = _leg_tops(legs)
+    if q is not None and np.isfinite(q):
+        vmax = max(float(np.max(va[h > 0.0])), float(np.max(vb[h > 0.0])))
+        ca_squared = (1.0 + (1.0 - (va / vmax) ** 2) * q * q) / (1.0 + q * q)
+        cb_squared = (1.0 + (1.0 - (vb / vmax) ** 2) * q * q) / (1.0 + q * q)
+    else:
+        ca_squared, cb_squared = 1.0 - (p * va) ** 2, 1.0 - (p * vb) ** 2
+    if np.any(ca_squared <= 0.0) or np.any(cb_squared <= 0.0):
+        return _empty_sensitivity(False, "The ray is critical or evanescent.")
+    ca, cb = np.sqrt(ca_squared), np.sqrt(cb_squared)
+    x_p = float(np.sum(h * (va + vb) / (ca * cb * (ca + cb))))
+    if not np.isfinite(x_p) or x_p <= 0.0:
+        return _empty_sensitivity(False, "The offset derivative is not positive and finite.")
+    down = direction > 0.0
+    return _path_sensitivity(
+        model, source, receiver, legs, p, x_p,
+        direction * np.where(down, ca, cb), direction * np.where(down, cb, ca),
+        *_leg_integrals(h, va, vb, g, p, ca, cb),
+    )
+
+
+def compute_turning_ray_sensitivity(
+    model: ModelArrays,
+    source: np.ndarray,
+    receiver: np.ndarray,
+    branch: TurningBranch,
+    s: float,
+) -> RaySensitivity:
+    r"""Differentiate the ray of a turning *branch* at its variable *s*.
+
+    The path has legs between the endpoints and the edge of the turning
+    layer, and an arc from there to the turning point and back (see
+    :mod:`laytracer.turning`).  With the velocity :math:`v_e` and the cosine
+    :math:`c_e` at the edge, the offset and the intercept time of the arc are
+
+    .. math::
+
+       X_a = \frac{2 u c_e}{|g|}, \qquad
+       \tau_a = \frac{2\,(\operatorname{atanh} c_e - c_e)}{|g|}.
+
+    The turning point moves with the velocity, and the integral :math:`M_0`
+    of :func:`_leg_integrals` has no finite value up to it.  The derivatives
+    of :math:`X_a` and :math:`\tau_a` at fixed :math:`p` give the values that
+    take the place of the four integrals, with the edge as the top of the leg:
+
+    .. math::
+
+       J_0 = \frac{2 c_e}{|g|\,v_e}, \quad
+       M_0 = -\frac{2 p v_e}{|g|\,c_e}, \quad
+       J_1 = \frac{\tau_a}{g}, \quad
+       M_1 = -\frac{X_a}{g\,p}.
+
+    The arc adds :math:`-2u^2/(|g|\,c_e)` to :math:`X_p`.  At a fold of the
+    branch, :math:`X_p = 0`, and :math:`p` has no derivatives.  The record is
+    invalid where the terms of :math:`X_p` cancel to a relative 1e-6, which is
+    within nanometres of the offset of the fold.
+    """
+    source = np.asarray(source, dtype=np.float64)
+    receiver = np.asarray(receiver, dtype=np.float64)
+    g, z_e, v_e = branch.g, branch.z_edge, branch.v_edge
+    gw = g * (s * s)
+    u = branch.u0 + gw
+    p = 1.0 / u
+
+    def _legs(z_start, z_end):
+        segment = {"start_z": z_start, "end_z": z_end, "phase": branch.phase}
+        return compile_path_legs(model, [segment])
+
+    def _cosine(v):
+        # The velocity of the turning point minus v, as in the branch.
+        return np.sqrt((np.maximum(branch.u0 - v, 0.0) + gw) * (u + v)) / u
+
+    legs_before = _legs(float(source[2]), z_e)
+    legs = legs_before + _legs(z_e, float(receiver[2]))
+    h = np.array([leg.thickness for leg in legs], dtype=np.float64)
+    leg_g = np.array([leg.gradient for leg in legs], dtype=np.float64)
+    direction = np.array([leg.direction for leg in legs], dtype=np.float64)
+    va, vb, _ = _leg_tops(legs)
+    ca, cb, c_e = _cosine(va), _cosine(vb), float(_cosine(v_e))
+    turn = 2.0 * u * u / (g * c_e)
+    x_p = float(np.sum(h * (va + vb) / (ca * cb * (ca + cb)))) - turn
+    if not math.isfinite(x_p) or abs(x_p) <= 1e-6 * turn:
+        return _empty_sensitivity(
+            False, "The ray lies at a fold of its branch, where dX/dp is zero."
+        )
+
+    # The arc is one leg from the edge back to the edge, between the others.
+    down = direction > 0.0
+    sign = 1.0 if branch.below else -1.0
+    arc = PathLeg(branch.layer, branch.phase, z_e, z_e, (u - v_e) / g, v_e, v_e, branch.g_signed)
+    position = len(legs_before)
+    values = (
+        direction * np.where(down, ca, cb), direction * np.where(down, cb, ca),
+        *_leg_integrals(h, va, vb, leg_g, p, ca, cb),
+    )
+    arc_values = (
+        sign * c_e, -sign * c_e, 2.0 * c_e / (g * v_e), -2.0 * p * v_e / (g * c_e),
+        2.0 * c_e**3 * float(_atanh_remainder(c_e)) / (g * branch.g_signed),
+        -2.0 * u * u * c_e / (g * branch.g_signed),
+    )
+    return _path_sensitivity(
+        model, source, receiver, legs[:position] + [arc] + legs[position:], p, x_p,
+        *(np.insert(value, position, arc_value) for value, arc_value in zip(values, arc_values)),
+    )
+
+
+def _asinh_remainder(s: float) -> float:
+    r"""Return :math:`(1/\sqrt{1+s^2} - \operatorname{asinh}(s)/s)/s^2` without cancellation."""
+    if abs(s) < 0.1:
+        # sum over n >= 1 of (-1)^n binom(2n, n) / 4^n * 2n / (2n + 1) * s^(2n - 2)
+        total, a_n, s2 = 0.0, 1.0, s * s
+        for n in range(1, 10):
+            a_n *= (2 * n - 1) / (2 * n)
+            total += (-1) ** n * a_n * (2 * n) / (2 * n + 1) * s2 ** (n - 1)
+        return total
+    return (1.0 / math.sqrt(1.0 + s * s) - math.asinh(s) / s) / (s * s)
+
+
+def _arc_sensitivity(
+    model: ModelArrays,
+    source: np.ndarray,
+    receiver: np.ndarray,
+    phase: str,
+    layer_index: int,
+) -> RaySensitivity:
+    r"""Differentiate the arc between two endpoints in one gradient layer.
+
+    With the endpoint velocities :math:`v_1, v_2`, the distance :math:`r`
+    and :math:`W = \sqrt{v_1 v_2 + g^2 r^2/4}` (see :func:`laytracer.solver.solve`),
+
+    .. math::
+
+       \frac{\partial T}{\partial v_i} = -\frac{r}{2 v_i W}, \quad
+       \frac{\partial p}{\partial v_1} = -\frac{p\,v_2}{2W^2}, \quad
+       \frac{\partial p}{\partial g} = -\frac{p\,g\,r^2}{4W^2},
+
+    and :math:`\partial T/\partial g` at fixed :math:`v_1, v_2` from the
+    :math:`\operatorname{asinh}` form of :math:`T`.  The endpoint
+    derivatives of :math:`T` are the slowness vectors of the arc, with the
+    signed cosines :math:`c_1, c_2` of :func:`laytracer.solver.solve`.  An
+    arc that turns has a negative :math:`X_p = r W/(c_1 c_2)`.
+    """
+    phase = normalize_phase(phase)
+    p_wave = phase == "P"
+    top = float(model.depths[layer_index])
+    g = float(model.gradient(phase)[layer_index])
+    velocity = float((model.vp if p_wave else model.vs)[layer_index])
+    z1, z2 = float(source[2]), float(receiver[2])
+    v1, v2 = velocity + g * (z1 - top), velocity + g * (z2 - top)
+    delta = np.asarray(receiver, dtype=np.float64) - np.asarray(source, dtype=np.float64)
+    X = float(np.hypot(delta[0], delta[1]))
+    dz = z2 - z1
+    r = math.hypot(X, dz)
+    root12 = math.sqrt(v1 * v2)
+    W2 = v1 * v2 + 0.25 * (g * r) ** 2
+    W = math.sqrt(W2)
+    p = X / (r * W)
+    c1 = (g * r * r + 2.0 * v1 * dz) / (2.0 * r * W)
+    c2 = (2.0 * v2 * dz - g * r * r) / (2.0 * r * W)
+    s = abs(g) * r / (2.0 * root12)
+
+    dt_dv1, dt_dv2 = -r / (2.0 * v1 * W), -r / (2.0 * v2 * W)
+    dt_dg = (r / root12) * _asinh_remainder(s) * g * r * r / (4.0 * v1 * v2)
+    dp_dv1, dp_dv2 = -p * v2 / (2.0 * W2), -p * v1 / (2.0 * W2)
+    dp_dg = -p * g * r * r / (4.0 * W2)
+    lever1, lever2 = z1 - top, z2 - top
+
+    prefix = "vp" if p_wave else "vs"
+    other = "vs" if p_wave else "vp"
+    fields = {
+        f"{prefix}_layer_indices": np.array([layer_index], dtype=np.int64),
+        f"dtravel_time_d{prefix}": np.array([dt_dv1 + dt_dv2]),
+        f"dray_parameter_d{prefix}": np.array([dp_dv1 + dp_dv2]),
+        f"dtravel_time_d{prefix}_gradient": np.array([dt_dg + dt_dv1 * lever1 + dt_dv2 * lever2]),
+        f"dray_parameter_d{prefix}_gradient": np.array([dp_dg + dp_dv1 * lever1 + dp_dv2 * lever2]),
+        f"{other}_layer_indices": np.empty(0, dtype=np.int64),
+        f"dtravel_time_d{other}": np.empty(0),
+        f"dray_parameter_d{other}": np.empty(0),
+    }
+    # The top of the layer moves its velocity line; the first row is no interface.
+    if layer_index >= 1:
+        rows = np.array([layer_index], dtype=np.int64)
+        dtime_rows = np.array([-g * (dt_dv1 + dt_dv2)])
+        dparameter_rows = np.array([-g * (dp_dv1 + dp_dv2)])
+    else:
+        rows, dtime_rows, dparameter_rows = np.empty(0, dtype=np.int64), np.empty(0), np.empty(0)
+
+    ux, uy = (delta[0] / X, delta[1] / X) if X > 1e-12 else (0.0, 0.0)
+    dp_dx = c1 * c2 / (r * W)
+    dp_ddz = -p * dz * (1.0 / (r * r) + g * g / (4.0 * W2))
+    return RaySensitivity(
+        **fields,
+        interface_indices=rows,
+        dtravel_time_dinterface_depths=dtime_rows,
+        dray_parameter_dinterface_depths=dparameter_rows,
+        dtravel_time_dsource=np.array([-p * ux, -p * uy, -c1 / v1]),
+        dtravel_time_dreceiver=np.array([p * ux, p * uy, c2 / v2]),
+        dray_parameter_dsource=np.array([-ux * dp_dx, -uy * dp_dx, -dp_ddz + g * dp_dv1]),
+        dray_parameter_dreceiver=np.array([ux * dp_dx, uy * dp_dx, dp_ddz + g * dp_dv2]),
+        ray_parameter=p,
+        doffset_dray_parameter=r * W / (c1 * c2) if c1 * c2 != 0.0 else np.inf,
     )
 
 
@@ -313,7 +901,7 @@ def compute_ray_sensitivity(
         return _empty_sensitivity(False, "The solved ray parameter is not finite.")
     outgoing = _outgoing_wave(segments, interactions)
     if outgoing is not None:
-        velocity, direction = outgoing
+        velocity, direction, gradient = outgoing
         last = legs[-1]
         legs.append(PathLeg(
             # The next layer for a transmission, the same one for a reflection.
@@ -323,9 +911,15 @@ def compute_ray_sensitivity(
             z_end=float(np.nextafter(last.z_end, direction * np.inf)),
             thickness=0.0,
             velocity=velocity,
+            end_velocity=velocity,
+            gradient=gradient,
         ))
 
     p = float(ray_parameter)
+    if model.has_gradients:
+        if len(legs) == 1 and legs[0].gradient != 0.0:
+            return _arc_sensitivity(model, source, receiver, legs[0].phase, legs[0].layer_index)
+        return _gradient_ray_sensitivity(model, source, receiver, legs, p, q)
     h = np.array([leg.thickness for leg in legs], dtype=np.float64)
     v = np.array([leg.velocity for leg in legs], dtype=np.float64)
     if q is not None and np.isfinite(q):
@@ -351,6 +945,12 @@ def compute_ray_sensitivity(
     )
     vs_indices, dtime_dvs, dparameter_dvs = _group_layer_derivatives(
         layer_indices, phases != "P", dtime_dvelocity, dparameter_dvelocity
+    )
+    # A small gradient changes the velocity of a leg by its lever, the depth
+    # of the leg midpoint below the top of its layer, times the gradient.
+    lever = np.array([0.5 * (leg.z_start + leg.z_end) for leg in legs]) - model.depths[layer_indices]
+    gradient_fields = _gradient_fields(
+        layer_indices, phases, lever * dtime_dvelocity, lever * dparameter_dvelocity
     )
 
     interface_indices: list[int] = []
@@ -399,6 +999,7 @@ def compute_ray_sensitivity(
         dray_parameter_dreceiver=dparameter_receiver,
         ray_parameter=p,
         doffset_dray_parameter=x_p,
+        **gradient_fields,
     )
 
 
@@ -410,6 +1011,9 @@ def compute_head_wave_sensitivity(
     interface_index: int,
     glide_layer: int,
     side_layer: int,
+    glide_velocity: float | None = None,
+    above: bool | None = None,
+    between: bool = False,
 ) -> RaySensitivity:
     r"""Differentiate one head wave at fixed horizontal offset.
 
@@ -430,17 +1034,39 @@ def compute_head_wave_sensitivity(
 
     where :math:`L` is the length of the path along the interface.  An
     endpoint on the interface takes its depth derivative from *side_layer*,
-    the layer on the side of the endpoints, where the head wave exists.
+    the layer on the side of the endpoints, where the head wave exists.  Legs
+    in layers with a velocity gradient use the integrals of
+    :func:`_leg_integrals` at :math:`p = 1/v_n`.
+
+    In a model with velocity gradients, *glide_velocity* is the velocity
+    :math:`v_n` of the wave at the interface and *above* whether the
+    endpoints lie above it (see :func:`~laytracer.turning.interface_waves`);
+    by default, the wave runs beyond the interface at the velocity of
+    *glide_layer*.  :math:`v_n` is the velocity line of *glide_layer* at the
+    interface, so its derivatives follow from those of that line.  A layer
+    on the side of the endpoints can carry the wave, at the largest velocity
+    of its legs; its legs and the wave then share its derivatives.  At an
+    interface without a velocity jump, the wave runs in the layer beyond
+    it, and the derivatives with respect to the two velocity lines at the
+    interface are one-sided.  With *between*, the interface lies between the
+    endpoints, and each leg ends in the layer on its own side.
     """
     source = np.asarray(source, dtype=np.float64)
     receiver = np.asarray(receiver, dtype=np.float64)
     phase = normalize_phase(source_phase)
     velocities = model.vp if phase == "P" else model.vs
-    v_n = float(velocities[glide_layer])
+    v_n = float(velocities[glide_layer]) if glide_velocity is None else float(glide_velocity)
     p = 1.0 / v_n
     depth = float(model.depths[interface_index])
     # +1 if the endpoints are above the interface, -1 if they are below it.
-    side = 1.0 if glide_layer == interface_index else -1.0
+    if above is None:
+        side = 1.0 if glide_layer == interface_index else -1.0
+    else:
+        side = 1.0 if above else -1.0
+    side_source = side_receiver = side
+    if between:
+        side_source = 1.0 if source[2] < depth else -1.0
+        side_receiver = -side_source
 
     def _legs(z_start, z_end):
         segment = {"start_z": z_start, "end_z": z_end, "phase": phase}
@@ -451,44 +1077,115 @@ def compute_head_wave_sensitivity(
     legs = source_legs + receiver_legs
     h = np.array([leg.thickness for leg in legs], dtype=np.float64)
     v = np.array([leg.velocity for leg in legs], dtype=np.float64)
-    c = np.sqrt((v_n - v) * (v_n + v)) / v_n
 
     delta = receiver - source
     horizontal = float(np.hypot(delta[0], delta[1]))
-    glide_length = max(horizontal - float(np.sum(h * p * v / c)), 0.0)
-
     layer_indices = np.array([leg.layer_index for leg in legs] + [glide_layer], dtype=np.int64)
     phases = np.array([leg.phase for leg in legs] + [phase])
-    dtime_dvelocity = np.append(-h / (v**2 * c), -glide_length / v_n**2)
-    dparameter_dvelocity = np.append(np.zeros(len(legs)), -1.0 / v_n**2)
+    # Lever of a gradient change: the depth of the leg midpoint, or of the
+    # interface for the layer that carries the head wave, below the layer top.
+    lever = np.append(
+        [0.5 * (leg.z_start + leg.z_end) for leg in legs], depth
+    ) - model.depths[layer_indices]
+
+    if model.has_gradients:
+        g = np.array([leg.gradient for leg in legs], dtype=np.float64)
+        va, vb, z_top = _leg_tops(legs)
+        # A leg in the layer that carries the wave reaches v_n at the interface.
+        ca = np.sqrt(np.maximum((v_n - va) * (v_n + va), 0.0)) / v_n
+        cb = np.sqrt(np.maximum((v_n - vb) * (v_n + vb), 0.0)) / v_n
+        glide_length = max(
+            horizontal - float(np.sum(h * (va + vb) / (v_n * (ca + cb)))), 0.0
+        )
+        with np.errstate(divide="ignore", invalid="ignore"):
+            J0, _, J1, _ = _leg_integrals(h, va, vb, g, p, ca, cb)
+        dtime_dvelocity = np.append(-J0, -glide_length / v_n**2)
+        dparameter_dvelocity = np.append(np.zeros(len(legs)), -1.0 / v_n**2)
+        dtime_dgradient = np.append(
+            -(z_top - model.depths[layer_indices[:-1]]) * J0 - J1,
+            -lever[-1] * glide_length / v_n**2,
+        )
+        down = np.array([leg.direction > 0.0 for leg in legs], dtype=bool)
+        v_end_legs = np.array([leg.end_velocity for leg in legs], dtype=np.float64)
+        c_start, c_end = np.where(down, ca, cb), np.where(down, cb, ca)
+        eta_start, eta_end_legs = c_start / v, c_end / v_end_legs
+    else:
+        c = np.sqrt((v_n - v) * (v_n + v)) / v_n
+        glide_length = max(horizontal - float(np.sum(h * p * v / c)), 0.0)
+        dtime_dvelocity = np.append(-h / (v**2 * c), -glide_length / v_n**2)
+        dparameter_dvelocity = np.append(np.zeros(len(legs)), -1.0 / v_n**2)
+        dtime_dgradient = lever * dtime_dvelocity
     vp_indices, dtime_dvp, dparameter_dvp = _group_layer_derivatives(
         layer_indices, phases == "P", dtime_dvelocity, dparameter_dvelocity
     )
     vs_indices, dtime_dvs, dparameter_dvs = _group_layer_derivatives(
         layer_indices, phases != "P", dtime_dvelocity, dparameter_dvelocity
     )
+    gradient_fields = _gradient_fields(
+        layer_indices, phases, dtime_dgradient, lever * dparameter_dvelocity
+    )
 
     # The legs of both endpoints end in the layer next to the interface.
     v_end = float(velocities[side_layer])
-    eta_end = float(np.sqrt((v_n - v_end) * (v_n + v_end))) / (v_n * v_end)
-    # Each endpoint has its own path to the interface.
-    dtime_by_row = {interface_index: 2.0 * side * eta_end}
-    eta = c / v
-    for path, path_eta in ((source_legs, eta[:len(source_legs)]),
-                           (receiver_legs, eta[len(source_legs):])):
-        for row, thickness_coeff in _interface_coefficients(path).items():
-            dtime_by_row[row] = dtime_by_row.get(row, 0.0) + float(
-                np.sum(thickness_coeff * path_eta)
+    if model.has_gradients:
+        side_gradients = model.gradient(phase)
+        if side_gradients is not None:
+            v_end += float(side_gradients[side_layer]) * (
+                depth - float(model.depths[side_layer])
             )
+    eta_end = float(np.sqrt(max((v_n - v_end) * (v_n + v_end), 0.0))) / (v_n * v_end)
+    # Each endpoint has its own path to the interface.
+    if model.has_gradients:
+        sign = np.where(down, 1.0, -1.0)
+        rows, dtime_rows, _ = _interface_terms(
+            model, legs, sign * eta_start, sign * eta_end_legs,
+            sign * eta_start, sign * eta_end_legs, -J0, -J0, starts=(0, len(source_legs)),
+        )
+        dtime_by_row = dict(zip(rows, dtime_rows))
+        eta_interface = (eta_end, eta_end)
+        if between:
+            eta_interface = (eta_end_legs[len(source_legs) - 1], eta_start[len(source_legs)])
+        # The head interface: both legs reach it, and it moves the velocity
+        # line of the layer below it.  A wave in the layer above it runs at
+        # the velocity of that layer at the interface: v_n grows with the
+        # depth of the interface and falls with the depth of the layer top.
+        glide_gradients = model.gradient(phase)
+        glide_gradient = 0.0
+        if glide_layer < interface_index and glide_gradients is not None:
+            glide_gradient = float(glide_gradients[glide_layer])
+        dtime_glide = glide_length * glide_gradient / v_n**2
+        dtime_by_row[interface_index] = (
+            dtime_by_row.get(interface_index, 0.0) - dtime_glide
+            + float(side_source * eta_interface[0] + side_receiver * eta_interface[1])
+        )
+        dparameter_by_row = {interface_index: -glide_gradient / v_n**2}
+        # The first row is no interface.  No leg gives the row of the layer top
+        # if the wave runs beyond the interface, or if both endpoints are on it.
+        if glide_gradient != 0.0 and glide_layer >= 1:
+            dtime_by_row[glide_layer] = dtime_by_row.get(glide_layer, 0.0) + dtime_glide
+            dparameter_by_row[glide_layer] = glide_gradient / v_n**2
+        source_eta = eta_start[0] if source_legs else eta_end
+        receiver_eta = eta_end_legs[-1] if receiver_legs else eta_end
+    else:
+        dtime_by_row = {interface_index: 2.0 * side * eta_end}
+        eta = c / v
+        for path, path_eta in ((source_legs, eta[:len(source_legs)]),
+                               (receiver_legs, eta[len(source_legs):])):
+            for row, thickness_coeff in _interface_coefficients(path).items():
+                dtime_by_row[row] = dtime_by_row.get(row, 0.0) + float(
+                    np.sum(thickness_coeff * path_eta)
+                )
+        dparameter_by_row = {}
+        source_eta = c[0] / v[0] if source_legs else eta_end
+        receiver_eta = c[-1] / v[-1] if receiver_legs else eta_end
     interface_indices = sorted(dtime_by_row)
     dtime_interfaces = [dtime_by_row[row] for row in interface_indices]
+    dparameter_interfaces = [dparameter_by_row.get(row, 0.0) for row in interface_indices]
 
     if horizontal > 1e-12:
         ux, uy = delta[0] / horizontal, delta[1] / horizontal
     else:
         ux, uy = 0.0, 0.0
-    source_eta = c[0] / v[0] if source_legs else eta_end
-    receiver_eta = c[-1] / v[-1] if receiver_legs else eta_end
 
     return RaySensitivity(
         vp_layer_indices=vp_indices,
@@ -499,11 +1196,12 @@ def compute_head_wave_sensitivity(
         dray_parameter_dvs=dparameter_dvs,
         interface_indices=np.asarray(interface_indices, dtype=np.int64),
         dtravel_time_dinterface_depths=np.asarray(dtime_interfaces, dtype=np.float64),
-        dray_parameter_dinterface_depths=np.zeros(len(interface_indices)),
-        dtravel_time_dsource=np.array([-p * ux, -p * uy, -side * source_eta]),
-        dtravel_time_dreceiver=np.array([p * ux, p * uy, -side * receiver_eta]),
+        dray_parameter_dinterface_depths=np.asarray(dparameter_interfaces, dtype=np.float64),
+        dtravel_time_dsource=np.array([-p * ux, -p * uy, -side_source * source_eta]),
+        dtravel_time_dreceiver=np.array([p * ux, p * uy, -side_receiver * receiver_eta]),
         dray_parameter_dsource=np.zeros(3),
         dray_parameter_dreceiver=np.zeros(3),
         ray_parameter=p,
         doffset_dray_parameter=np.inf,
+        **gradient_fields,
     )

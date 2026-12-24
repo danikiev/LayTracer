@@ -9,6 +9,7 @@ Model
 .. autosummary::
    LayerStack
    ModelArrays
+   LayerDip
    build_layer_stack
 
 Solver
@@ -22,6 +23,7 @@ Multi-ray
 ~~~~~~~~~
 .. autosummary::
    trace_rays
+   trace_all_direct_rays
    TraceResult
    Interaction
    RayItinerary
@@ -54,7 +56,7 @@ Visualisation
    plot
 """
 
-from .model import LayerStack, ModelArrays, build_layer_stack
+from .model import LayerDip, LayerStack, ModelArrays, build_layer_stack
 from .solver import (
     RayResult,
     SolveDiagnostics,
@@ -76,7 +78,7 @@ from .amplitude import (
     find_brewster_angles,
     normalize_rt_coefficient,
 )
-from .api import Interaction, RayItinerary, TraceResult, trace_rays
+from .api import Interaction, RayItinerary, TraceResult, trace_all_direct_rays, trace_rays
 from .sensitivity import RaySensitivity
 from .approximation import (
     AnchorSelection,
@@ -97,6 +99,7 @@ __all__ = [
     # model
     "LayerStack",
     "ModelArrays",
+    "LayerDip",
     "build_layer_stack",
     # solver
     "RayResult",
@@ -123,6 +126,7 @@ __all__ = [
     "RayItinerary",
     "RaySensitivity",
     "trace_rays",
+    "trace_all_direct_rays",
     # approximation
     "AnchorSelection",
     "LinearizedRayChange",

@@ -21,6 +21,10 @@ from .model import normalize_phase, q_factor_key, velocity_key
 
 _FLOAT_EPS = np.finfo(float).eps
 
+# Relative tolerance of an offset at a junction, where the rays that turn in
+# the next layer continue a family of rays without an edge.
+_JUNCTION_RTOL = 1e-12
+
 SOLVE_OUTPUTS = frozenset({
     "travel_times",
     "rays",
@@ -33,7 +37,14 @@ SOLVE_OUTPUTS = frozenset({
     "doffset_dray_parameter",
     "endpoint_cosines",
     "wavefront_curvatures",
+    "endpoint_directions",
 })
+
+# Sampling of a curved ray path: at most one degree of ray angle between two
+# points, and one point at this angle (rad) from each endpoint, so that the
+# first and the last chord follow the end tangents within 1e-4 rad.
+_ARC_ANGLE_STEP = math.radians(1.0)
+_ARC_END_ANGLE = 1e-4
 
 
 def _normalize_requested(requested):
@@ -443,14 +454,19 @@ class SolveDiagnostics:
     method : str
         ``"q_newton"`` for the quadratic iteration, ``"q_brentq"`` for
         the safeguarded bracketed fallback, ``"head_wave"`` for the
-        closed-form head wave, which has ``q`` infinite, or ``"none"`` where
-        no ray exists.
+        closed-form head wave, which has ``q`` infinite, ``"arc"`` for the
+        closed-form arc between two endpoints in one layer with a velocity
+        gradient, ``"turning"`` for a ray of the direct wave that turns in
+        another layer, or ``"none"`` where no ray exists.
     iterations : int
         Number of quadratic Newton updates attempted.
     fallback_iterations : int
         Number of bracketed iterations, or zero when no fallback was used.
     initial_q, final_q : float
-        Initial and accepted dimensionless ray parameters.
+        Initial and accepted dimensionless ray parameters.  Both are
+        infinite for a ray that turns in another layer
+        (``method="turning"``), whose largest velocity is :math:`1/p`
+        itself; its ``conditioning`` and ``criticality_margin`` are zero.
     initial_ray_parameter, ray_parameter : float
         Initial and accepted physical horizontal slownesses (s/m).
     signed_offset_residual, absolute_offset_residual : float
@@ -465,8 +481,39 @@ class SolveDiagnostics:
         precision as the margin approaches zero.
     failure_reason : str or None
         Why no ray exists, or *None*.  An S wave does not cross a layer
-        without S velocity, such as a fluid.  The numerical fields are then
-        NaN.  Failed solves of an existing ray raise instead.
+        without S velocity, such as a fluid.  In a model with velocity
+        gradients, a ray of the itinerary does not exist beyond its largest
+        offset, or where the arc between two endpoints in one layer leaves
+        the layer.  The numerical fields are then NaN.  Failed solves of an
+        existing ray raise instead.
+    n_rays : int
+        Number of rays of the itinerary between the two endpoints.  More than
+        one exists only for the direct wave in a model with velocity
+        gradients, where rays that turn in different layers, or on different
+        pieces of one branch, can connect the same endpoints.  The returned
+        ray is the earliest.  Zero where no ray exists.
+    branch_edge_distance : float
+        Offset distance (m) from the ray to the nearest edge of its family
+        of rays, where zero-order ray theory fails.  An edge is a fold,
+        where :math:`\partial X/\partial p = 0` and the rays touch a
+        caustic, or an end of the family where the ray grazes an interface.
+        Here the largest offset :math:`X_\infty` of an itinerary, and the
+        offset at which an arc in one layer turns at the boundary of the
+        layer, count as edges.  For the direct wave, the functions
+        :func:`~laytracer.trace_rays` and
+        :func:`~laytracer.trace_all_direct_rays` know its turning rays and
+        do not count a junction where a turning ray continues the family
+        smoothly, as at :math:`X_\infty` where the ray is horizontal at an
+        endpoint.  Infinite where the family has no edge, as in a model
+        without velocity gradients, and for head waves.  NaN where no ray
+        exists.
+    channel : bool
+        Whether the endpoints of the direct wave lie in a low-velocity
+        channel: one ray parameter turns a ray both above and below them, so
+        that rays with more than one turning point, which are not traced,
+        connect them at some offsets.  Set by :func:`~laytracer.trace_rays`
+        and :func:`~laytracer.trace_all_direct_rays` for the direct wave and
+        for the first arrival.
     """
 
     converged: bool
@@ -482,6 +529,9 @@ class SolveDiagnostics:
     criticality_margin: float
     fallback_iterations: int = 0
     failure_reason: str | None = None
+    n_rays: int = 1
+    branch_edge_distance: float = math.inf
+    channel: bool = False
 
 
 @dataclass
@@ -512,7 +562,8 @@ class RayResult:
         Transformed ray parameter
         :math:`q = p\,v_{\max}/\sqrt{1 - p^2 v_{\max}^2}` of the solved ray.
         Leg cosines evaluated from *q* keep full precision near grazing
-        incidence, where :math:`p\,v_{\max} \to 1`.
+        incidence, where :math:`p\,v_{\max} \to 1`.  Infinite for a ray
+        that turns in another layer.
     doffset_dray_parameter : float or None
         Derivative :math:`X_p = \partial X/\partial p` of the offset with
         respect to the ray parameter (m^2/s), if requested.
@@ -524,9 +575,17 @@ class RayResult:
         requested.  Row 0 is the source and row 1 the receiver; column 0 is
         the curvature in the ray plane and column 1 the curvature across
         it.  At each endpoint the wave comes from the other endpoint.
+    endpoint_directions : numpy.ndarray or None
+        Vertical direction of the ray at the source and at the receiver,
+        shape ``(2,)``, if requested: +1 where the ray moves downward, -1
+        where it moves upward, both in the direction from the source to the
+        receiver, and 0 where it is horizontal.
     failure_reason : str or None
         Why no ray exists, or *None* for a ray.  Where no ray exists, the
         outputs are NaN and the ray path is empty.
+    turning_depth : float or None
+        Depth where the ray turns (m), or *None* for a ray without a turning
+        point.
     """
 
     travel_time: float
@@ -541,26 +600,46 @@ class RayResult:
     doffset_dray_parameter: float | None = None
     endpoint_cosines: np.ndarray | None = None
     wavefront_curvatures: np.ndarray | None = None
+    endpoint_directions: np.ndarray | None = None
     failure_reason: str | None = None
+    turning_depth: float | None = None
+
+
+def _segment_direction(segment: dict) -> float:
+    """Return +1 for a downward segment and -1 for an upward one."""
+    return 1.0 if segment["end_z"] >= segment["start_z"] else -1.0
 
 
 def _outgoing_wave(
     segments: list[dict], interactions: list[dict],
-) -> tuple[float, float] | None:
-    """Return the velocity and the direction of the wave at a receiver on the last interaction.
+) -> tuple[float, float, float] | None:
+    """Return the velocity, direction and gradient at a receiver on the last interaction.
 
     A receiver on the interface of the last interaction has no leg after it,
     but the wave there is the outgoing one.  The direction is +1 downward and
-    -1 upward.  Returns *None* if the path ends with a leg.
+    -1 upward, and the velocity gradient (1/s) is that of the layer of the
+    outgoing wave.  Returns *None* if the path ends with a leg.
     """
     if not interactions or int(interactions[-1]["seg_idx"]) != len(segments) - 1:
         return None
     inter, seg = interactions[-1], segments[-1]
-    going_down = seg["end_z"] >= seg["start_z"]
+    direction = _segment_direction(seg)
     key = velocity_key(inter["out_phase"]).lower()
-    if inter["type"] == "reflection":
-        return float(seg[key][-1 if going_down else 0]), -1.0 if going_down else 1.0
-    return float(inter[f"{key}_beyond"]), 1.0 if going_down else -1.0
+    if inter["type"] != "reflection":
+        gradient = float(inter.get(f"{key}_gradient_beyond", 0.0))
+        return float(inter[f"{key}_beyond"]), direction, gradient
+    layer = -1 if direction > 0.0 else 0
+    top, bottom = float(seg[key][layer]), float(seg.get(f"{key}_bottom", seg[key])[layer])
+    return bottom if direction > 0.0 else top, -direction, (bottom - top) / float(seg["h"][layer])
+
+
+def _endpoint_directions(segments: list[dict], interactions: list[dict]) -> np.ndarray:
+    """Return +1 downward and -1 upward for the ray at the source and at the receiver."""
+    outgoing = _outgoing_wave(segments, interactions)
+    return np.array([
+        _segment_direction(segments[0]),
+        _segment_direction(segments[-1]) if outgoing is None else outgoing[1],
+    ])
 
 
 def _endpoint_velocities(
@@ -575,50 +654,6 @@ def _endpoint_velocities(
     return (
         float(first_seg["v"][0 if first_down else -1]),
         float(last_seg["v"][-1 if last_down else 0]) if outgoing is None else outgoing[0],
-    )
-
-
-def _no_ray(
-    reason: str,
-    ray_path: bool,
-    ray_parameter: bool,
-    tstar: bool,
-    spreading: bool,
-    trans_product: bool,
-    complex_product: bool,
-    diagnostics: bool,
-    doffset: bool,
-    cosines: bool,
-    curvatures: bool,
-) -> RayResult:
-    """Return the result of a path without a ray: NaN outputs and an empty path."""
-    return RayResult(
-        travel_time=np.nan,
-        ray_path=np.empty((0, 2)) if ray_path else None,
-        ray_parameter=np.nan if ray_parameter else None,
-        tstar=np.nan if tstar else None,
-        spreading=np.nan if spreading else None,
-        trans_product=np.nan if trans_product else None,
-        complex_coefficient_product=complex(np.nan, 0.0) if complex_product else None,
-        diagnostics=SolveDiagnostics(
-            converged=False,
-            method="none",
-            iterations=0,
-            initial_q=np.nan,
-            final_q=np.nan,
-            initial_ray_parameter=np.nan,
-            ray_parameter=np.nan,
-            signed_offset_residual=np.nan,
-            absolute_offset_residual=np.nan,
-            conditioning=np.nan,
-            criticality_margin=np.nan,
-            failure_reason=reason,
-        ) if diagnostics else None,
-        q=np.nan,
-        doffset_dray_parameter=np.nan if doffset else None,
-        endpoint_cosines=np.full(2, np.nan) if cosines else None,
-        wavefront_curvatures=np.full((2, 2), np.nan) if curvatures else None,
-        failure_reason=reason,
     )
 
 
@@ -693,6 +728,7 @@ def solve(
     need_doffset_dray_parameter: bool = False,
     need_endpoint_cosines: bool = False,
     need_wavefront_curvatures: bool = False,
+    need_endpoint_directions: bool = False,
 ) -> RayResult:
     r"""Solve the two-point ray tracing problem for an arbitrary path.
 
@@ -702,11 +738,17 @@ def solve(
         Concatenated layer thicknesses for the entire path (m).
     v : numpy.ndarray
         Concatenated phase velocities (Vp or Vs) for the entire path (m/s).
+        In a layer with a velocity gradient, the velocity at its top.
     segments : list of dict
         Metadata for each logical monotonic segment (used for reconstruction).
         Dict keys: 'h', 'v', 'phase', 'start_z', 'end_z'.
         Interface coefficients also use 'vp', 'vs' and 'rho', and t* uses
-        'qp' or 'qs'.
+        'qp' or 'qs'.  Layers with a velocity gradient also need
+        'v_bottom', 'vp_bottom' and 'vs_bottom', the velocities at the
+        bottom of each layer, and 'g', the gradient of the phase velocity
+        (1/s).  A single layer may give 'v_limit', the largest velocity of
+        its model layer (infinite by default), which bounds an arc that
+        turns between the endpoints (see Notes).
     interactions : list of dict
         Metadata for interactions (reflections/refractions) impacting amplitude.
         Dict keys: 'type', 'depth', 'in_phase', 'out_phase', 'seg_idx'.
@@ -714,7 +756,9 @@ def solve(
         'rho_beyond'.  An interaction occurs at the end of the segment
         given by 'seg_idx'.  At a receiver on the interface of the last
         interaction, the spreading and the wavefront outputs use the
-        velocities of the outgoing wave from the same keys.
+        velocities of the outgoing wave from the same keys, and its
+        gradient from 'vp_gradient_beyond' or 'vs_gradient_beyond'
+        (zero by default).
     epicentral_dist : float
         Horizontal source-receiver distance :math:`X_R` (m).
     z_src, z_rcv : float
@@ -724,9 +768,10 @@ def solve(
         Outputs to compute: ``travel_times``, ``rays``, ``ray_parameters``,
         ``tstar``, ``spreading``, ``trans_product``,
         ``complex_coefficient_product``, ``diagnostics``,
-        ``doffset_dray_parameter``, ``endpoint_cosines`` and
-        ``wavefront_curvatures``.  The set must include ``travel_times``.
-        When given, it overrides the boolean flags below.
+        ``doffset_dray_parameter``, ``endpoint_cosines``,
+        ``wavefront_curvatures`` and ``endpoint_directions``.  The set must
+        include ``travel_times``.  When given, it overrides the boolean
+        flags below.
     return_ray_path : bool
         Return the ray path.
     need_ray_parameter : bool
@@ -763,6 +808,9 @@ def solve(
     need_wavefront_curvatures : bool
         Return the principal curvatures of the wavefront at the source and
         at the receiver (see Notes).
+    need_endpoint_directions : bool
+        Return the vertical direction of the ray at the source and at the
+        receiver: +1 downward, -1 upward, 0 horizontal.
 
     Returns
     -------
@@ -775,14 +823,24 @@ def solve(
     ------
     ValueError
         If *requested* or *transcoef_method* is invalid, if *epicentral_dist*
-        is negative or NaN, or if Q values or densities required by a
-        requested output are missing or invalid.
+        is negative or NaN, if Q values or densities required by a requested
+        output are missing or invalid, or if a velocity gradient makes the
+        velocity zero or negative on the path.
     RuntimeError
         If the root in *q* cannot be bracketed, or if the recomputed offset
         misses the tolerance.
 
     Notes
     -----
+    In a layer with the velocity gradient :math:`g`, the velocity is linear
+    in depth, and each leg has closed forms without division by :math:`g`
+    (see the methodology).  Without a constant layer at the largest velocity
+    of the path, the offset has an upper limit :math:`X_\infty`; beyond it,
+    the ray of the itinerary would turn, and no ray is returned.  Between two
+    endpoints in one gradient layer, the ray is an arc of a circle, which
+    can turn between them.  It must not leave its layer: if it turns, the
+    velocity :math:`1/p` at its turning point must not exceed 'v_limit'.
+
     At an endpoint with the velocity :math:`v_e` and the cosine :math:`c_e`,
     the wavefront of a wave that comes from the other endpoint has the
     principal curvatures
@@ -813,6 +871,7 @@ def solve(
         need_doffset_dray_parameter = "doffset_dray_parameter" in requested
         need_endpoint_cosines = "endpoint_cosines" in requested
         need_wavefront_curvatures = "wavefront_curvatures" in requested
+        need_endpoint_directions = "endpoint_directions" in requested
 
     need_coefficients = need_trans_product or need_complex_coefficient_product
     need_wavefront = (
@@ -820,20 +879,24 @@ def solve(
     )
     if need_coefficients:
         transcoef_method = _normalize_transcoef_method(transcoef_method)
-    if np.any(np.asarray(v) == 0.0):
-        return _no_ray(
-            "No S wave crosses a layer without S velocity, such as a fluid.",
-            ray_path=return_ray_path,
-            ray_parameter=need_ray_parameter,
-            tstar=need_tstar,
-            spreading=need_spreading,
-            trans_product=need_trans_product,
-            complex_product=need_complex_coefficient_product,
-            diagnostics=need_diagnostics,
-            doffset=need_doffset_dray_parameter,
-            cosines=need_endpoint_cosines,
-            curvatures=need_wavefront_curvatures,
-        )
+    needs = _Needs(
+        ray_path=return_ray_path,
+        ray_parameter=need_ray_parameter,
+        tstar=need_tstar,
+        spreading=need_spreading,
+        trans_product=need_trans_product,
+        complex_product=need_complex_coefficient_product,
+        diagnostics=need_diagnostics,
+        doffset=need_doffset_dray_parameter,
+        cosines=need_endpoint_cosines,
+        curvatures=need_wavefront_curvatures,
+        directions=need_endpoint_directions,
+    )
+    if any(
+        np.any((np.asarray(seg["v"]) == 0.0) & (np.asarray(seg.get("g", 0.0)) == 0.0))
+        for seg in segments
+    ):
+        return _no_ray("No S wave crosses a layer without S velocity, such as a fluid.", needs)
     if need_tstar or need_coefficients:
         _validate_dynamic_inputs(
             segments,
@@ -842,7 +905,29 @@ def solve(
             need_coefficients=need_coefficients,
         )
 
+    has_gradient = any(np.any(np.asarray(seg.get("g", 0.0)) != 0.0) for seg in segments)
+    if not has_gradient and "g" in segments[-1]:
+        # A converted wave at a receiver on the last interaction can have one.
+        outgoing = _outgoing_wave(segments, interactions)
+        has_gradient = outgoing is not None and outgoing[2] != 0.0
+    if has_gradient:
+        return _solve_gradient(
+            np.asarray(h, dtype=np.float64),
+            segments,
+            interactions,
+            float(epicentral_dist),
+            float(z_src),
+            float(z_rcv),
+            needs,
+            transcoef_method,
+            tol,
+            max_iter,
+        )
+
     N = len(h)
+    directions_val = (
+        _endpoint_directions(segments, interactions) if need_endpoint_directions else None
+    )
 
     # -- Vertical / zero-offset ray --
     if epicentral_dist < 1e-10:
@@ -944,6 +1029,7 @@ def solve(
             doffset_dray_parameter=dXdp_val if need_doffset_dray_parameter else None,
             endpoint_cosines=cosines_val if need_endpoint_cosines else None,
             wavefront_curvatures=curvatures_val if need_wavefront_curvatures else None,
+            endpoint_directions=directions_val,
         )
 
     # -- Same-layer (direct line) --
@@ -1010,6 +1096,7 @@ def solve(
             doffset_dray_parameter=dXdp_val if need_doffset_dray_parameter else None,
             endpoint_cosines=cosines_val if need_endpoint_cosines else None,
             wavefront_curvatures=curvatures_val if need_wavefront_curvatures else None,
+            endpoint_directions=directions_val,
         )
 
     # -- General multi-layer case --
@@ -1247,7 +1334,634 @@ def solve(
         doffset_dray_parameter=dXdp_val if need_doffset_dray_parameter else None,
         endpoint_cosines=cosines_val if need_endpoint_cosines else None,
         wavefront_curvatures=curvatures_val if need_wavefront_curvatures else None,
+        endpoint_directions=directions_val,
     )
+
+
+# =======================================================================
+#  Layers with a linear velocity gradient
+# =======================================================================
+
+@dataclass(frozen=True)
+class _Needs:
+    """Outputs requested from the gradient solver."""
+
+    ray_path: bool
+    ray_parameter: bool
+    tstar: bool
+    spreading: bool
+    trans_product: bool
+    complex_product: bool
+    diagnostics: bool
+    doffset: bool
+    cosines: bool
+    curvatures: bool
+    directions: bool
+
+
+def _atanh_remainder(d: np.ndarray) -> np.ndarray:
+    r"""Return :math:`\varphi(d) = (\operatorname{atanh} d - d)/d^3` without cancellation.
+
+    For :math:`|d| < 0.1` the series :math:`\sum_k d^{2k}/(2k+3)` is summed up
+    to :math:`d^{14}`; its remainder is below :math:`10^{-17}`.
+    """
+    d = np.asarray(d, dtype=np.float64)
+    small = np.abs(d) < 0.1
+    d2 = np.where(small, d * d, 0.0)
+    series = np.zeros_like(d2)
+    for k in range(7, -1, -1):
+        series = series * d2 + 1.0 / (2 * k + 3)
+    big = np.where(small, 0.5, d)
+    return np.where(small, series, (np.arctanh(big) - big) / big**3)
+
+
+def _gradient_leg_times(
+    h: np.ndarray,
+    va: np.ndarray,
+    vb: np.ndarray,
+    g: np.ndarray,
+    ca: np.ndarray,
+    cb: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
+    r"""Time and intercept time of legs with a linear velocity.
+
+    A leg of thickness :math:`h` runs from the velocity :math:`v_a` at its
+    top to :math:`v_b` at its bottom, with the gradient :math:`g` and the
+    cosines :math:`c_a, c_b` of the ray angle at its ends.  With
+
+    .. math::
+
+       K = \frac{h\,(v_a + v_b)}{v_a^2 c_b + v_b^2 c_a}, \qquad d = g K,
+
+    the time is :math:`T = K \operatorname{atanh}(d)/d = K\,(1 + d^2\varphi(d))`
+    and the intercept time :math:`\tau = T - pX = K\,(c_a c_b + d^2\varphi(d))`,
+    where :math:`\varphi(d) = (\operatorname{atanh} d - d)/d^3`.  This is
+    Equation (A2) of :cite:t:`FangChen2019` without the division by
+    :math:`g`; for :math:`g = 0` it gives :math:`T = h/(v c)` and
+    :math:`\tau = h c / v`.
+    """
+    K = h * (va + vb) / (va * va * cb + vb * vb * ca)
+    d = g * K
+    d2phi = d * d * _atanh_remainder(d)
+    return K * (1.0 + d2phi), K * (ca * cb + d2phi)
+
+
+def _gradient_offset_terms(
+    q: float,
+    h: np.ndarray,
+    la: np.ndarray,
+    lb: np.ndarray,
+    sa: np.ndarray,
+    sb: np.ndarray,
+    order: int = 0,
+):
+    r"""Offset :math:`X(q)` of legs with a linear velocity, and its derivatives.
+
+    With :math:`R = \sqrt{1 + s\,q^2}` and :math:`s = 1 - \lambda^2` at the
+    top (:math:`a`) and the bottom (:math:`b`) of each leg,
+
+    .. math::
+
+       X = \sum \frac{q\,h\,(\lambda_a + \lambda_b)}{R_a + R_b}, \qquad
+       \frac{\mathrm{d}X}{\mathrm{d}q} =
+       \sum \frac{h\,(\lambda_a + \lambda_b)}{R_a R_b\,(R_a + R_b)}.
+
+    Returns :math:`X` for ``order=0``, :math:`\mathrm{d}X/\mathrm{d}q` for
+    ``order=1`` and :math:`\mathrm{d}^2X/\mathrm{d}q^2` for ``order=2``.
+    """
+    ra = np.sqrt(1.0 + sa * q * q)
+    rb = np.sqrt(1.0 + sb * q * q)
+    lam = h * (la + lb)
+    if order == 0:
+        return float(np.sum(q * lam / (ra + rb)))
+    denom = ra * rb * (ra + rb)
+    if order == 1:
+        return float(np.sum(lam / denom))
+    ddenom = q * (
+        sa * rb * (ra + rb) / ra + sb * ra * (ra + rb) / rb + sa * rb + sb * ra
+    )
+    return float(-np.sum(lam * ddenom / denom**2))
+
+
+def _gradient_newton_step(
+    q_i: float,
+    X_target: float,
+    h: np.ndarray,
+    la: np.ndarray,
+    lb: np.ndarray,
+    sa: np.ndarray,
+    sb: np.ndarray,
+) -> tuple[float, float]:
+    """One quadratic Newton step on the offset of legs with gradients.
+
+    The same update as :func:`newton_step`, with the terms of
+    :func:`_gradient_offset_terms`.
+    """
+    terms = (h, la, lb, sa, sb)
+    C = _gradient_offset_terms(q_i, *terms) - X_target
+    B = _gradient_offset_terms(q_i, *terms, order=1)
+    A = 0.5 * _gradient_offset_terms(q_i, *terms, order=2)
+    dq = -C / B if abs(B) > 1e-15 else 0.0
+    disc = B * B - 4.0 * A * C
+    if abs(A) >= 1e-15 and disc >= 0.0:
+        qq = -0.5 * (B + math.sqrt(disc))
+        candidates = [q_i + C / qq, q_i + qq / A]
+        candidates = [q_new for q_new in candidates if q_new > 0.0]
+        if candidates:
+            dq = min(
+                candidates,
+                key=lambda q_new: abs(_gradient_offset_terms(q_new, *terms) - X_target),
+            ) - q_i
+    q_new = q_i + dq
+    if q_new <= 0.0:
+        q_new = q_i * 0.5
+    return q_new, _gradient_offset_terms(q_new, *terms)
+
+
+def _arc_points(
+    x0: float,
+    z0: float,
+    psi0: float,
+    psi1: float,
+    p: float,
+    g: float,
+    at_start: bool,
+    at_end: bool,
+) -> list[list[float]]:
+    r"""Points inside an arc of a ray in a layer with the gradient :math:`g`.
+
+    :math:`\psi` is the angle of the ray from the downward vertical, with
+    :math:`\sin\psi = p\,v` and :math:`\mathrm{d}\psi/\mathrm{d}s = p\,g`.
+    From the point :math:`(x_0, z_0)` at :math:`\psi_0`, the arc reaches
+    :math:`x = x_0 + (\cos\psi_0 - \cos\psi)/(p g)` and
+    :math:`z = z_0 + (\sin\psi - \sin\psi_0)/(p g)`.  The points divide
+    :math:`[\psi_0, \psi_1]` into steps of at most one degree.  With
+    *at_start* or *at_end*, a point at 1e-4 rad from that end is added, so
+    that the chord to the end follows its tangent within 1e-4 rad.  The
+    ends themselves are not returned.
+    """
+    span = psi1 - psi0
+    n_steps = max(1, math.ceil(abs(span) / _ARC_ANGLE_STEP))
+    angles = list(psi0 + span * np.arange(1, n_steps) / n_steps)
+    if abs(span) > 4.0 * _ARC_END_ANGLE:
+        step = math.copysign(_ARC_END_ANGLE, span)
+        if at_start:
+            angles.insert(0, psi0 + step)
+        if at_end:
+            angles.append(psi1 - step)
+    points = []
+    for psi in angles:
+        half = 0.5 * (psi - psi0)
+        mean = 0.5 * (psi + psi0)
+        chord = 2.0 * math.sin(half) / (p * g)
+        points.append([x0 + chord * math.sin(mean), z0 + chord * math.cos(mean)])
+    return points
+
+
+def _no_ray(reason: str, needs: _Needs) -> RayResult:
+    """Return the result of an itinerary without a ray: NaN outputs and an empty path."""
+    diagnostics = SolveDiagnostics(
+        converged=False,
+        method="none",
+        iterations=0,
+        initial_q=np.nan,
+        final_q=np.nan,
+        initial_ray_parameter=np.nan,
+        ray_parameter=np.nan,
+        signed_offset_residual=np.nan,
+        absolute_offset_residual=np.nan,
+        conditioning=np.nan,
+        criticality_margin=np.nan,
+        failure_reason=reason,
+        n_rays=0,
+        branch_edge_distance=np.nan,
+    ) if needs.diagnostics else None
+    return RayResult(
+        travel_time=np.nan,
+        ray_path=np.empty((0, 2)) if needs.ray_path else None,
+        ray_parameter=np.nan if needs.ray_parameter else None,
+        tstar=np.nan if needs.tstar else None,
+        spreading=np.nan if needs.spreading else None,
+        trans_product=np.nan if needs.trans_product else None,
+        complex_coefficient_product=complex(np.nan, 0.0) if needs.complex_product else None,
+        diagnostics=diagnostics,
+        q=np.nan,
+        doffset_dray_parameter=np.nan if needs.doffset else None,
+        endpoint_cosines=np.full(2, np.nan) if needs.cosines else None,
+        wavefront_curvatures=np.full((2, 2), np.nan) if needs.curvatures else None,
+        endpoint_directions=np.full(2, np.nan) if needs.directions else None,
+        failure_reason=reason,
+    )
+
+
+def _segment_arrays(segments: list[dict], key: str) -> np.ndarray:
+    """Concatenate one per-layer array of all segments."""
+    return np.concatenate([np.asarray(seg[key], dtype=np.float64) for seg in segments])
+
+
+def _tstar_factors(segments: list[dict]) -> np.ndarray:
+    """Concatenate the quality factors of the phase of each segment."""
+    return _segment_arrays(
+        [{"q": seg[q_factor_key(seg["phase"])]} for seg in segments], "q"
+    )
+
+
+def _gradient_coefficients(
+    p: float,
+    segments: list[dict],
+    interactions: list[dict],
+    method: str,
+    needs: _Needs,
+    q: float | None,
+    vmax: float | None,
+) -> tuple[float | None, complex | None]:
+    """Interface-coefficient products of a ray with gradient legs."""
+    if not (needs.trans_product or needs.complex_product):
+        return None, None
+    magnitude, product = 1.0, 1.0 + 0.0j
+    for seg_i, seg in enumerate(segments):
+        n_lay = len(seg["h"])
+        going_down = seg["end_z"] >= seg["start_z"]
+        for k in range(n_lay - 1) if going_down else range(n_lay - 1, 0, -1):
+            coeff = _calc_intra_transmission(
+                p, k, k + 1 if going_down else k - 1, seg, method,
+                magnitude=False, q=q, vmax=vmax,
+            )
+            magnitude *= abs(coeff)
+            product *= coeff
+        for inter in interactions:
+            if inter["seg_idx"] == seg_i:
+                coeff = _calc_interaction_coeff(
+                    p, inter, segments, seg_i, method, magnitude=False, q=q, vmax=vmax
+                )
+                magnitude *= abs(coeff)
+                product *= coeff
+    return (
+        float(magnitude) if needs.trans_product else None,
+        complex(product) if needs.complex_product else None,
+    )
+
+
+def _solve_gradient(
+    h: np.ndarray,
+    segments: list[dict],
+    interactions: list[dict],
+    X: float,
+    z_src: float,
+    z_rcv: float,
+    needs: _Needs,
+    transcoef_method: str,
+    tol: float,
+    max_iter: int,
+) -> RayResult:
+    """Solve a ray whose legs include layers with a velocity gradient.
+
+    Called by :func:`solve`; see its Notes.  The legs, in the order of
+    *segments*, run from the velocity 'v' at their top to 'v_bottom' at
+    their bottom.
+    """
+    v_top = _segment_arrays(segments, "v")
+    v_bot = _segment_arrays(segments, "v_bottom")
+    g = _segment_arrays(segments, "g")
+    if not (np.all(v_top > 0.0) and np.all(v_bot > 0.0)):
+        raise ValueError(
+            "A velocity gradient makes the velocity zero or negative on the path of the ray."
+        )
+    if len(h) == 1 and X >= 1e-10 and not interactions:
+        return _solve_arc(segments[0], X, z_src, z_rcv, needs)
+
+    # Indices of the legs at the source and at the receiver, and whether
+    # each endpoint is at the top (a) of its leg.
+    sizes = [len(seg["h"]) for seg in segments]
+    first_down = _segment_direction(segments[0]) > 0.0
+    last_down = _segment_direction(segments[-1]) > 0.0
+    i_src = 0 if first_down else sizes[0] - 1
+    i_rcv = len(h) - 1 if last_down else len(h) - sizes[-1]
+    outgoing = _outgoing_wave(segments, interactions)
+
+    vmax = float(max(np.max(v_top), np.max(v_bot)))
+    la, lb = v_top / vmax, v_bot / vmax
+    sa, sb = (1.0 - la) * (1.0 + la), (1.0 - lb) * (1.0 + lb)
+    terms = (h, la, lb, sa, sb)
+
+    # The offset is bounded unless a constant layer has the largest velocity.
+    flat = (sa == 0.0) & (sb == 0.0)
+    limits = h * (la + lb) / np.where(flat, 1.0, np.sqrt(sa) + np.sqrt(sb))
+    x_inf = np.inf if np.any(flat) else float(np.sum(limits))
+
+    vertical = X < 1e-10
+    if vertical:
+        q, p, vmax = 0.0, 0.0, None
+        diagnostics_fields = dict(
+            method="q_newton", iterations=0, initial_q=0.0, final_q=0.0,
+            initial_ray_parameter=0.0, ray_parameter=0.0, signed_offset_residual=0.0,
+            absolute_offset_residual=0.0, conditioning=1.0, criticality_margin=1.0,
+            # A lone leg belongs to the arcs of its layer (see _solve_arc).
+            branch_edge_distance=(
+                _arc_largest_offset(segments[0]) if len(h) == 1 and not interactions else x_inf
+            ),
+        )
+        ca = cb = np.ones(len(h))
+    else:
+        if X >= x_inf:
+            return _no_ray(
+                f"No ray of this itinerary reaches the offset {X:.9g} m: without a "
+                f"turning point, its largest offset is {x_inf:.9g} m.",
+                needs,
+            )
+
+        # Initial estimate: the better of the near-field slope and the far-field
+        # asymptote X = X_inf - C/q (bounded) or X = m_inf q + b_inf (unbounded).
+        q_near = X / float(np.sum(0.5 * h * (la + lb)))
+        if np.isfinite(x_inf):
+            ends = (sa == 0.0) | (sb == 0.0)
+            other_s = np.where(sa == 0.0, sb, sa)[ends]
+            other_l = np.where(sa == 0.0, lb, la)[ends]
+            q_far = float(np.sum(h[ends] * (other_l + 1.0) / other_s)) / (x_inf - X)
+        else:
+            b_inf = float(np.sum(limits[~flat]))
+            q_far = (X - b_inf) / float(np.sum(h[flat])) if X > b_inf else q_near
+        q = min(
+            (q_near, q_far),
+            key=lambda qq: abs(_gradient_offset_terms(qq, *terms) - X),
+        )
+        q_initial = q
+
+        converged = False
+        iterations = 0
+        for iterations in range(1, max_iter + 1):
+            q, X_new = _gradient_newton_step(q, X, *terms)
+            if not math.isfinite(q) or q <= 0.0 or not math.isfinite(X_new):
+                break
+            if abs(X_new - X) < tol:
+                converged = True
+                break
+
+        method = "q_newton"
+        fallback_iterations = 0
+        if not converged:
+            method = "q_brentq"
+
+            def _signed_residual(qq):
+                return _gradient_offset_terms(qq, *terms) - X
+
+            q_hi = max(1.0, float(q) if math.isfinite(q) and q > 0.0 else 1.0)
+            for _ in range(256):
+                f_hi = _signed_residual(q_hi)
+                if math.isfinite(f_hi) and f_hi >= 0.0:
+                    break
+                q_hi *= 2.0
+            else:
+                if np.isfinite(x_inf):
+                    return _no_ray(
+                        f"No ray of this itinerary reaches the offset {X:.9g} m: it is "
+                        f"within rounding of the largest offset {x_inf:.9g} m.",
+                        needs,
+                    )
+                raise RuntimeError("Could not bracket the transformed ray-parameter root.")
+            if f_hi == 0.0:
+                q = q_hi
+            else:
+                q, fallback_result = opt.brentq(
+                    _signed_residual, 0.0, q_hi, xtol=np.finfo(float).tiny,
+                    rtol=4.0 * _FLOAT_EPS, maxiter=200, full_output=True, disp=False,
+                )
+                fallback_iterations = int(fallback_result.iterations)
+
+        signed_residual = _gradient_offset_terms(q, *terms) - X
+        roundoff_tol = 64.0 * _FLOAT_EPS * max(X, 1.0)
+        if not math.isfinite(signed_residual) or abs(signed_residual) > max(tol, roundoff_tol):
+            raise RuntimeError(
+                "Two-point ray solve did not meet the requested offset tolerance: "
+                f"residual={signed_residual:.6g} m, tolerance={max(tol, roundoff_tol):.6g} m."
+            )
+        root_q = math.sqrt(1.0 + q * q)
+        p = q / (vmax * root_q)
+        ra, rb = np.sqrt(1.0 + sa * q * q), np.sqrt(1.0 + sb * q * q)
+        ca, cb = ra / root_q, rb / root_q
+        diagnostics_fields = dict(
+            method=method, iterations=iterations, initial_q=float(q_initial),
+            final_q=float(q), initial_ray_parameter=float(p_from_q(q_initial, vmax)),
+            ray_parameter=float(p), signed_offset_residual=float(signed_residual),
+            absolute_offset_residual=float(abs(signed_residual)),
+            conditioning=float(abs(q * _gradient_offset_terms(q, *terms, order=1) / X)),
+            criticality_margin=_criticality_margin(float(q)),
+            fallback_iterations=fallback_iterations,
+            branch_edge_distance=x_inf - X,
+        )
+
+    dx = p * h * (v_top + v_bot) / (ca + cb)
+    dt, _ = _gradient_leg_times(h, v_top, v_bot, g, ca, cb)
+    tt = float(np.sum(dt))
+    tstar_val = float(np.sum(dt / _tstar_factors(segments))) if needs.tstar else None
+
+    # Ray path: straight in constant layers, sampled arcs in gradient layers.
+    pts = None
+    if needs.ray_path:
+        pts_list = [[0.0, z_src]]
+        x_cum, k0 = 0.0, 0
+        for seg in segments:
+            n_lay = len(seg["h"])
+            going_down = seg["end_z"] >= seg["start_z"]
+            sign = 1.0 if going_down else -1.0
+            z_cum = seg["start_z"]
+            for k in (range(n_lay) if going_down else range(n_lay - 1, -1, -1)):
+                i = k0 + k
+                if g[i] != 0.0 and p > 0.0:
+                    c_in, v_in = (ca[i], v_top[i]) if going_down else (cb[i], v_bot[i])
+                    c_out, v_out = (cb[i], v_bot[i]) if going_down else (ca[i], v_top[i])
+                    pts_list.extend(_arc_points(
+                        x_cum, z_cum,
+                        math.atan2(p * v_in, sign * c_in), math.atan2(p * v_out, sign * c_out),
+                        p, g[i], at_start=i == i_src, at_end=i == i_rcv,
+                    ))
+                x_cum += dx[i]
+                z_cum += sign * h[i]
+                pts_list.append([x_cum, z_cum])
+            k0 += n_lay
+        pts_list[-1] = [X, z_rcv]
+        pts = np.array(pts_list)
+
+    trans_val, complex_val = _gradient_coefficients(
+        p, segments, interactions, transcoef_method, needs, None if vertical else q, vmax
+    )
+
+    # Spreading and the wavefront at the endpoints.
+    xp_legs = h * (v_top + v_bot) / (ca * cb * (ca + cb))
+    xp = float(np.sum(xp_legs))
+    v_src = v_top[i_src] if first_down else v_bot[i_src]
+    v_rcv = v_bot[i_rcv] if last_down else v_top[i_rcv]
+    c_src = ca[i_src] if first_down else cb[i_src]
+    c_rcv = cb[i_rcv] if last_down else ca[i_rcv]
+    if outgoing is not None:
+        v_rcv = outgoing[0]
+        # Negative for an outgoing wave that is evanescent.
+        square = 1.0 if vertical else (
+            (1.0 + (1.0 - (v_rcv / vmax) ** 2) * q * q) / (1.0 + q * q)
+        )
+        c_rcv = math.sqrt(square) if square >= 0.0 else math.nan
+    spreading_val = None
+    if needs.spreading:
+        spreading_val = xp if vertical else float(np.sqrt(X * xp * c_src * c_rcv / p))
+
+    curvatures_val = None
+    if needs.curvatures:
+        rows = []
+        for i, at_top, v_e in ((i_src, first_down, v_src), (i_rcv, not last_down, v_rcv)):
+            # The wave arrives at the endpoint along its leg from the far end f.
+            v_f, c_f, c_e = (v_bot[i], cb[i], ca[i]) if at_top else (v_top[i], ca[i], cb[i])
+            slope = (v_e - v_f) / h[i]
+            rest = float(np.sum(np.delete(xp_legs, i)))
+            in_plane = (
+                v_e * (c_f + c_e) * (1.0 - p * p * slope * rest * c_f)
+                / (h[i] * (v_f + v_e) + rest * c_f * c_e * (c_f + c_e))
+            )
+            rows.append([in_plane, v_e / xp if vertical else p * v_e / X])
+        if outgoing is not None:
+            _, direction, slope = outgoing
+            rows[1][0] = v_rcv / (c_rcv**2 * xp) - direction * p * p * v_rcv * slope / c_rcv
+        curvatures_val = np.array(rows)
+
+    diagnostics = SolveDiagnostics(converged=True, **diagnostics_fields) if needs.diagnostics else None
+    return RayResult(
+        travel_time=tt,
+        ray_path=pts,
+        ray_parameter=p if needs.ray_parameter else None,
+        tstar=tstar_val,
+        spreading=spreading_val,
+        trans_product=trans_val,
+        complex_coefficient_product=complex_val,
+        diagnostics=diagnostics,
+        q=float(q),
+        doffset_dray_parameter=xp if needs.doffset else None,
+        endpoint_cosines=np.array([c_src, c_rcv]) if needs.cosines else None,
+        wavefront_curvatures=curvatures_val,
+        endpoint_directions=(
+            _endpoint_directions(segments, interactions) if needs.directions else None
+        ),
+    )
+
+
+def _solve_arc(
+    seg: dict,
+    X: float,
+    z_src: float,
+    z_rcv: float,
+    needs: _Needs,
+) -> RayResult:
+    r"""Ray between two endpoints in one layer with a velocity gradient.
+
+    In :math:`v(z) = v_1 + g\,(z - z_1)` the ray is an arc of a circle.
+    With the distance :math:`r = \sqrt{X^2 + \Delta z^2}`,
+    :math:`\Delta z = z_2 - z_1` and
+    :math:`W = \sqrt{v_1 v_2 + g^2 r^2/4}`,
+
+    .. math::
+
+       p = \frac{X}{r W}, \qquad
+       T = \frac{r}{\sqrt{v_1 v_2}}\,\frac{\operatorname{asinh} s}{s}, \quad
+       s = \frac{|g|\,r}{2\sqrt{v_1 v_2}}, \qquad
+       \mathcal{L} = r W,
+
+    and the signed cosines of the ray angle, positive downward, are
+    :math:`c_1 = (g r^2 + 2 v_1 \Delta z)/(2 r W)` and
+    :math:`c_2 = (2 v_2 \Delta z - g r^2)/(2 r W)`.  The arc turns between the
+    endpoints if they have opposite signs.  Then
+    :math:`X_p = r W/(c_1 c_2)` is negative.  The wavefronts are spheres, so
+    both curvatures equal :math:`p\,v_e/X` at each endpoint.
+    """
+    g = float(seg["g"][0])
+    going_down = seg["end_z"] >= seg["start_z"]
+    v_top, v_bot = float(seg["v"][0]), float(seg["v_bottom"][0])
+    v1, v2 = (v_top, v_bot) if going_down else (v_bot, v_top)
+    dz = z_rcv - z_src
+    r = math.hypot(X, dz)
+    root12 = math.sqrt(v1 * v2)
+    W = math.sqrt(v1 * v2 + 0.25 * (g * r) ** 2)
+    p = X / (r * W)
+    s = abs(g) * r / (2.0 * root12)
+    tt = (r / root12) * (math.asinh(s) / s if s > 0.0 else 1.0)
+    c1 = (g * r * r + 2.0 * v1 * dz) / (2.0 * r * W)
+    c2 = (2.0 * v2 * dz - g * r * r) / (2.0 * r * W)
+
+    turns = c1 * c2 < 0.0
+    if turns and X > _arc_largest_offset(seg) * (1.0 + _JUNCTION_RTOL):
+        return _no_ray(
+            "No ray in the layer: the arc between the endpoints turns outside it.", needs
+        )
+
+    # q of the fastest point: the turning point, or the faster endpoint.
+    if turns:
+        q = np.inf
+    else:
+        c_fast = abs(c1) if v1 >= v2 else abs(c2)
+        q = p * max(v1, v2) / c_fast if c_fast > 0.0 else np.inf
+    xp = r * W / (c1 * c2) if c1 * c2 != 0.0 else np.inf
+
+    pts = None
+    if needs.ray_path:
+        pts_list = [[0.0, z_src]]
+        pts_list.extend(_arc_points(
+            0.0, z_src, math.atan2(p * v1, c1), math.atan2(p * v2, c2),
+            p, g, at_start=True, at_end=True,
+        ))
+        pts_list.append([X, z_rcv])
+        pts = np.array(pts_list)
+
+    tstar_val = None
+    if needs.tstar:
+        tstar_val = tt / float(np.asarray(seg[q_factor_key(seg["phase"])])[0])
+
+    diagnostics = SolveDiagnostics(
+        converged=True,
+        method="arc",
+        iterations=0,
+        initial_q=float(q),
+        final_q=float(q),
+        initial_ray_parameter=float(p),
+        ray_parameter=float(p),
+        signed_offset_residual=0.0,
+        absolute_offset_residual=0.0,
+        conditioning=float(abs(p * xp / X) / (1.0 + q * q)) if math.isfinite(q) else 0.0,
+        criticality_margin=_criticality_margin(float(q)),
+        branch_edge_distance=max(_arc_largest_offset(seg) - X, 0.0),
+    ) if needs.diagnostics else None
+
+    return RayResult(
+        travel_time=tt,
+        ray_path=pts,
+        ray_parameter=p if needs.ray_parameter else None,
+        tstar=tstar_val,
+        spreading=r * W if needs.spreading else None,
+        trans_product=1.0 if needs.trans_product else None,
+        complex_coefficient_product=1.0 + 0.0j if needs.complex_product else None,
+        diagnostics=diagnostics,
+        q=float(q),
+        doffset_dray_parameter=xp if needs.doffset else None,
+        endpoint_cosines=np.abs([c1, c2]) if needs.cosines else None,
+        wavefront_curvatures=np.array([[p * v1 / X] * 2, [p * v2 / X] * 2])
+        if needs.curvatures else None,
+        endpoint_directions=np.sign([c1, c2]) if needs.directions else None,
+        turning_depth=z_src + (1.0 / p - v1) / g if turns else None,
+    )
+
+
+def _arc_largest_offset(seg: dict) -> float:
+    r"""Largest offset of the arcs between two endpoints in one gradient layer.
+
+    The arc reaches it when it turns at the velocity :math:`v_l` = 'v_limit'
+    of the boundary of the layer:
+    :math:`(\sqrt{v_l^2 - v_1^2} + \sqrt{v_l^2 - v_2^2})/|g|`, with the
+    velocities :math:`v_1, v_2` at the endpoints.  Infinite where the layer
+    has no boundary on its faster side.
+    """
+    v_limit = float(seg.get("v_limit", np.inf))
+    if not math.isfinite(v_limit):
+        return math.inf
+    v1, v2 = float(seg["v"][0]), float(seg["v_bottom"][0])
+    return (
+        math.sqrt((v_limit - v1) * (v_limit + v1)) + math.sqrt((v_limit - v2) * (v_limit + v2))
+    ) / abs(float(seg["g"][0]))
 
 
 # =======================================================================
@@ -1396,6 +2110,7 @@ def _solve_head_wave(
     need_endpoint_cosines: bool = False,
     need_wavefront_curvatures: bool = False,
     side_velocity: float | None = None,
+    need_endpoint_directions: bool = False,
 ) -> RayResult:
     r"""Trace a head wave in closed form.
 
@@ -1415,20 +2130,28 @@ def _solve_head_wave(
     coefficient products are NaN.  Its front is a cone: :math:`X_p` is
     infinite, the curvature in the ray plane is zero, and the curvature
     across it is :math:`p\,v_e/X`.  The caller checks that the head wave
-    exists (see :func:`_head_wave_times`).
+    exists (see :func:`_head_wave_times`).  A leg layer with a velocity
+    gradient adds the offset and the intercept time of
+    :func:`_gradient_leg_times` at :math:`p = 1/v_n`.
 
     Parameters
     ----------
     segments : list of dict
         The source leg toward the interface and the receiver leg away from
         it, with keys 'h', 'v', 'phase', 'start_z', 'end_z' and, for t*,
-        'qp' or 'qs'.  A leg of zero length is omitted.
+        'qp' or 'qs'.  Legs with velocity gradients also have 'v_bottom'
+        and 'g', as in :func:`solve`.  A leg of zero length is omitted.
     phase : str
         Canonical phase of the head wave.
     glide_velocity : float
-        Velocity :math:`v_n` of the layer beyond the interface (m/s).
+        Velocity :math:`v_n` of the wave along the interface (m/s): the
+        velocity of the layer beyond the interface, or, in a model with
+        velocity gradients, the larger velocity at the interface (see
+        :func:`~laytracer.turning.interface_waves`).  A leg can reach it
+        only at the interface.
     glide_q : float or None
-        Quality factor :math:`Q_n` of that layer, needed for t*.
+        Quality factor :math:`Q_n` of the layer that carries the wave,
+        needed for t*.
     epicentral_dist : float
         Horizontal source-receiver distance :math:`X` (m).
     z_src, z_rcv : float
@@ -1448,6 +2171,9 @@ def _solve_head_wave(
         endpoints (m/s).  An endpoint on the interface has no leg and takes
         its cosine and its velocity from this layer.  Needed for the
         wavefront outputs.
+    need_endpoint_directions : bool
+        Return the vertical direction of the ray at the endpoints, as in
+        :func:`solve`; 0 at an endpoint on the interface.
 
     Returns
     -------
@@ -1469,22 +2195,46 @@ def _solve_head_wave(
     # Velocities at the source and at the receiver; an endpoint without a leg
     # is on the interface.
     v_ends = [side_velocity, side_velocity]
+    directions = [0.0, 0.0]
     for seg in segments:
         going_down = seg["end_z"] >= seg["start_z"]
         order = slice(None) if going_down else slice(None, None, -1)
         seg_h = np.asarray(seg["h"], dtype=np.float64)[order]
         seg_v = np.asarray(seg["v"], dtype=np.float64)[order]
-        if seg["end_z"] == interface_depth:
-            v_ends[0] = float(seg_v[0])
+        gradient = "g" in seg and np.any(np.asarray(seg["g"]) != 0.0)
+        if gradient:
+            # Velocities where the ray enters and leaves each leg layer.
+            seg_vb = np.asarray(seg["v_bottom"], dtype=np.float64)[order]
+            v_in, v_out = (seg_v, seg_vb) if going_down else (seg_vb, seg_v)
         else:
-            v_ends[1] = float(seg_v[-1])
-        root = np.sqrt((v_n - seg_v) * (v_n + seg_v))
-        dx = seg_h * seg_v / root
-        tt += float(np.sum(seg_h * root / (seg_v * v_n)))
+            v_in = v_out = seg_v
+        if seg["end_z"] == interface_depth:
+            v_ends[0] = float(v_in[0])
+            directions[0] = 1.0 if going_down else -1.0
+        else:
+            v_ends[1] = float(v_out[-1])
+            directions[1] = 1.0 if going_down else -1.0
+        if gradient:
+            seg_g = np.asarray(seg["g"], dtype=np.float64)[order]
+            c_in = np.sqrt((v_n - v_in) * (v_n + v_in)) / v_n
+            c_out = np.sqrt((v_n - v_out) * (v_n + v_out)) / v_n
+            dx = seg_h * (v_in + v_out) / (v_n * (c_in + c_out))
+            if going_down:
+                dt, dtau = _gradient_leg_times(seg_h, v_in, v_out, seg_g, c_in, c_out)
+            else:
+                dt, dtau = _gradient_leg_times(seg_h, v_out, v_in, seg_g, c_out, c_in)
+            tt += float(np.sum(dtau))
+        else:
+            root = np.sqrt((v_n - seg_v) * (v_n + seg_v))
+            dx = seg_h * seg_v / root
+            tt += float(np.sum(seg_h * root / (seg_v * v_n)))
         x_legs += float(np.sum(dx))
         if need_tstar:
             seg_q = np.asarray(seg[q_factor_key(seg["phase"])], dtype=np.float64)[order]
-            tstar_val += float(np.sum(seg_h * v_n / (seg_v * root * seg_q)))
+            if gradient:
+                tstar_val += float(np.sum(dt / seg_q))
+            else:
+                tstar_val += float(np.sum(seg_h * v_n / (seg_v * root * seg_q)))
         if return_ray_path:
             step_z = seg_h if going_down else -seg_h
             z = seg["start_z"] + np.cumsum(step_z)
@@ -1497,7 +2247,20 @@ def _solve_head_wave(
                 remaining = np.cumsum(dx[::-1])[::-1]
                 x = epicentral_dist - np.append(remaining[1:], 0.0)
                 pts_list.append([epicentral_dist - remaining[0], interface_depth])
-            pts_list.extend(np.column_stack((x, z)).tolist())
+            if gradient:
+                sign = 1.0 if going_down else -1.0
+                x_start = np.append(pts_list[-1][0], x[:-1])
+                z_start = np.append(seg["start_z"], z[:-1])
+                for k in range(len(seg_h)):
+                    pts_list.extend(_arc_points(
+                        x_start[k], z_start[k],
+                        math.atan2(v_in[k] / v_n, sign * c_in[k]),
+                        math.atan2(v_out[k] / v_n, sign * c_out[k]),
+                        1.0 / v_n, seg_g[k], at_start=False, at_end=False,
+                    ) if seg_g[k] != 0.0 else [])
+                    pts_list.append([x[k], z[k]])
+            else:
+                pts_list.extend(np.column_stack((x, z)).tolist())
 
     glide_length = max(epicentral_dist - x_legs, 0.0)
     if need_tstar:
@@ -1547,6 +2310,7 @@ def _solve_head_wave(
         doffset_dray_parameter=np.inf if need_doffset_dray_parameter else None,
         endpoint_cosines=cosines_val if need_endpoint_cosines else None,
         wavefront_curvatures=curvatures_val if need_wavefront_curvatures else None,
+        endpoint_directions=np.array(directions) if need_endpoint_directions else None,
     )
 
 
@@ -1603,6 +2367,9 @@ def _coefficient_products(
     vmax = None
     if q is not None:
         vmax = max(float(np.max(seg["v"])) for seg in segments if len(seg["v"]))
+        bottoms = [seg["v_bottom"] for seg in segments if len(seg.get("v_bottom", ()))]
+        if bottoms:
+            vmax = max(vmax, max(float(np.max(v)) for v in bottoms))
     magnitude_product = 1.0
     complex_product = 1.0 + 0.0j
 
@@ -1651,7 +2418,11 @@ def _calc_interaction_coeff(
     
     # Index of the layer touching the interface
     idx_in = -1 if going_down else 0
-    
+    if going_down and "vp_bottom" in seg_in:
+        # A layer with a velocity gradient meets the interface with its bottom.
+        vp_in_arr = seg_in["vp_bottom"]
+        vs_in_arr = seg_in["vs_bottom"]
+
     vp1 = float(vp_in_arr[idx_in])
     vs1 = float(vs_in_arr[idx_in])
     rho1 = float(rho_in_arr[idx_in]) if rho_in_arr is not None else 0.0
@@ -1713,10 +2484,18 @@ def _calc_intra_transmission(
     vp1 = float(seg["vp"][k_curr])
     vs1 = float(seg["vs"][k_curr])
     rho1 = float(seg["rho"][k_curr])
-    
+
     vp2 = float(seg["vp"][k_next])
     vs2 = float(seg["vs"][k_next])
     rho2 = float(seg["rho"][k_next])
+
+    if "vp_bottom" in seg:
+        # With velocity gradients, the upper layer meets the interface with
+        # its bottom velocities and the lower layer with its top velocities.
+        if k_next > k_curr:
+            vp1, vs1 = float(seg["vp_bottom"][k_curr]), float(seg["vs_bottom"][k_curr])
+        else:
+            vp2, vs2 = float(seg["vp_bottom"][k_next]), float(seg["vs_bottom"][k_next])
     
     ph = normalize_phase(seg["phase"])
     if ph == "SH":

@@ -1,15 +1,19 @@
 r"""
 Standalone visualisation helpers for LayTracer.
 
-Provides matplotlib-based 2-D plots and a Plotly-based 3-D ray viewer.
+Provides matplotlib-based 2-D plots, a Plotly-based 3-D ray viewer and an
+interactive HTML ray explorer.
 """
 
 from __future__ import annotations
 
-from typing import Sequence
+from typing import Mapping, Sequence
 
 import numpy as np
 import pandas as pd
+
+from ._explorer import RayExplorer
+from .model import LayerDip
 
 
 def coefficient_panels(
@@ -265,6 +269,9 @@ def velocity_profile(
 ):
     r"""Plot a 1-D model parameter-depth step profile.
 
+    With a ``dVp_dz`` or ``dVs_dz`` column, the velocity changes linearly
+    within each layer.
+
     Parameters
     ----------
     vel_df : pandas.DataFrame
@@ -293,6 +300,8 @@ def velocity_profile(
 
     depths = vel_df["Depth"].values
     vals = vel_df[param].values
+    gradient_column = f"d{param}_dz"
+    grads = vel_df[gradient_column].values if gradient_column in vel_df.columns else None
     n = len(depths)
     
     scale = 1000.0 if unit.lower() == "km" else 1.0
@@ -318,7 +327,10 @@ def velocity_profile(
                 z_bot = z_def
 
         z_plot.extend([z_top, z_bot])
-        v_plot.extend([vals[i], vals[i]])
+        if grads is None:
+            v_plot.extend([vals[i], vals[i]])
+        else:
+            v_plot.extend([vals[i], vals[i] + grads[i] * (z_bot - z_top) * scale])
 
     ax.plot(v_plot, z_plot, color=color, label=label, **kwargs)
     
@@ -352,6 +364,10 @@ def velocity_profile(
     return ax
 
 
+# Number of colour bands of a layer with a velocity gradient in rays_2d().
+_GRADIENT_BANDS = 32
+
+
 def rays_2d(
     vel_df: pd.DataFrame,
     rays: Sequence[np.ndarray],
@@ -372,6 +388,7 @@ def rays_2d(
     model_alpha: float = 1.0,    
     equal_scale: bool = True,
     colorbar_orientation: str = "vertical",
+    dip: LayerDip | None = None,
     **kwargs,
 ):
     r"""Plot ray paths over a 2-D layered velocity cross-section.
@@ -407,7 +424,9 @@ def rays_2d(
         model. Only applies if *plot_model* is True.
     discrete_colorbar : bool
         If *True* (default *False*), quantize the colormap to the
-        unique velocity values in the model.
+        unique velocity values in the model.  No effect for a model with
+        a ``dVp_dz`` or ``dVs_dz`` column: its layers are drawn as thin
+        bands on a continuous colour scale.
     layer_colors : sequence of colors, optional
         Custom colors, one for each unique velocity of the model in
         ascending order of the velocity, not of the depth. If omitted,
@@ -419,6 +438,11 @@ def rays_2d(
         using ``ax.set_aspect('equal')``.
     colorbar_orientation : str
         ``'vertical'`` (default) or ``'horizontal'``.
+    dip : LayerDip, optional
+        Common dip of the interfaces, as given to
+        :func:`laytracer.trace_rays`.  The model is drawn where the dipping
+        layers cut the vertical x-z plane through the origin of the dip.
+        *None*, the default, draws horizontal layers.
 
     Returns
     -------
@@ -426,6 +450,7 @@ def rays_2d(
     """
     import matplotlib.pyplot as plt
     from matplotlib.cm import ScalarMappable
+    from matplotlib.collections import LineCollection
     from matplotlib.colors import Normalize, BoundaryNorm, ListedColormap
 
     if ax is None:
@@ -433,10 +458,16 @@ def rays_2d(
 
     depths = vel_df["Depth"].values
     vels = vel_df[vel_type].values
+    gradient_column = f"d{vel_type}_dz"
+    grads = vel_df[gradient_column].values if gradient_column in vel_df.columns else None
+    if grads is not None and not np.any(grads != 0.0):
+        grads = None
     n = len(depths)
-    
+
     scale = 1000.0 if unit.lower() == "km" else 1.0
     rays = [ray for ray in rays if len(ray)]
+    # Depth of a dipping interface at x_lo and x_hi below its depth at the origin.
+    rise = None
 
     # Determine x-range from rays (only if we need to plot model or set limits)
     if plot_model:
@@ -453,8 +484,75 @@ def rays_2d(
             x_lo = min(x_lo, min(xlim))
             x_hi = max(x_hi, max(xlim))
 
+        # Determine the deepest point across all rays, sources, and receivers
+        # so the half-space layer rectangle always covers the visible area.
+        z_max_data = 0.0
+        if rays:
+            all_z = np.concatenate(
+                [(r[:, -1] if r.shape[1] == 2 else r[:, 2]) / scale for r in rays]
+            )
+            z_max_data = max(z_max_data, float(all_z.max()))
+        if sources is not None:
+            z_max_data = max(z_max_data, float(np.atleast_2d(sources)[:, -1].max() / scale))
+        if receivers is not None:
+            z_max_data = max(z_max_data, float(np.atleast_2d(receivers)[:, -1].max() / scale))
+
+        layer_bounds = [depths[0] / scale]
+        for i in range(n):
+            z_top = depths[i] / scale
+            
+            
+            if i + 1 < n:
+                z_bot = depths[i + 1] / scale
+            else:
+                # Last layer (half-space) extension
+                span = (depths[-1] - depths[0]) / scale
+                if span == 0:
+                    span = 1000.0 / scale
+                
+                z_def = z_top + span * 0.3
+                # Extend to cover the deepest data point (with 10 % padding)
+                z_def = max(z_def, z_max_data * 1.1)
+                if ylim:
+                    z_bot = max(z_def, float(max(ylim)))
+                else:
+                    z_bot = z_def
+            layer_bounds.append(z_bot)
+
+        if dip is not None:
+            # Parallel dipping bounds: the first and the last layer cover the
+            # view at both ends of the section.
+            rise = dip.vertical_depth(
+                0.0, np.array([x_lo, x_hi]) * scale, dip.origin[1]
+            ) / scale
+            heights = [(r[:, -1] if r.shape[1] == 2 else r[:, 2]) for r in rays if len(r)]
+            heights += [np.atleast_2d(p)[:, -1] for p in (sources, receivers) if p is not None]
+            z_min_data = min([0.0] + [float(np.min(z)) / scale for z in heights])
+            if ylim:
+                z_min_data = min(z_min_data, float(min(ylim)))
+            layer_bounds[0] = min(layer_bounds[0], z_min_data - float(np.max(rise)))
+            # The default view reaches 10 % below the deepest point of the last interface.
+            z_bottom = max(
+                layer_bounds[-1], 1.1 * (depths[-1] / scale + max(float(np.max(rise)), 0.0))
+            )
+            layer_bounds[-1] = z_bottom + max(-float(np.min(rise)), 0.0)
+
+        cell_vels = np.asarray(vels)
+        if grads is not None:
+            # A layer with a gradient is drawn as thin bands, each coloured by
+            # the velocity at its mid-depth.
+            bounds, cell_list = [layer_bounds[0]], []
+            for i in range(n):
+                n_bands = _GRADIENT_BANDS if grads[i] != 0.0 else 1
+                edges = np.linspace(layer_bounds[i], layer_bounds[i + 1], n_bands + 1)
+                mids = 0.5 * (edges[:-1] + edges[1:])
+                cell_list.extend(vels[i] + grads[i] * (mids * scale - depths[i]))
+                bounds.extend(edges[1:])
+            layer_bounds, cell_vels = bounds, np.asarray(cell_list)
+            discrete_colorbar = False
+
         # Layer rectangles
-        unique_vels = np.sort(np.unique(vels))
+        unique_vels = np.sort(np.unique(cell_vels))
         vmin, vmax = unique_vels[0], unique_vels[-1]
         layer_cmap = None
         if layer_colors is not None:
@@ -489,63 +587,40 @@ def rays_2d(
             else:
                 norm = Normalize(vmin=vmin, vmax=vmax)
 
-        # Determine the deepest point across all rays, sources, and receivers
-        # so the half-space layer rectangle always covers the visible area.
-        z_max_data = 0.0
-        if rays:
-            all_z = np.concatenate(
-                [(r[:, -1] if r.shape[1] == 2 else r[:, 2]) / scale for r in rays]
-            )
-            z_max_data = max(z_max_data, float(all_z.max()))
-        if sources is not None:
-            z_max_data = max(z_max_data, float(np.atleast_2d(sources)[:, -1].max() / scale))
-        if receivers is not None:
-            z_max_data = max(z_max_data, float(np.atleast_2d(receivers)[:, -1].max() / scale))
-
-        colors_list = []
-        layer_bounds = [depths[0] / scale]
-        for i in range(n):
-            z_top = depths[i] / scale
-            
-            
-            if i + 1 < n:
-                z_bot = depths[i + 1] / scale
-            else:
-                # Last layer (half-space) extension
-                span = (depths[-1] - depths[0]) / scale
-                if span == 0:
-                    span = 1000.0 / scale
-                
-                z_def = z_top + span * 0.3
-                # Extend to cover the deepest data point (with 10 % padding)
-                z_def = max(z_def, z_max_data * 1.1)
-                if ylim:
-                    z_bot = max(z_def, float(max(ylim)))
-                else:
-                    z_bot = z_def
-            
-            # Use the norm to map velocity to color
-            colors_list.append(cmap(norm(vels[i])))
-            layer_bounds.append(z_bot)
+        # Use the norm to map velocity to color
+        colors_list = [cmap(norm(value)) for value in cell_vels]
 
         # Use a QuadMesh so the layered background remains a collection for
         # callers that inspect it, while avoiding PatchCollection's native
         # path-transform failure in some Windows Matplotlib builds.  The
-        # nonuniform y grid preserves the physical layer thicknesses.
+        # nonuniform y grid preserves the physical layer thicknesses.  Dipping
+        # layers are parallelograms of the same grid.
+        grid_x, grid_z = [x_lo, x_hi], layer_bounds
+        if rise is not None:
+            grid_z = np.asarray(layer_bounds)[:, None] + rise[None, :]
+            grid_x = np.broadcast_to([x_lo, x_hi], grid_z.shape)
         pc = ax.pcolormesh(
-            [x_lo, x_hi],
-            layer_bounds,
-            np.asarray(vels).reshape(-1, 1),
+            grid_x,
+            grid_z,
+            cell_vels.reshape(-1, 1),
             cmap=cmap,
             norm=norm,
             alpha=model_alpha,
-            edgecolors="grey",
+            edgecolors="grey" if grads is None else "none",
             linewidth=0.5,
             shading="flat",
         )
         # Resolve colors immediately: this preserves the established
         # ``get_facecolors`` behavior for custom layer colors before drawing.
         pc.set_facecolor(colors_list)
+        if grads is not None and rise is not None:
+            ax.add_collection(LineCollection(
+                [[(x_lo, depth + rise[0]), (x_hi, depth + rise[1])]
+                 for depth in depths[1:] / scale],
+                colors="grey", linewidths=0.5,
+            ))
+        elif grads is not None:
+            ax.hlines(depths / scale, x_lo, x_hi, colors="grey", linewidth=0.5)
         
         if add_colorbar:
             from mpl_toolkits.axes_grid1 import make_axes_locatable
@@ -600,6 +675,8 @@ def rays_2d(
         # Default depth range: from 0, or from what lies above it, to the bottom
         # Find max depth of model or rays
         z_max_model = depths[-1] / scale
+        if rise is not None:
+            z_max_model += max(float(np.max(rise)), 0.0)
         if rays:
              all_z = np.concatenate([(r[:, -1] if r.shape[1] == 2 else r[:, 2]) / scale for r in rays])
              z_max_rays = all_z.max()
@@ -629,6 +706,7 @@ def rays_3d(
     receivers: np.ndarray | None = None,
     ray_color: str = "red",
     opacity: float = 0.3,
+    dip: LayerDip | None = None,
     **kwargs,
 ):
     r"""Interactive 3-D ray visualisation using Plotly.
@@ -636,8 +714,8 @@ def rays_3d(
     Parameters
     ----------
     vel_df : pandas.DataFrame
-        Velocity model.  It is not drawn: the figure shows the rays and the
-        markers.
+        Velocity model.  Without *dip*, it is not drawn: the figure shows the
+        rays and the markers.
     rays : list of numpy.ndarray
         Each element is shape ``(M, 3)``.
     vel_type : str
@@ -647,7 +725,13 @@ def rays_3d(
     ray_color : str
         Ray trace colour.
     opacity : float
-        Not used.
+        Opacity of the dipping interfaces. Not used without *dip*.
+    dip : LayerDip, optional
+        Common dip of the interfaces, as given to
+        :func:`laytracer.trace_rays`.  The interfaces below the first row of
+        ``Depth`` are then drawn as dipping planes over the horizontal
+        extent of the rays and markers.  *None*, the default, draws no
+        interfaces.
 
     Returns
     -------
@@ -656,6 +740,23 @@ def rays_3d(
     import plotly.graph_objects as go
 
     fig = go.Figure()
+
+    if dip is not None:
+        points = [np.asarray(ray)[:, :2] for ray in rays if len(ray)]
+        points += [np.atleast_2d(p)[:, :2] for p in (sources, receivers) if p is not None]
+        if points:
+            xy = np.concatenate(points)
+            low, high = xy.min(axis=0), xy.max(axis=0)
+        else:
+            low = high = np.asarray(dip.origin)
+        pad = 0.05 * max(float(np.max(high - low)), 1.0)
+        grid_x, grid_y = np.meshgrid([low[0] - pad, high[0] + pad], [low[1] - pad, high[1] + pad])
+        for depth in vel_df["Depth"].values[1:]:
+            fig.add_trace(go.Surface(
+                x=grid_x, y=grid_y, z=dip.vertical_depth(depth, grid_x, grid_y),
+                surfacecolor=np.zeros_like(grid_x), colorscale=[[0, "grey"], [1, "grey"]],
+                opacity=opacity, showscale=False, name=f"Interface at {depth:g} m",
+            ))
 
     # Rays
     for ray in rays:
@@ -703,3 +804,109 @@ def rays_3d(
         title="3-D Ray paths",
     )
     return fig
+
+
+def ray_explorer(
+    vel_df: pd.DataFrame,
+    source,
+    receivers,
+    results,
+    *,
+    vel_type: str = "Vp",
+    unit: str | None = None,
+    vertical_exaggeration: float | None = None,
+    markers: Mapping[str, float] | None = None,
+    presets: Sequence[float] | None = None,
+    start: float | None = None,
+    fan: int = 10,
+) -> RayExplorer:
+    r"""Interactive HTML app that steps through the rays of a receiver line.
+
+    The app draws the velocity model and the ray to one receiver.  A slider,
+    a *Play* button and optional preset buttons move the receiver along the
+    line.  A table gives the outputs of the ray to the selected receiver;
+    with more than one wave, it marks the wave that arrives first.  A dot
+    marks a turning point inside a layer.  Where a wave has no ray, the app
+    gives ``SolveDiagnostics.failure_reason``.
+
+    Results traced with a nonzero ``dip`` (:class:`~laytracer.LayerDip`) need
+    the source and the receivers in the vertical plane along the dip
+    direction.  Each ray then stays in this plane, and the app draws the
+    interfaces where they cut it, with their apparent dip.
+
+    The app is one self-contained HTML fragment without external files.
+    It shows in Jupyter and in a Sphinx-Gallery example when the returned
+    object is the last expression of a cell or code block, and
+    :meth:`RayExplorer.save` writes it to an HTML file.  Its colours follow
+    the light or dark theme of the page.
+
+    Parameters
+    ----------
+    vel_df : pandas.DataFrame
+        Velocity model, as given to :func:`laytracer.trace_rays`.
+    source : array_like
+        Source position, shape ``(3,)``.  All rays must start at it.
+    receivers : array_like
+        Receiver positions, shape ``(N, 3)``.  The app sorts them by their
+        signed horizontal distance from the source along the line to the
+        farthest receiver.
+    results : TraceResult or mapping of str to TraceResult
+        Traced rays from *source* to *receivers*, with ray paths.  A mapping
+        gives up to four waves with their labels, for example
+        ``{"Direct wave": direct, "Head wave": head}``.  The table shows
+        every output that the first result holds, from ``travel_times`` to
+        ``diagnostics``.
+    vel_type : str, optional
+        ``'Vp'`` (default) or ``'Vs'``, for the colours and labels of the
+        layers.
+    unit : str, optional
+        ``'m'`` or ``'km'`` for the axes.  By default ``'km'`` when the view
+        is 20 km or wider.
+    vertical_exaggeration : float, optional
+        Ratio of the vertical scale to the horizontal scale.  By default the
+        app takes a ratio from 1 to 20 that gives a section about 0.35 times
+        as high as it is wide.  The app reduces the ratio when the section
+        would be higher than 0.85 times its width.
+    markers : mapping of str to float, optional
+        Labels and offsets (m) of dashed vertical reference lines, for
+        example ``{"crossover": 3400.0}``.
+    presets : sequence of float, optional
+        Offsets (m) of buttons that move the receiver to the nearest
+        receiver.
+    start : float, optional
+        Offset (m) of the receiver that the app shows first.  By default the
+        first preset, or the middle receiver.
+    fan : int, optional
+        Number of rays of the first wave, at evenly spaced receivers, that
+        the app draws faintly behind the selected ray.  Default 10; 0 draws
+        none.
+
+    Returns
+    -------
+    RayExplorer
+        The app.
+
+    Raises
+    ------
+    ValueError
+        If the sources differ, a result has another number of rays than
+        there are receivers or has no ray paths, the results were traced
+        with different dips, a nonzero dip has a receiver outside the
+        vertical plane through the source along the dip direction, or there
+        are more than four waves.
+    """
+    from ._explorer import build
+
+    return build(
+        vel_df,
+        source,
+        receivers,
+        results,
+        vel_type=vel_type,
+        unit=unit,
+        vertical_exaggeration=vertical_exaggeration,
+        markers=markers,
+        presets=presets,
+        start=start,
+        fan=fan,
+    )

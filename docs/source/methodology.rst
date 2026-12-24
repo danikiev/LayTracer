@@ -20,7 +20,8 @@ satisfies **Snell's law** at every interface:
    p = \frac{\sin \theta_k}{v_k} = \text{const}
 
 where :math:`p` is the **horizontal slowness** (ray parameter) and :math:`\theta_k`
-is the ray angle from vertical in layer :math:`k`.
+is the ray angle from vertical in layer :math:`k`.  A layer can also have a
+velocity that changes linearly with depth; see :ref:`gradient-layers`.
 
 ----
 
@@ -73,8 +74,10 @@ Head waves and first arrivals
 =============================
 
 A ray cannot turn inside a flat layer of constant velocity.  The first arrival
-between two points is therefore the direct wave or a head wave.  A head wave
-runs along an interface at depth :math:`d` in the layer beyond it: in the layer
+between two points is therefore the direct wave or a head wave.  In a layer
+with a velocity gradient, a ray can turn, and a wave can also run along an
+interface where the velocity has no jump (see :ref:`gradient-layers`).  A
+head wave runs along an interface at depth :math:`d` in the layer beyond it: in the layer
 below :math:`d` if both endpoints are above :math:`d`, and in the layer above
 :math:`d` if both endpoints are below it.  Let :math:`v_n` be the velocity of
 that layer, and let :math:`h_k` and :math:`v_k` be the thicknesses and
@@ -114,15 +117,18 @@ The ray parameter does not depend on the geometry.  Therefore
 derivatives are zero.
 
 With ``first_arrival=True``, :func:`~laytracer.trace_rays` traces the direct
-wave, evaluates every head wave that exists, and returns the earliest.  The
-``branches`` output is -1 for the direct wave, or the row of the head-wave
-interface in the ``Depth`` column.  Each phase is traced on its own velocity,
-without mode conversion.  The result is the first-arrival time that an
-eikonal solver computes on a grid of Vp or Vs, but LayTracer computes it
-from rays, without a grid.
+wave, evaluates every head wave that exists, and returns the earliest.  In a
+model with gradients, the direct wave includes its rays that turn, and the
+head waves include all `Waves along interfaces`_.  The ``branches`` output
+is -1 for the direct wave, or the row of the head-wave interface in the
+``Depth`` column.  Each phase is traced on its own velocity, without mode
+conversion.  The result is the first-arrival time that an eikonal solver
+computes on a grid of Vp or Vs, but LayTracer computes it from rays, without
+a grid.
 A velocity gradient split into thin layers of constant velocity gives a chain
 of head waves.  As the layers get thinner, their first arrival approaches that
-of the diving wave.
+of the gradient layer, which the columns ``dVp_dz`` and ``dVs_dz`` describe
+exactly.  :ref:`sphx_glr_examples_06_gradient_layers.py` compares the two.
 
 .. _head-wave-amplitude:
 
@@ -160,7 +166,7 @@ arrival and still be much weaker than the reflected wave.
 
 The spreading and the coefficient products of LayTracer do not depend on
 frequency, so they are NaN for a head wave.  See
-:ref:`sphx_glr_examples_07_head_waves_first_arrivals.py` for the amplitudes
+:ref:`sphx_glr_examples_05_head_waves_first_arrivals.py` for the amplitudes
 of one model and where the formula fails.
 
 ----
@@ -218,6 +224,8 @@ Second derivative
      {\bigl[1 + (1 - \lambda_k^2)\,q^2\bigr]^{5/2}}
 
 ----
+
+.. _initial-estimate:
 
 Asymptotic initial estimate
 ===========================
@@ -322,7 +330,8 @@ the root cancels.  Each leg is therefore evaluated from :math:`q`, with
 The horizontal step of the leg, :math:`h_k\lambda_k q/\sqrt{1 + (1-\lambda_k^2)\,q^2}`,
 is the corresponding term of :math:`X(q)`, so the ray path ends at the solved
 offset.  The same cosines are used for :math:`t^*`, the geometrical spreading,
-the interface coefficients and the sensitivities below.
+the interface coefficients and the sensitivities below.  Legs in a layer with
+a velocity gradient have the forms of :ref:`gradient-layers`.
 
 ----
 
@@ -399,7 +408,8 @@ derivatives are returned for source and receiver
 ``x``, ``y``, and ``z`` coordinates, together with derivatives of the physical
 ray parameter :math:`p`.  Calculating the derivatives in :math:`p` avoids
 introducing an artificial discontinuity when the identity of the fastest
-traversed leg changes.
+traversed leg changes.  :ref:`gradient-layers` gives the derivatives for
+layers with a velocity gradient, and with respect to the gradients.
 
 These are deliberately **local** derivatives of the solved ray.  They are
 valid only while the endpoint layer membership, prescribed phase itinerary,
@@ -409,7 +419,9 @@ arrival, or reaches critical incidence is outside this linearization, and
 the derivatives themselves do not detect it.  A sensitivity record is marked
 invalid, with a reason, only when the ray cannot be differentiated: no ray
 exists, its ray parameter is not finite, a leg is at or beyond critical
-incidence, or :math:`X_p` is not positive and finite.  Near-critical rays, whose
+incidence, or :math:`X_p` is not positive and finite.  A ray that turns in a
+layer with a velocity gradient can have a negative :math:`X_p`, and only
+:math:`X_p = 0` makes its record invalid.  Near-critical rays, whose
 linearization holds only for small perturbations, can be identified with the
 ``criticality_margin`` and ``conditioning`` fields of
 :class:`~laytracer.SolveDiagnostics`.
@@ -434,6 +446,7 @@ This is the default first-order interpolation of one selected arrival, not a
 new ray solve.  The velocity model and any explicit
 :class:`~laytracer.RayItinerary` are fixed for the lifetime of a
 :class:`~laytracer.TravelTimeApproximator`. Changing either requires refitting.
+The approximator does not accept a model with velocity gradients.
 
 Second-order endpoint prediction is available with ``predict(order=2)``.  Let
 :math:`R` be the anchor's horizontal offset, :math:`p` its physical ray
@@ -503,7 +516,7 @@ distance limits using representative validation retraces. LayTracer
 deliberately does not perform those retraces, adapt anchors to an error
 tolerance, or fall back to exact tracing automatically. The visual
 accuracy--cost experiments in
-:ref:`sphx_glr_examples_06_visualizing_sensitivities.py` illustrate this
+:ref:`sphx_glr_examples_11_visualizing_sensitivities.py` illustrate this
 validation workflow.
 
 ----
@@ -584,7 +597,7 @@ endpoint moves horizontally in the ray plane,
    \frac{\partial^2 T}{\partial X^2} = \frac{\mathrm{d}p}{\mathrm{d}X}
    = \frac{1}{X_p}.
 
-Near the endpoint the velocity is constant and the rays are straight.  The
+In a layer of constant velocity, the rays near the endpoint are straight.  The
 second derivative of :math:`T` is then :math:`\kappa / v_e` along the front,
 where :math:`\kappa` is the curvature of the front, and zero along the ray.
 A horizontal step in the ray plane has the component :math:`c_e` along the
@@ -628,7 +641,9 @@ For every ray except a head wave, each leg adds
 positive, :math:`\kappa_{\mathrm{in}}` is positive and finite, and no
 caustic occurs.  As for the spreading, :math:`X_p` and the cosines are
 evaluated from :math:`q`, so they keep full precision near grazing
-incidence.
+incidence.  At an endpoint in a layer with a velocity gradient,
+:math:`\kappa_{\mathrm{in}}` has one more term, and a ray that turns has a
+negative :math:`X_p` (see :ref:`gradient-layers`).
 
 ----
 
@@ -851,6 +866,430 @@ user-specified threshold.
 
 ----
 
+.. _gradient-layers:
+
+Layers with a velocity gradient
+===============================
+
+With the optional columns ``dVp_dz`` and ``dVs_dz`` (1/s), the velocity in
+layer :math:`k` changes linearly with depth:
+
+.. math::
+   v(z) = V_k + g_k\,(z - D_k),
+
+where :math:`V_k` is the ``Vp`` or ``Vs`` value, :math:`D_k` the ``Depth`` of
+the layer and :math:`g_k` its gradient.  The first layer continues the same
+line above its top.  ``Rho``, ``Qp`` and ``Qs`` stay constant in each layer.
+A missing gradient column, or zero gradients only, gives the results of
+constant layers unchanged.  The velocity must stay positive on the path of
+every ray; otherwise the trace raises a ``ValueError``.
+
+Snell's law, :math:`p = \sin\theta(z)/v(z)`, holds at every depth.  In a
+layer with a gradient, the ray is an arc of a circle with the radius
+:math:`1/(p\,|g_k|)`.  :cite:t:`FangChen2019` treat layers of constant
+velocity and layers with a linear velocity with the same parameter
+:math:`q`.
+
+Legs without a turning point
+----------------------------
+
+A leg of thickness :math:`h` runs from the velocity :math:`v_a` and the
+cosine :math:`c_a = \sqrt{1 - p^2 v_a^2}` at its top to :math:`v_b` and
+:math:`c_b` at its bottom.  Its offset, time and intercept time
+:math:`\tau = T - pX` are
+
+.. math::
+   X = \frac{p\,h\,(v_a + v_b)}{c_a + c_b}, \qquad
+   T = K\,\bigl(1 + d^2\varphi(d)\bigr), \qquad
+   \tau = K\,\bigl(c_a c_b + d^2\varphi(d)\bigr),
+
+with
+
+.. math::
+   K = \frac{h\,(v_a + v_b)}{v_a^2 c_b + v_b^2 c_a}, \qquad
+   d = g\,K, \qquad
+   \varphi(d) = \frac{\operatorname{atanh} d - d}{d^3}.
+
+The time equals :math:`\operatorname{atanh}(d)/g`.  This is Equation (A2) of
+:cite:t:`FangChen2019`, written without the division by :math:`g`.  For
+:math:`g = 0` the forms give the constant-velocity leg,
+:math:`T = h/(v c)` and :math:`\tau = h c/v`.  For :math:`|d| < 0.1`, a
+series evaluates :math:`\varphi` without cancellation, so a small gradient
+keeps full precision.  With :math:`\lambda = v/v_{\max}`,
+:math:`s = 1 - \lambda^2` and :math:`R = \sqrt{1 + s\,q^2}` at both ends of
+each leg, the offset is
+
+.. math::
+   X(q) = \sum_k \frac{q\,h_k\,(\lambda_{a,k} + \lambda_{b,k})}{R_{a,k} + R_{b,k}},
+
+which reduces to the `Offset equation`_ of constant layers.  Here
+:math:`v_{\max}` is the largest velocity at the ends of the legs.
+
+Largest offset without a turning point
+--------------------------------------
+
+As :math:`q \to \infty`, the ray becomes horizontal where the velocity is
+:math:`v_{\max}`.  In a constant layer with this velocity, the ray can run
+horizontally, and the offset has no limit.  A leg with a gradient reaches
+:math:`v_{\max}` only at one end, where the ray would turn.  Unless a
+constant layer has the velocity :math:`v_{\max}`, the offset is therefore
+smaller than
+
+.. math::
+   X_\infty = \sum_k \frac{h_k\,(\lambda_{a,k} + \lambda_{b,k})}
+                         {\sqrt{s_{a,k}} + \sqrt{s_{b,k}}}.
+
+For :math:`X \ge X_\infty`, the itinerary has no ray without a turning
+point.  The direct wave can then reach the receiver along a ray that turns
+(see `Rays that turn in another layer`_).  Otherwise, LayTracer returns NaN
+outputs and an empty ray path, and the diagnostics give the reason in
+``failure_reason``.  Near :math:`X_\infty`,
+the offset follows the asymptote :math:`X \approx X_\infty - C/q`, where
+:math:`C = \sum_k h_k(\lambda_{o,k} + 1)/s_{o,k}` runs over the legs that
+reach :math:`v_{\max}` at one end, and :math:`o` is their other end.  The
+asymptote gives the initial estimate :math:`q_0 = C/(X_\infty - X)`.  The
+`Quadratic Newton iteration`_ and its safeguards then work as for constant
+layers.
+
+Two endpoints in one layer
+--------------------------
+
+If both endpoints lie in one layer with a gradient, and the itinerary has no
+interactions, the ray is one arc.  LayTracer solves it in closed form, and
+the diagnostics report ``method="arc"``.  With :math:`\Delta z = z_2 - z_1`,
+:math:`r = \sqrt{X^2 + \Delta z^2}` and
+:math:`W = \sqrt{v_1 v_2 + g^2 r^2/4}`,
+
+.. math::
+   p = \frac{X}{r\,W}, \qquad
+   T = \frac{r}{\sqrt{v_1 v_2}}\,\frac{\operatorname{asinh} s}{s}, \quad
+   s = \frac{|g|\,r}{2\sqrt{v_1 v_2}}, \qquad
+   L = r\,W.
+
+The cosines of the ray at the endpoints, with a sign that is positive
+downward, are
+
+.. math::
+   c_1 = \frac{g\,r^2 + 2 v_1 \Delta z}{2 r W}, \qquad
+   c_2 = \frac{2 v_2 \Delta z - g\,r^2}{2 r W}.
+
+If they have opposite signs, the arc turns between the endpoints, where the
+velocity is :math:`1/p`.  The arc must stay in its layer: if this turning
+point is outside the layer, there is no ray.  For an arc that turns,
+:math:`X_p = r W/(c_1 c_2)` is negative, because a larger :math:`p` turns
+the arc earlier and gives a smaller offset.  The spreading uses
+:math:`|X_p|`.  In a linear velocity, the wavefronts from a point are
+spheres, so both principal curvatures equal :math:`p\,v_e/X` at each
+endpoint.
+
+.. _turning-rays:
+
+Rays that turn in another layer
+-------------------------------
+
+The direct wave can also reach the receiver along a ray that turns in
+another layer: below the deeper endpoint in a layer with :math:`g > 0`, or
+above the shallower endpoint in a layer with :math:`g < 0`.  The ray crosses
+each layer between the endpoints once, and each layer between them and its
+turning point twice.  At the turning point, the ray is horizontal and the
+velocity is :math:`u = 1/p`.  With the legs of
+`Legs without a turning point`_ at :math:`p = 1/u`, each counted
+:math:`n_k = 1` or 2 times, a ray that turns in layer :math:`m` has
+
+.. math::
+   X(u) = \sum_k n_k X_k + \frac{2}{|g_m|}\sqrt{u^2 - v_e^2}, \qquad
+   T(u) = \sum_k n_k T_k + \frac{2}{|g_m|}\operatorname{acosh}\frac{u}{v_e},
+
+where :math:`v_e` is the velocity where the ray enters layer :math:`m`: at
+its edge, or at the endpoint if the endpoint lies in layer :math:`m`.  The
+last terms are the arc from there to the turning point and back.
+
+The rays that turn in one layer form a branch.  At the start of the
+branch, :math:`u = u_0`, the largest velocity of the legs and at the entry
+point, and the ray is horizontal where it meets :math:`u_0`, for example
+along an interface.  The branch ends where the turning point reaches the
+far edge of the layer.  In the first and the last layer, which continue
+without an edge, it has no end.  If :math:`u_0` is the velocity at an
+endpoint in layer :math:`m`, the branch continues the ray without a turning
+point at :math:`X_\infty`, without a jump in :math:`T`, :math:`p` or the
+spreading.
+
+Along a branch, :math:`X` usually grows as the turning point moves away
+from the endpoints.  Where it decreases, the branch folds back, and up to
+three rays of the branch reach the same offset: a triplication.  The
+branches of different layers can also overlap.  LayTracer samples
+:math:`dX/du` on each branch to find the folds, solves :math:`X(u) = X` on
+each monotonic piece with a safeguarded Newton iteration, and returns the
+earliest of all rays, the ray without a turning point included.  ``n_rays``
+in the diagnostics counts the rays, ``turning_layers`` gives the layer in
+which the returned ray turns, and the diagnostics report
+``method="turning"``.  Where no ray exists, for example in a shadow zone
+between two branches, the outputs are NaN.
+:func:`~laytracer.trace_all_direct_rays` returns all rays of one source and
+one receiver, sorted by time.  It gives the later arrivals of a
+triplication, which :func:`~laytracer.trace_rays` does not return.
+
+Near the start of a branch, :math:`u` is close to :math:`u_0`, and the
+cosines :math:`\sqrt{1 - v^2/u^2}` lose digits if they are computed from
+:math:`u`.  This is the problem that :math:`q` solves for rays without a
+turning point.  On a branch, LayTracer uses the variable :math:`\sqrt{w}`,
+where :math:`w` is the distance of the turning point from the start of the
+branch, and evaluates :math:`u - v = |g_m|\,w + (u_0 - v)` at the end of
+each leg.  A ray that turns 1 mm from the start of a branch keeps a
+relative precision of about :math:`10^{-12}`.
+
+The outputs below hold for a turning ray, with each leg counted once or
+twice and the turning arc added.  The arc adds the term
+:math:`-2u^2/(|g_m|\,c_e)` to :math:`X_p`, with the cosine :math:`c_e` where
+the ray enters layer :math:`m`.  :math:`X_p` is negative on most of a
+branch and positive on a piece that folds back.  The interface coefficients
+include every interface that the ray crosses, once downward and once upward
+where it crosses twice.  The ray leaves the deeper endpoint downward or the
+shallower endpoint upward, and ``endpoint_directions`` shows this.
+
+Outputs
+-------
+
+- **Travel time and** :math:`t^*`: the sums of the leg times :math:`T_k`
+  and of :math:`T_k/Q_k`.
+- **Spreading and wavefront**: the formulas of `Geometrical spreading`_ and
+  `Wavefront at the endpoints`_ hold with
+
+  .. math::
+     X_p = \sum_k \frac{h_k\,(v_{a,k} + v_{b,k})}
+                       {c_{a,k}\,c_{b,k}\,(c_{a,k} + c_{b,k})}.
+
+  Near an endpoint in a layer with a gradient, the rays are not straight,
+  and the curvature in the ray plane has one more term:
+
+  .. math::
+     \kappa_{\mathrm{in}} = \frac{v_e}{c_e^2 X_p}
+                          - \sigma_e\,\frac{p^2 v_e\,g_e}{c_e},
+
+  with :math:`\sigma_e = 1` for a wave that arrives at the endpoint moving
+  downward and :math:`-1` for one that arrives moving upward.  LayTracer
+  evaluates it in a rearranged form that does not divide by :math:`c_e`.
+- **Interface coefficients**: on each side of an interface, the velocity is
+  the velocity at the interface depth: the bottom of the layer above, and
+  the top of the layer below.  An interface with the same velocities and
+  density on both sides transmits the full amplitude.
+- **Ray path**: the points of an arc are at most 1° of ray angle apart.
+  One more point at :math:`10^{-4}` rad from each endpoint makes the first
+  and the last segment of the path follow the ray at the endpoints within
+  :math:`10^{-4}` rad.
+- **Endpoint directions**: ``endpoint_directions`` gives the vertical
+  direction of the ray at each endpoint, +1 downward and -1 upward, in the
+  direction from the source to the receiver.  ``endpoint_cosines`` has no
+  sign, and a ray that turns leaves a deep source downward.
+
+.. _caustics:
+
+Caustics and edges
+------------------
+
+Where a branch folds back, :math:`X_p = 0`.  The neighbouring rays touch
+there and form a caustic.  The spreading is zero at the fold, and
+zero-order ray theory gives an infinite amplitude.  A ray that turns in
+another layer touches a caustic between its turning point and the receiver
+if :math:`X_p > 0` on its piece of the branch, and touches no caustic if
+:math:`X_p < 0`.  Its KMAH index :cite:p:`Cerveny2001`, the
+number of caustics that it touches, is 1 or 0.  This rule holds only for
+turning rays: a ray without a turning point has :math:`X_p > 0` and touches
+no caustic.  An arc in the layer of both endpoints has :math:`X_p < 0` where
+it turns.  Both have the index 0.  ``kmah_indices`` gives the index of each
+ray.
+
+The index sets the phase of the amplitude.  For the time dependence
+:math:`e^{-i\omega t}` with :math:`\omega > 0`, as in
+:cite:t:`AkiRichards2002` and :cite:t:`Cerveny2001`, each caustic multiplies
+the amplitude by :math:`e^{-i\pi/2}`.  A ray with the index :math:`k` thus
+has the phase factor :math:`e^{-ik\pi/2}`.  For the same time dependence,
+``complex_coefficient_product`` uses the vertical slowness with a positive
+imaginary part beyond the critical angle, so that the wave beyond the
+interface decays away from it.  For the time dependence
+:math:`e^{i\omega t}`, take the complex conjugate of both.  The spreading
+uses :math:`|X_p|`, so it does not change sign.
+
+Zero-order ray theory also fails near the end of a branch where the ray
+grazes an interface with a jump in the velocity or in its gradient.  These
+ends and the folds are the *edges* of the direct wave.  The outputs keep the
+values of ray theory near an edge.  ``branch_edge_distance`` in the
+diagnostics gives the offset distance from the ray to the nearest edge of
+its family of rays, so that rays with inaccurate amplitudes can be found.
+Two junctions are not edges, because a family of rays continues smoothly
+across them:
+
+- the junction at :math:`X_\infty`, where the ray without a turning point
+  is horizontal at an endpoint, and the branch of the layer of that
+  endpoint continues it;
+- an interface without a jump in the velocity or in its gradient, where the
+  branch of the next layer continues the branch of a layer, or the arc in
+  the layer of both endpoints.
+
+In a medium with one gradient split into layers, all rays form one family
+without an edge, and ``branch_edge_distance`` is infinite.  It is also
+infinite in a model without gradients, and NaN where no ray exists.  For
+the other itineraries in a model with gradients, the largest offset
+:math:`X_\infty` counts as an edge.
+
+.. _interface-waves:
+
+Waves along interfaces
+----------------------
+
+In constant layers, a head wave runs along an interface in the faster layer
+beyond it (see `Head waves and first arrivals`_).  With gradients, a wave
+also runs along an interface in three more cases.  Let :math:`v_i` be the
+larger of the two velocities at the interface depth.  One rule covers all
+cases:
+
+- **Side**: the wave runs on the side of the interface that has
+  :math:`v_i`.  If the velocity has no jump, it runs in the layer beyond
+  the interface.
+- **Condition**: the velocity on that side does not increase away from the
+  interface.  Where it increases, a ray that turns in that layer arrives
+  earlier at every offset.  The wave along the interface is then the
+  tangent to the branch of that layer at its start, and it is never first.
+- **Legs**: on each leg from an endpoint to the interface, the velocity
+  stays below :math:`v_i`.  It can reach :math:`v_i` only at the interface.
+- **Time**: with the legs of `Legs without a turning point`_ at
+  :math:`p = 1/v_i`,
+
+  .. math::
+     T = \frac{X}{v_i} + \sum_k \tau_k, \qquad
+     X \ge X_{\mathrm{crit}} = \sum_k X_k.
+
+The four cases are:
+
+- **Head wave**: the layer beyond the interface has :math:`v_i` and a
+  constant velocity.
+- **Head wave along a negative gradient**: the layer beyond the interface
+  has :math:`v_i`, and its velocity decreases away from the interface.
+- **No velocity jump**: both layers have :math:`v_i` at the interface.
+- **Velocity maximum**: a gradient layer on the side of the endpoints
+  reaches :math:`v_i` at the interface, next to a slower layer.
+
+The last two cases start where a branch of the direct wave ends, with the
+ray that turns at the interface.  Their :math:`T(X)` continues that branch
+as a straight line.
+
+The interface can also lie between the endpoints, if :math:`v_i` is the
+largest velocity on the way from one to the other.  The ray without a turning
+point is then horizontal at the interface when it reaches its largest offset
+:math:`X_\infty = X_{\mathrm{crit}}`, and the wave along the interface
+continues it.
+
+LayTracer traces these waves as head waves, with
+``Interaction(depth, "head", phase)`` or ``first_arrival=True``.  The
+interaction raises a ``ValueError`` where the velocity on the side with
+:math:`v_i` increases away from the interface.  As for a head wave, the
+spreading and the coefficient products are NaN.  The attenuation operator
+adds :math:`L/(v_i Q)` along the interface, with the :math:`Q` of the layer
+that carries the wave.  The sensitivities are those of a head wave with
+:math:`v_n = v_i`.  If the wave runs in the layer above the interface,
+:math:`v_i` is the velocity of that layer at the interface, so it changes
+with the depths of the interface and of the top of that layer.  Where the
+velocity has no jump, the legs end at the critical angle, and the
+derivatives with respect to the velocities, gradients and top depths of the
+two layers at the interface are one-sided.  They hold for changes that keep
+the wave in the layer beyond the interface.
+
+Channels
+--------
+
+LayTracer traces rays with at most one turning point.  A ray with more
+turning points needs a low-velocity channel: one ray parameter turns a ray
+both above the endpoints, in a layer with a negative gradient, and below
+them, in a layer with a positive gradient.  The ray then bounces between
+the two.  For a pair in such a channel, ``channel`` in the diagnostics is
+True.  A ray with more turning points is never the first arrival.  A path
+that runs along the level of its first turning point, and from there to the
+receiver, has the same ray parameter and offset, but fewer legs.  Each leg
+adds a positive :math:`\tau` to the time, so this path is earlier.
+
+Sensitivities
+-------------
+
+For a leg with a gradient, the derivatives at fixed :math:`p` come from four
+integrals over the depth :math:`w` below the top of the leg:
+
+.. math::
+   J_0 = \int \frac{\mathrm{d}w}{v^2 c}, \quad
+   M_0 = \int \frac{p\,\mathrm{d}w}{c^3}, \quad
+   J_1 = \int \frac{w\,\mathrm{d}w}{v^2 c}, \quad
+   M_1 = \int \frac{w\,\mathrm{d}w}{c^3}.
+
+All four have closed forms without the division by :math:`g`.  A change
+:math:`\delta V_k` moves the velocity line of layer :math:`k`.  Each leg in
+the layer then changes :math:`\tau` by :math:`-J_0\,\delta V_k` and
+:math:`X` by :math:`M_0\,\delta V_k`.  A change :math:`\delta g_k` of the
+gradient changes the velocity by :math:`\delta g_k\,(z - D_k)`.  A leg with
+its top at :math:`z_t` then changes :math:`\tau` by
+:math:`-\bigl((z_t - D_k)J_0 + J_1\bigr)\,\delta g_k` and :math:`X` by
+:math:`\bigl((z_t - D_k)M_0 + p\,M_1\bigr)\,\delta g_k`.  As in
+`Fixed-topology analytic sensitivities`_, the ray parameter changes by
+:math:`-\delta X/X_p`, and the time between fixed endpoints by
+:math:`\delta\tau`.  A move of the top :math:`D_k` of a layer with a
+gradient also moves its velocity line.  This adds :math:`g_k J_0` to the
+time and :math:`-g_k M_0` to the offset of each leg in the layer, besides
+the change of the leg lengths.  The arc of `Two endpoints in one layer`_ has
+closed-form derivatives.
+
+A ray that turns in another layer has one more leg: the arc from the depth
+where it enters layer :math:`m` to the turning point and back.  The turning
+point moves with the velocity, and :math:`M_0` has no finite value up to it.
+The derivatives of the offset :math:`X_a` and the intercept time
+:math:`\tau_a = T_a - p X_a` of the arc replace the four integrals.  With the
+last terms of `Rays that turn in another layer`_,
+
+.. math::
+   X_a = \frac{2 u c_e}{|g_m|}, \qquad
+   \tau_a = \frac{2\,(\operatorname{atanh} c_e - c_e)}{|g_m|},
+
+they are
+
+.. math::
+   J_0 = \frac{2 c_e}{|g_m|\,v_e}, \quad
+   M_0 = -\frac{2 p v_e}{|g_m|\,c_e}, \quad
+   J_1 = \frac{\tau_a}{g_m}, \quad
+   M_1 = -\frac{X_a}{g_m\,p}.
+
+The rules above then hold, with the depth where the ray enters layer
+:math:`m` as :math:`z_t`.  The derivatives are valid while the turning point
+stays in its layer.  At a fold, :math:`X_p = 0`: the ray parameter has no
+derivatives, and the record is invalid.  Towards a fold, the derivatives of
+:math:`p` grow without limit, and those of the time stay finite.  Near it, the
+linear prediction of :math:`p` holds only for changes that shift the offset at
+fixed :math:`p` by much less than ``branch_edge_distance``.
+
+:class:`~laytracer.RaySensitivity` gives the derivatives with respect to the
+gradients in ``dtravel_time_dvp_gradient`` and
+``dray_parameter_dvp_gradient``, and the same for ``dVs_dz``.  For a layer
+of constant velocity, they give the effect of a small gradient.  Each leg
+then contributes :math:`(z_m - D_k)` times its derivative with respect to
+:math:`V_k`, where :math:`z_m` is the depth of the middle of the leg.
+
+Restrictions
+------------
+
+- A ray that turns is traced only for the direct wave, with one turning
+  point.  Other itineraries whose ray would have to turn give NaN outputs
+  and a ``failure_reason``.  A ray that turns between two interactions,
+  such as a free-surface multiple of a diving wave, is not traced.  Nor is
+  a ray with more than one turning point (see `Channels`_).
+- A wave along an interface where the velocity on the side with
+  :math:`v_i` increases away from the interface raises a ``ValueError``.
+- :meth:`~laytracer.TravelTimeApproximator.fit` raises a ``ValueError`` for
+  a model with gradients, because which ray arrives first depends on the
+  offset, not only on the layers of the endpoints.
+
+:ref:`sphx_glr_examples_06_gradient_layers.py` compares a layer with a
+gradient and the same layer split into thin layers of constant velocity.
+:ref:`sphx_glr_examples_07_turning_waves.py` shows the branches of two models,
+a triplication and the waves along interfaces.
+
+----
+
 Extension to 3-D layered media
 ==============================
 
@@ -934,6 +1373,8 @@ computed from the 2-D ray remains valid in 3-D:
 
 Thus, the layered-media solver operates in the 2-D incidence plane; the
 3-D ray geometry and scalar amplitude attributes are recovered by rotation.
+`Parallel dipping layers`_ extends the same reduction to layers that all dip
+by one angle.
 Full vector receiver components or source radiation patterns require an
 additional polarization/projection step.  The legacy ``trans_product`` is a
 real, nonnegative product of coefficient magnitudes.  Request
@@ -945,6 +1386,163 @@ source radiation, free-surface response, polarization projection, and
 finite-frequency effects are outside this operator.  Density and quality
 factor columns are validated only when an output that depends on them is
 requested.
+
+----
+
+.. _dipping-layers:
+
+Parallel dipping layers
+=======================
+
+With the argument ``dip`` of :func:`~laytracer.trace_rays`, all interfaces
+are parallel planes that dip by the angle :math:`\delta` toward the azimuth
+:math:`\varphi`, as :class:`~laytracer.LayerDip` describes.  In a frame that
+turns with the layers, the model depends only on the distance along the
+normal of the layers.  It is a horizontally layered model in that frame, so
+the method of the preceding sections applies without change, and every ray
+stays in one plane: the plane that holds the source, the receiver and the
+normal.
+
+Frame of the layers
+-------------------
+
+The unit vectors of the frame are
+
+.. math::
+
+   \mathbf{e}_1 &= (\cos\delta\cos\varphi,\ \cos\delta\sin\varphi,\ \sin\delta), \\
+   \mathbf{e}_2 &= (-\sin\varphi,\ \cos\varphi,\ 0), \\
+   \mathbf{n} &= (-\sin\delta\cos\varphi,\ -\sin\delta\sin\varphi,\ \cos\delta).
+
+:math:`\mathbf{e}_1` runs down the dip along the layers, :math:`\mathbf{e}_2`
+along the strike, and :math:`\mathbf{n}` is normal to the layers and points
+toward the deeper ones.  A point :math:`\mathbf{P}` has the coordinates
+
+.. math::
+   \mathbf{P}' = R\,(\mathbf{P} - \mathbf{O}), \qquad
+   \mathbf{O} = (x_0, y_0, 0),
+
+in this frame, where the rows of :math:`R` are :math:`\mathbf{e}_1`,
+:math:`\mathbf{e}_2` and :math:`\mathbf{n}`, and :math:`(x_0, y_0)` is the
+``origin`` of the dip.  The third coordinate is the distance along the
+normal, which takes the place of the depth.  LayTracer traces the ray between
+:math:`\mathbf{P}'_s` and :math:`\mathbf{P}'_r` and returns its path as
+:math:`\mathbf{P} = \mathbf{O} + R^{\mathsf{T}}\mathbf{P}'`.
+
+Meaning of the model columns
+----------------------------
+
+The velocity model is the log of a vertical well at the origin of the dip:
+
+- ``Depth`` gives the vertical depth :math:`D_k` of the top of layer
+  :math:`k` at the origin.  The interface lies at the distance
+  :math:`\zeta_k = D_k\cos\delta` from :math:`\mathbf{O}` along the normal,
+  and at the vertical depth
+
+  .. math::
+     z_k(x, y) = D_k + \tan\delta\,\bigl((x - x_0)\cos\varphi
+     + (y - y_0)\sin\varphi\bigr)
+
+  at the point :math:`(x, y)`, which
+  :meth:`~laytracer.LayerDip.vertical_depth` gives.
+- ``dVp_dz`` and ``dVs_dz`` are the vertical gradients :math:`g_k` along
+  that well.  Along the normal, the gradient is
+  :math:`g'_k = g_k/\cos\delta`, so that the velocities of the log at the
+  origin do not change.
+- ``Vp``, ``Vs``, ``Rho``, ``Qp`` and ``Qs`` keep their meaning.  As for
+  horizontal layers, the first layer continues upward and the last layer
+  downward.
+
+The depths of an :class:`~laytracer.Interaction` and of the ``reflection``
+and ``refraction`` arguments are ``Depth`` values.
+
+Outputs
+-------
+
+Travel times, :math:`t^*`, spreading, interface coefficients, wavefront
+curvatures, branches, turning layers, KMAH indices and diagnostics do not
+depend on the frame.  The ray paths are in the frame of the user.  Four
+outputs refer to the frame of the layers:
+
+- ``ray_parameters`` is the component of the slowness along the layers, in
+  the plane of the ray.
+- :math:`X` in ``doffset_dray_parameter`` is the offset along the layers.
+- ``endpoint_cosines`` are the cosines of the angle between the ray and
+  :math:`\mathbf{n}`.
+- ``endpoint_directions`` is +1 where the ray moves toward the deeper layers
+  along :math:`\mathbf{n}`.
+
+``TraceResult.dip`` records the dip.  A pair that an itinerary cannot reach
+gets NaN outputs, an empty ray path and a ``failure_reason`` in its
+diagnostics, and the other pairs of the call keep their values.  This
+happens, for example, for a receiver beyond the line where an interface
+reaches the surface: the receiver lies below the interface, and a reflection
+from above cannot reach it.  Without ``dip``, such a pair raises a
+``ValueError``.
+
+Sensitivities
+-------------
+
+The records of :class:`~laytracer.RaySensitivity` give the derivatives with
+respect to the inputs of the user.  The chain rule turns the derivatives of
+the frame of the layers into
+
+.. math::
+   T_{\mathbf{P}} = R^{\mathsf{T}}\,T_{\mathbf{P}'}, \qquad
+   T_{D_k} = \cos\delta\,T_{\zeta_k}, \qquad
+   T_{g_k} = \frac{T_{g'_k}}{\cos\delta},
+
+for the source and the receiver, the interfaces and the gradients.  The
+derivatives with respect to the velocities do not change, and those of the
+ray parameter follow the same rules.  For the derivatives with respect to
+the angles, the interfaces turn about the vertical through the origin, where
+their ``Depth`` values stay fixed.  With the derivatives of the frame of the
+user,
+
+.. math::
+
+   T_\delta &= \sum_{\mathbf{P}} T_{\mathbf{P}} \cdot
+   R^{\mathsf{T}} R_\delta\,(\mathbf{P} - \mathbf{O})
+   + \tan\delta\,\Bigl(-\sum_{k \ge 1} D_k\,T_{D_k}
+   + D_0\,g_0\,T_{V_0} + \sum_k g_k\,T_{g_k}\Bigr), \\
+   T_\varphi &= \sum_{\mathbf{P}} T_{\mathbf{P}} \cdot
+   R^{\mathsf{T}} R_\varphi\,(\mathbf{P} - \mathbf{O}),
+
+where the sums over :math:`\mathbf{P}` run over the source and the receiver,
+and :math:`R_\delta` and :math:`R_\varphi` are the derivatives of :math:`R`.
+The first sum moves the endpoints in the frame of the layers.  The other
+terms move the interfaces along the normal, :math:`\partial\zeta_k/\partial
+\delta = -D_k\sin\delta`, and change the gradients along it,
+:math:`\partial g'_k/\partial\delta = g_k\sin\delta/\cos^2\delta`.  The term
+with :math:`D_0` moves the velocity line of the first layer, whose top is not
+an interface.  ``dtravel_time_ddip`` and ``dtravel_time_dazimuth`` hold
+these derivatives in s per degree, and ``dray_parameter_ddip`` and
+``dray_parameter_dazimuth`` the same forms for :math:`p`.  A dip of zero
+gives them too, with :math:`T_\varphi = 0`, so that an inversion for the dip
+can start from horizontal layers.
+
+Restrictions
+------------
+
+- All interfaces have one dip and one azimuth.  With different dips, a ray
+  leaves its plane, and the offset equation in :math:`q` does not apply; this
+  needs a three-dimensional two-point solver.
+- As for horizontal layers, the model continues above the ground.  Where an
+  interface crops out between the endpoints, a path can leave the ground;
+  LayTracer does not check this.
+- :func:`~laytracer.trace_all_direct_rays` and
+  :class:`~laytracer.TravelTimeApproximator` do not take ``dip``.
+- :func:`~laytracer.plot.ray_explorer` draws results with a dip only when
+  the source and the receivers lie in the vertical plane along the dip
+  direction.  Only there does each ray stay in the drawn section.
+- :func:`~laytracer.plot.rays_2d` draws the layers where they cut the
+  vertical x-z plane through the origin, and :func:`~laytracer.plot.rays_3d`
+  draws the interfaces as planes.
+
+:ref:`sphx_glr_examples_08_dipping_layers.py` compares the reflection and the
+head wave of a dipping interface with exact solutions.  It also traces the
+reflections from three dipping interfaces, with and without a velocity
+gradient in one layer.
 
 ----
 
