@@ -19,9 +19,9 @@ Overview
 
 .. only:: html
    
-   **Latest DOI:** |DOI| (:ref:`citing`)
+   **DOI:** |DOI| (:ref:`citing`)
 
-   .. |DOI| image:: https://zenodo.org/badge/1160026484.svg
+   .. |DOI| image:: https://zenodo.org/badge/DOI/10.5281/zenodo.18850919.svg
          :target: https://doi.org/10.5281/zenodo.18850919
 
 .. only:: latex

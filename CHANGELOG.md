@@ -5,6 +5,12 @@ All notable changes to Laytracer will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- the DOI badge shows on GitHub again: it uses Zenodo's image of the DOI of all versions, since Zenodo answers GitHub's image proxy with HTTP 406 for the old ``badge/1160026484.svg`` image
+
 ## [v0.6.0] - 2026-12-24
 
 ### Added
@@ -243,6 +249,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - This changelog
 - GitHub Actions CI for pytest, docs build, and release automation
 
+[Unreleased]: https://github.com/danikiev/LayTracer/compare/v0.6.0...HEAD
 [v0.6.0]: https://github.com/danikiev/LayTracer/compare/v0.5.0...v0.6.0
 [v0.5.0]: https://github.com/danikiev/LayTracer/compare/v0.4.0...v0.5.0
 [v0.4.0]: https://github.com/danikiev/LayTracer/compare/v0.3.1...v0.4.0

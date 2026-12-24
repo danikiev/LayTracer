@@ -206,16 +206,15 @@ Use this checklist to publish a citable Zenodo record for each tagged release.
     - In Zenodo GitHub settings, enable the `LayTracer` repository.
     - Verify the repository has a valid `.zenodo.json` metadata file.
 
-### Zenodo DOI badge (before first release)
+### Zenodo DOI badge (after the first release)
 
-- Get the GitHub repository ID from: `https://api.github.com/repos/{user}/{repo}`.
-- Add a DOI badge to your README before the first release. Its image needs only the repository ID.
-- After the first release, complete the link of the badge with the concept DOI. Zenodo creates this DOI with the first release. It represents all versions and always resolves to the latest one.
+- Zenodo creates the concept DOI with the first release. This DOI represents all versions and always resolves to the latest one.
+- After the first release, add a DOI badge with the concept DOI to your README. Its image and its link both use this DOI.
 
 Markdown (`README.md`):
 
 ```markdown
-[![DOI](https://zenodo.org/badge/{github_id}.svg)](https://doi.org/10.5281/zenodo.{concept_id})
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.{concept_id}.svg)](https://doi.org/10.5281/zenodo.{concept_id})
 ```
 
 reStructuredText (`README.rst`):
@@ -223,17 +222,18 @@ reStructuredText (`README.rst`):
 ```rst
 |DOI|
 
-.. |DOI| image:: https://zenodo.org/badge/{github_id}.svg
+.. |DOI| image:: https://zenodo.org/badge/DOI/10.5281/zenodo.{concept_id}.svg
         :target: https://doi.org/10.5281/zenodo.{concept_id}
 ```
 
 Example of a badge, this repository:
 
-[![DOI](https://zenodo.org/badge/1160026484.svg)](https://doi.org/10.5281/zenodo.18850919)
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.18850919.svg)](https://doi.org/10.5281/zenodo.18850919)
 
 Notes:
 
-- The DOI badge appears only after the first published release, then shows the DOI of the latest version.
+- The badge shows the concept DOI. Its link resolves to the latest version.
+- Do not use the image `https://zenodo.org/badge/{github_id}.svg`. Since December 2026, Zenodo answers it with HTTP 406 when the client asks only for an image, as GitHub's image proxy does, so GitHub shows no badge.
 - Do not link to `https://zenodo.org/badge/latestdoi/{github_id}`. This address was only a redirect on the Zenodo site, and it returns 404 since November 2026.
 - See GitHub documentation for Zenodo webhook/setup details.
 - For this repository, DOI badge setup is already done; keep this section as reference for future migrations/new repos.
