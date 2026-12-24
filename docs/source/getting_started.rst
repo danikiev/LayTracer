@@ -37,7 +37,7 @@ Below are the key dependencies:
 * `SciPy <https://www.scipy.org>`_
 * `Pandas <https://pandas.pydata.org/>`_
 * `psutil <https://pypi.org/project/psutil/>`_
-* `joblib <https://joblib.readthedocs.io/>`_ (1.4 or newer)
+* `joblib <https://joblib.readthedocs.io/>`_ (1.6 or newer)
 * `Matplotlib <https://matplotlib.org/>`_
 * `Plotly <https://plotly.com/python/>`_
 * `cmcrameri <https://pypi.org/project/cmcrameri/>`_

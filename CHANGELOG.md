@@ -17,9 +17,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - ``doffset_dray_parameter``, ``endpoint_cosines`` and ``wavefront_curvatures``, opt-in outputs of ``trace_rays`` and ``solve`` with dX/dp, the cosines of the ray at both endpoints and the principal curvatures of the wavefront there (#26)
 - support for Python 3.15, which the tests now cover
 - a PyPI badge in the README, which shows the latest released version
+- links to the documentation, the repository, the changelog and the issues on the PyPI page
 
 ### Changed
 
+- ``joblib>=1.6`` is required; earlier versions could stop a long parallel ``trace_rays`` call with ``RuntimeError: Set changed size during iteration`` ([joblib/joblib#1789](https://github.com/joblib/joblib/pull/1789))
 - the package source is plain ASCII, which a test enforces; plot labels and the rendered documentation look as before (#22)
 - the reference list at the end of the PDF documentation is titled References, as on the HTML pages
 - the documentation requires Sphinx 9.1.1 or later, whose PDF tables work with the June 2026 LaTeX release, in place of the workaround in ``conf.py`` ([sphinx-doc/sphinx#14465](https://github.com/sphinx-doc/sphinx/issues/14465))

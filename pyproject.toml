@@ -35,9 +35,15 @@ dependencies = [
     "plotly",
     "cmcrameri",
     "psutil",
-    "joblib>=1.4"
+    "joblib>=1.6"
 ]
 dynamic = ["version"]
+
+[project.urls]
+Documentation = "https://danikiev.github.io/LayTracer/"
+Repository = "https://github.com/danikiev/LayTracer"
+Changelog = "https://danikiev.github.io/LayTracer/changelog.html"
+Issues = "https://github.com/danikiev/LayTracer/issues"
 
 [project.optional-dependencies]
 dev = [

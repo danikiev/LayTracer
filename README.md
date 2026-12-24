@@ -120,7 +120,7 @@ pip install -e .
 - Python ≥ 3.10
 - NumPy (≥ 2), SciPy, Pandas
 - Matplotlib, Plotly, cmcrameri
-- psutil, joblib (≥ 1.4)
+- psutil, joblib (≥ 1.6)
 
 ### NumPy's BLAS threads and memory
 
