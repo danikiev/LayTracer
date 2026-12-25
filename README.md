@@ -494,6 +494,9 @@ explorer.save("explorer.html")
 | `psv_rt_coefficients(p, vp1, vs1, rho1, vp2, vs2, rho2)` | All 8 P-SV reflection/transmission coefficients (Zoeppritz) |
 | `sh_rt_coefficients(p, vs1, rho1, vs2, rho2)` | Decoupled SH-SH reflection/transmission coefficients |
 | `normalize_rt_coefficient(coeff, p, v_in, rho_in, v_out, rho_out)` | Energy-flux normalization of R/T coefficients (Červený, 2001) |
+| `transmission_normal(v1, rho1, v2, rho2)` | Displacement transmission coefficient at normal incidence |
+| `critical_angle(v_incident, v_outgoing)` | Critical angle in degrees for a faster outgoing wave, or `None` if there is none |
+| `find_critical_angles(v_incident, velocities, ...)` | Critical angles for several outgoing wave speeds, by label |
 | `find_brewster_angles(rt_coefficients, angles, ...)` | Detect Brewster-like zeros in R/T curves |
 
 The first three functions also take the keyword arguments `q` and `vmax`, with which they keep full precision near grazing incidence.
@@ -513,7 +516,9 @@ The first three functions also take the keyword arguments `q` and `vmax`, with w
 | Symbol | Description |
 | --- | --- |
 | `linearized_ray_change(...)` | Apply one sparse sensitivity record to model and endpoint perturbations |
+| `LinearizedRayChange` | Result of `linearized_ray_change`: the predicted changes of travel time and ray parameter |
 | `select_anchors(points, max_distance, groups=None)` | Deterministic grouped point-cloud anchor coverage |
+| `AnchorSelection` | Result of `select_anchors`: the selected anchors, and the anchor and distance of each point |
 | `TravelTimeApproximator` | Fit exact topology-compatible anchors and predict nearby traveltimes at first or second endpoint-Taylor order |
 | `TravelTimePrediction` | Predicted times, validity/reason arrays, and anchor-assignment diagnostics |
 
@@ -525,6 +530,7 @@ The first three functions also take the keyword arguments `q` and `vmax`, with w
 | `rays_2d(vel_df, rays, ...)` | 2-D ray paths over layered velocity cross-section, also of dipping layers (matplotlib) |
 | `rays_3d(vel_df, rays, ...)` | Interactive 3-D ray visualisation, with dipping interfaces as planes (Plotly) |
 | `ray_explorer(vel_df, source, receivers, results, ...)` | Self-contained HTML app that steps through the rays of a receiver line, with the outputs of each ray and of up to four waves |
+| `coefficient_panels(panels, shape, ...)` | Grid of panels with coefficient curves, for example reflection and transmission coefficients against the incidence angle (matplotlib) |
 
 ---
 
