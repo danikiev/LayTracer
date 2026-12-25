@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - example 02 is split into 02 Direct waves and 03 Reflected waves, which reproduce Figures 3, 4, 8, 9, 10, 15c and 16b of Fang & Chen (2019) with the models, source depths, axes and labels of the paper; the examples on wave types and models come first, so examples 03 to 07 become 04, 09, 10, 11 and 05, and examples 02, 03, 05, 06, 07 and 08 start with a ray explorer (#28, #29, #31, #32)
+- the documentation requires sphinx-design 0.8.0 or later: the cards of the start page use its ``card-header`` directive in place of the ``^^^`` separator, which 0.8.0 deprecates
 
 ### Fixed
 

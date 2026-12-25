@@ -59,8 +59,10 @@ Overview
          :link-type: ref
          :link-alt: getting started
          
-         :fas:`play;pst-color-primary` **Getting Started**
-         ^^^
+         .. card-header::
+
+            :fas:`play;pst-color-primary` **Getting Started**
+
          Install LayTracer, set up dependencies, and prepare input files.
 
       .. grid-item-card:: 
@@ -68,8 +70,10 @@ Overview
          :link-type: ref
          :link-alt: methodology
 
-         :fas:`book;pst-color-primary` **Methodology**
-         ^^^
+         .. card-header::
+
+            :fas:`book;pst-color-primary` **Methodology**
+
          Understand core algorithms for seismic ray tracing.
 
       .. grid-item-card:: 
@@ -77,8 +81,10 @@ Overview
          :link-type: ref
          :link-alt: examples
 
-         :fas:`lightbulb;pst-color-primary` **Examples**
-         ^^^
+         .. card-header::
+
+            :fas:`lightbulb;pst-color-primary` **Examples**
+
          Explore practical use cases of LayTracer in action.
 
       .. grid-item-card:: 
@@ -86,8 +92,10 @@ Overview
          :link-type: ref
          :link-alt: api
 
-         :fas:`code;pst-color-primary` **API Reference**
-         ^^^
+         .. card-header::
+
+            :fas:`code;pst-color-primary` **API Reference**
+
          Access detailed API documentation for all modules.
 
       .. grid-item-card::
@@ -95,8 +103,10 @@ Overview
          :link-type: ref
          :link-alt: citing
 
-         :fas:`quote-right;pst-color-primary` **Citing**
-         ^^^
+         .. card-header::
+
+            :fas:`quote-right;pst-color-primary` **Citing**
+
          Find citation information and BibTeX entries for referencing LayTracer in your research.
 
       .. grid-item-card::
@@ -104,8 +114,10 @@ Overview
          :link-type: ref
          :link-alt: contributing
 
-         :fas:`code-pull-request;pst-color-primary` **Contributing**
-         ^^^
+         .. card-header::
+
+            :fas:`code-pull-request;pst-color-primary` **Contributing**
+
          Report issues, propose changes and set up a development environment.
 
       .. grid-item-card::
@@ -113,8 +125,10 @@ Overview
          :link-type: ref
          :link-alt: changelog
 
-         :fas:`clock-rotate-left;pst-color-primary` **Changelog**
-         ^^^
+         .. card-header::
+
+            :fas:`clock-rotate-left;pst-color-primary` **Changelog**
+
          Review release notes and notable changes across versions.
 
       .. grid-item-card::
@@ -122,8 +136,10 @@ Overview
          :link-type: ref
          :link-alt: credits
 
-         :fas:`users;pst-color-primary` **Credits**
-         ^^^
+         .. card-header::
+
+            :fas:`users;pst-color-primary` **Credits**
+
          Acknowledge authors, contributors and used libraries in the development of LayTracer.
 
    .. grid:: 1
@@ -133,8 +149,10 @@ Overview
          :link: _static/laytracer.pdf
          :link-alt: pdf
 
-         :fas:`file-pdf;pst-color-primary` **Download as PDF**
-         ^^^
+         .. card-header::
+
+            :fas:`file-pdf;pst-color-primary` **Download as PDF**
+
          Download this documentation as a standalone :fas:`file-pdf` PDF file.
 
 ----
