@@ -33,3 +33,4 @@ again.
 
    direct_waves
    head_waves
+   gradient_first_arrivals

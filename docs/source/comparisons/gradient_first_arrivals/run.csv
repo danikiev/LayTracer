@@ -1,0 +1,21 @@
+Item,Value
+Date,2026-12-25
+LayTracer commit,37422aa
+Python,3.12.16
+Platform,Windows-11-10.0.26300-SP0
+Processor,"Intel64 Family 6 Model 170 Stepping 4, GenuineIntel"
+numpy,2.5.5
+scipy,1.18.1
+pandas,3.1.2
+mpmath,1.4.1
+joblib,1.6.0
+fteikpy,2.4.0
+pykonal,0.4.1
+scikit-fmm,2025.6.23
+matplotlib,3.11.2
+cmcrameri,2.0.2
+Threads,1
+Seed,none: the comparison has no random numbers
+fteikpy sweeps,2; a third sweep gives the same times in every model
+scikit-fmm start,wavefront of radius 5 h around the source
+Command,python comparisons/gradient_first_arrivals.py

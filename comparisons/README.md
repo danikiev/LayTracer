@@ -15,7 +15,8 @@ LayTracer with exact solutions and with other codes.
 |---|---|---|
 | `direct_waves.py` | Direct waves in layered models | 10 to 20 minutes |
 | `head_waves.py` | Head waves and first arrivals | 1 to 2 minutes |
-| `check_pages.py` | All pages: the check of the stored results | seconds |
+| `gradient_first_arrivals.py` | First arrivals in layers with velocity gradients | 3 to 5 minutes |
+| `check_pages.py` | All pages: the check of the stored results | less than a minute |
 
 ## Environment
 
@@ -39,6 +40,7 @@ From the repository root:
 ```bash
 python comparisons/direct_waves.py
 python comparisons/head_waves.py
+python comparisons/gradient_first_arrivals.py
 ```
 
 Each script limits BLAS, OpenMP and Numba to one thread, so that the run times
@@ -57,7 +59,7 @@ that the current code no longer gives. `check_pages.py` finds such a page.
   with their inputs and outputs, the exact reference values, and the error
   statistics that the page prints.
 - **Check:** `check_pages.py` repeats these calls with the installed LayTracer.
-  It needs only LayTracer and its dependencies, and it takes seconds:
+  It needs only LayTracer and its dependencies, and it takes less than a minute:
 
   ```bash
   python comparisons/check_pages.py
@@ -92,6 +94,7 @@ and `stored.npz`), so it does not need the other codes:
 ```bash
 python comparisons/direct_waves.py --laytracer-only
 python comparisons/head_waves.py --laytracer-only
+python comparisons/gradient_first_arrivals.py --laytracer-only
 ```
 
 The table of the run information on the page keeps the information on the

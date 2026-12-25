@@ -1,0 +1,49 @@
+{
+  "date": "2026-12-25",
+  "laytracer_commit": "37422aa",
+  "laytracer_modified": false,
+  "python": "3.12.16",
+  "platform": "Windows-11-10.0.26300-SP0",
+  "processor": "Intel64 Family 6 Model 170 Stepping 4, GenuineIntel",
+  "command": "python comparisons/gradient_first_arrivals.py",
+  "points": {
+    "model_iii": 2464,
+    "five_layers": 1871,
+    "transition_zone": 1998,
+    "sediment": 2517,
+    "dipping_sediment": 2517
+  },
+  "smallest_time_to_another_branch": {
+    "model_iii": null,
+    "five_layers": 5.711940943028934e-05,
+    "transition_zone": 1.34399748222102e-08,
+    "sediment": 4.8784514113691525e-05,
+    "dipping_sediment": 4.060272670779408e-06
+  },
+  "deepest_path": {
+    "model_iii": 132565.40009033508,
+    "five_layers": 595.0,
+    "transition_zone": 1906.455938694755,
+    "sediment": 2460.0,
+    "dipping_sediment": 2460.0
+  },
+  "sweep_change": {
+    "model_iii": 0.0,
+    "five_layers": 0.0,
+    "transition_zone": 0.0,
+    "sediment": 0.0,
+    "dipping_sediment": 0.0
+  },
+  "versions": {
+    "numpy": "2.5.5",
+    "scipy": "1.18.1",
+    "pandas": "3.1.2",
+    "mpmath": "1.4.1",
+    "joblib": "1.6.0",
+    "fteikpy": "2.4.0",
+    "pykonal": "0.4.1",
+    "scikit-fmm": "2025.6.23",
+    "matplotlib": "3.11.2",
+    "cmcrameri": "2.0.2"
+  }
+}

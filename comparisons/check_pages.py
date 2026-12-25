@@ -79,7 +79,8 @@ def save_sample(path: Path, *, calls, models, arrays, statistics, info) -> None:
 
     ``calls`` lists the LayTracer calls: ``name``, ``function`` (called as
     ``function(source, receivers, model, **kwargs)``), ``model`` (a key of
-    ``models``), ``source``, ``receivers`` (a key of ``arrays``), ``kwargs``, and
+    ``models``), ``source``, ``receivers`` (a key of ``arrays``), ``kwargs`` (a
+    ``dip`` as the dict of the arguments of ``LayerDip``), and
     ``outputs``: for each output name, ``{"exact": True}``, the tolerances
     ``{"rtol": ..., "atol": ...}``, or ``{"values": False}``, which compares only the
     pattern of missing values. The stored output values are in ``arrays`` under
@@ -143,6 +144,10 @@ def check_page(path: Path) -> tuple[list[str], dict]:
         kwargs = dict(call["kwargs"])
         if "requested" in kwargs:
             kwargs["requested"] = set(kwargs["requested"])
+        if "dip" in kwargs:
+            dip = kwargs["dip"]
+            kwargs["dip"] = lt.LayerDip(angle=dip["angle"], azimuth=dip["azimuth"],
+                                        origin=tuple(dip["origin"]))
         model = pd.DataFrame(spec["models"][call["model"]])
         source = np.asarray(call["source"], dtype=float)
         try:

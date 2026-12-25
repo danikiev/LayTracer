@@ -1,0 +1,11 @@
+Model,Offset tolerance tol (m),"Largest error, no turning point (s)","Largest error, turning rays (s)","Largest error, waves along interfaces (s)",Points with another first branch,Points with another turning layer,Run time (s)
+Model III,0.0001,1.4e-08,1.4e-13,,0,0,2.48
+Model III,1e-09,1.3e-13,1.4e-13,,0,0,2.44
+Five layers,0.0001,2.9e-08,2.0e-15,2.2e-16,0,0,4.42
+Five layers,1e-09,3.3e-13,2.0e-15,2.2e-16,0,0,4.49
+Transition zone,0.0001,3.3e-08,7.5e-15,,0,0,2.75
+Transition zone,1e-09,2.5e-13,7.5e-15,,0,0,2.76
+Sediment layer,0.0001,1.9e-08,4.4e-16,4.4e-16,0,0,2.79
+Sediment layer,1e-09,2.0e-13,4.4e-16,4.4e-16,0,0,2.92
+Dipping sediment layer,0.0001,2.2e-08,2.6e-15,4.4e-16,0,0,3.26
+Dipping sediment layer,1e-09,2.0e-13,2.6e-15,4.4e-16,0,0,3.43
