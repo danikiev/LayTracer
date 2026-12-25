@@ -23,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - the DOI badge shows on GitHub again: it uses Zenodo's image of the DOI of all versions, since Zenodo answers GitHub's image proxy with HTTP 406 for the old ``badge/1160026484.svg`` image
+- the documentation pages no longer ask for two files that the build does not have, ``_static/require.js`` and ``_static/css/theme.css``
 
 ## [v0.6.0] - 2026-12-24
 
