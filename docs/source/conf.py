@@ -7,8 +7,34 @@ from importlib.metadata import version as pkg_version
 from importlib.metadata import PackageNotFoundError
 from sphinx_gallery.sorting import ExampleTitleSortKey
 import plotly.io as pio
+from plotly.io.base_renderers import MimetypeRenderer
 
-pio.renderers.default = 'sphinx_gallery'
+
+class SphinxGalleryNoMathJaxRenderer(MimetypeRenderer):
+    """Plotly's ``sphinx_gallery`` renderer, without its MathJax script.
+
+    Plotly adds its own MathJax script to each figure. On a page with
+    equations, it conflicts with the MathJax of ``sphinx.ext.mathjax``, and
+    the equations do not show. The figures of LayTracer have no LaTeX text.
+    The other options are those of Plotly's renderer.
+    """
+
+    def to_mimebundle(self, fig_dict):
+        html = pio.to_html(
+            fig_dict,
+            auto_play=False,
+            include_plotlyjs="cdn",
+            include_mathjax=False,
+            full_html=False,
+            default_width="100%",
+            default_height=525,
+            validate=False,
+        )
+        return {"text/html": html}
+
+
+pio.renderers["sphinx_gallery_no_mathjax"] = SphinxGalleryNoMathJaxRenderer()
+pio.renderers.default = "sphinx_gallery_no_mathjax"
 
 DOCS_SOURCE = Path(__file__).resolve().parent
 PROJECT_ROOT = DOCS_SOURCE.parents[1]
