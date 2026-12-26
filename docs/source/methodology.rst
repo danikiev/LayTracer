@@ -709,7 +709,8 @@ Special cases:
 - **Head wave:** :math:`X_p` is infinite and
   :math:`\kappa_{\mathrm{in}} = 0`, because the front of a head wave is a
   cone.  An endpoint on the interface takes the velocity on a side where the
-  wave exists: the side of the other endpoint, if possible.
+  wave exists: the side of the other endpoint, if possible.  Two endpoints on
+  the interface take the side that does not carry the wave.
 - **Receiver on the interface of the last interaction:** the wave at the
   receiver is the outgoing one, with its velocity and cosine.  The spreading,
   the coefficient product and the derivatives belong to the same wave.

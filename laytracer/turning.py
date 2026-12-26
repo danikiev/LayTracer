@@ -986,9 +986,11 @@ def interface_waves(
     interface without a velocity jump, and the wave along the largest
     velocity of a gradient layer next to a slower layer.  Returns the waves
     that exist for the endpoints, for every interface or only for *rows*,
-    sorted by row.  An endpoint on an interface can see it from both sides;
-    the earlier wave is kept.  Of the rows at a repeated depth, the wave gets
-    the one next to the layer beyond the interface.
+    sorted by row.  Two endpoints on an interface can see it from both
+    sides; they take the slower one, from which the wave runs beyond the
+    interface, unless no wave of *phase* runs there (S waves in a fluid).
+    Of the rows at a repeated depth, the wave gets the one next to the layer
+    beyond the interface.
     """
     velocity, gradient = _velocity_line(ma, phase)
     depths = ma.depths
@@ -1018,6 +1020,11 @@ def interface_waves(
                 continue
             layer, v_i = glide
             if v_i <= 0.0:
+                continue
+            if (
+                layer != far and max(abs(z - depth) for z in ends) <= _DEPTH_TOL
+                and interface_side(ma, phase, j, not above)[0] > 0.0
+            ):
                 continue
             x_crit = tau = 0.0
             for (k, h, va, vb, g), side in zip(legs, sides):

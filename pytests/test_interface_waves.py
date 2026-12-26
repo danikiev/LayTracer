@@ -247,6 +247,60 @@ def test_the_cases_of_table_4(case):
     assert first.tstar[0] == explicit.tstar[0]
 
 
+@pytest.mark.parametrize("repeated", [False, True])
+@pytest.mark.parametrize("gradient", [0.0, 0.3])
+@pytest.mark.parametrize("side", [1.0, -1.0])
+def test_two_endpoints_on_an_interface_are_on_its_slower_side(side, gradient, repeated):
+    """They take the side that does not carry the wave, with and without gradients (#40).
+
+    *side* is 1 if the slower layer lies above the interface and -1 if it lies below.
+    """
+    depth, slow, fast, x = 1000.0, 3000.0, 5500.0, 2000.0
+    upper, lower = (slow, fast) if side > 0.0 else (fast, slow)
+    # The velocities at the interface are the same; the faster layer slows down away from it.
+    model = _model([0.0, depth], [upper - gradient * depth, lower], [gradient, -side * gradient])
+    row = 1
+    if repeated:
+        thin = model.iloc[[1]].assign(Vp=9000.0, Vs=5000.0)
+        model = pd.concat([model.iloc[:1], thin, model.iloc[1:]], ignore_index=True)
+        row = 2 if side > 0.0 else 1
+    if gradient == 0.0:
+        model = model.drop(columns=["dVp_dz", "dVs_dz"])
+    # Without gradients, the direct wave in the lower layer is as early as the wave along its top.
+    modes = [{"itinerary": _head(depth)}]
+    if side < 0.0 or gradient != 0.0:
+        modes.append({"first_arrival": True})
+    cosine, p = np.sqrt(1.0 - (slow / fast) ** 2), 1.0 / fast
+    for mode in modes:
+        result = _trace([0.0, 0.0, depth], _line([x], depth), model, **mode, requested=[
+            "travel_times", "branches", "endpoint_cosines", "wavefront_curvatures",
+            "sensitivities"])
+        assert result.travel_times[0] == pytest.approx(x / fast, rel=1e-15)
+        assert result.branches[0] == row
+        np.testing.assert_allclose(result.endpoint_cosines[0], cosine, rtol=1e-14)
+        np.testing.assert_allclose(
+            result.wavefront_curvatures[0],
+            [[side * p**2 * slow * gradient / cosine, p * slow / x]] * 2, rtol=1e-13)
+        record = result.sensitivities[0]
+        assert record.dtravel_time_dsource[2] == pytest.approx(-side * cosine / slow, rel=1e-14)
+        assert record.dtravel_time_dreceiver[2] == pytest.approx(-side * cosine / slow, rel=1e-14)
+        carrier = len(model) - 1 if side > 0.0 else 0
+        assert list(record.vp_layer_indices) == [carrier]
+        assert record.dtravel_time_dvp[0] == pytest.approx(-x / fast**2, rel=1e-14)
+
+
+def test_two_endpoints_on_the_base_of_a_solid_over_a_fluid():
+    """No S wave runs in the fluid, so the endpoints of an S wave belong to the solid."""
+    model = _model([0.0, 1000.0], [4000.0, 1500.0], [0.5, 0.0]).assign(
+        Vs=[1500.0, 0.0], dVs_dz=[0.5, 0.0])
+    x, vs = 3000.0, 2000.0
+    result = _trace([0.0, 0.0, 1000.0], _line([x], 1000.0), model, itinerary=_head(1000.0, "SV"),
+                    requested=["travel_times", "endpoint_cosines", "sensitivities"])
+    assert result.travel_times[0] == pytest.approx(x / vs, rel=1e-15)
+    np.testing.assert_array_equal(result.endpoint_cosines[0], 0.0)
+    assert result.sensitivities[0].dtravel_time_dvs[0] == pytest.approx(-x / vs**2, rel=1e-14)
+
+
 EXCLUDED = {
     "head wave": (_model([0, 500, 1500], [2000, 4000, 4500], [1.0, 0.5, 0.0]), 500.0, 20.0),
     "head wave, below": (_model([0, 1000, 2000], [4000, 2000, 2600], [-0.5, 0.5, 0.0]),

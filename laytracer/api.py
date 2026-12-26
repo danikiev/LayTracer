@@ -2085,7 +2085,8 @@ def trace_rays(
     infinite :math:`X_p`, which leaves only the gradient term of
     :math:`\kappa_{\mathrm{in}}`. An endpoint on its interface takes the
     velocity on a side where the wave exists: the side of the other endpoint,
-    if possible. A receiver on the interface of the last interaction meets
+    if possible, or, for two endpoints on it, the side that does not carry
+    the wave. A receiver on the interface of the last interaction meets
     the outgoing wave there. The three outputs are NaN for coincident
     endpoints.
 
