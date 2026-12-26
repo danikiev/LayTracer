@@ -1,0 +1,5 @@
+Model,Example,Tops of the layers,VP at the tops (m/s),Gradients (1/s),Source depth,Offsets,Exact rays,Offsets with 2 or 3 rays,Offsets without a ray
+Model III,02,"0, 30, 70 km","2000, 5200, 6800","0.1, 0.04, 0.01",100 km,"5 to 300 km, every 5 km",60,0,0
+Five layers,07,"0, 100, 200, 300, 400, 500 m","1800, 2400, 2600, 2700, 2850, 2000","4, 0, 1, 0, 1.5, 0",10 m,"25 to 2600 m, every 25 m",113,18,9
+Transition zone,07,"0, 1000, 1100 m","2000, 2300, 2600","0.3, 3, 0.3",100 m,"100 to 8000 m, every 100 m",154,37,0
+Sediment layer,06,"0, 2000 m","1800, 4500","0.9, 0",1500 m,"100 to 6000 m, every 100 m",54,0,6

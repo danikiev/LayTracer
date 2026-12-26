@@ -1,0 +1,21 @@
+Item,Value
+Date,2026-12-26
+LayTracer commit,8d3ca1f
+Python,3.12.16
+Platform,Windows-11-10.0.26300-SP0
+Processor,"Intel64 Family 6 Model 170 Stepping 4, GenuineIntel"
+numpy,2.5.5
+scipy,1.18.1
+pandas,3.1.2
+mpmath,1.4.1
+pyrocko,2026.6.2
+obspy,1.5.1
+joblib,1.6.0
+matplotlib,3.11.2
+cmcrameri,2.0.2
+Threads,1
+Seed,none: the comparison has no random numbers
+Pairs,an arrival and an exact ray at the same offset differ by at most 50 ms and a relative 2e-3 of the ray parameter
+cake,"phases p and P; radii 1e10 to 1e14 m; a layer whose thickness is 1e-9 of the radius of its top is split in two, because cake divides by zero for it (Model III at R = 3e13 m, Five layers at R = 1e11 m, Five layers at R = 1e12 m, Transition zone at R = 1e11 m, Transition zone at R = 1e12 m)"
+TauPy,phases p and Pg; Earth-flattening transform with R = 6371 km; velocity tilt 1e-8 in the constant layers; ray_param_tol 1e-6 s/rad
+Command,python comparisons/turning_rays.py

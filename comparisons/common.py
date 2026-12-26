@@ -316,6 +316,40 @@ class _Family:
             x, t = x + 2 * dx, t + 2 * dt
         return x, t
 
+    def slopes(self, p: np.ndarray) -> np.ndarray:
+        """dX/dp of the rays with the ray parameters p (float64).
+
+        A part of a ray in one layer has dX/dp = h S/E + p^2 h S (va^2/eta(va) +
+        vb^2/eta(vb)) / E^2, with S = va + vb and E = eta(va) + eta(vb); the part
+        from va down to the turning point has dX/dp = -1 / (eta(va) p^2 g).
+        """
+        d = np.zeros_like(p)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            for h, va, vb, _ in self.legs:
+                ea = np.sqrt(np.maximum(1.0 - (p * va) ** 2, 0.0))
+                eb = np.sqrt(np.maximum(1.0 - (p * vb) ** 2, 0.0))
+                s, e = va + vb, ea + eb
+                d = d + h * s / e + p * p * h * s * (va * va / ea + vb * vb / eb) / (e * e)
+            if self.turn is not None:
+                va, g = self.turn
+                d = d - 2.0 / (np.sqrt(np.maximum(1.0 - (p * va) ** 2, 0.0)) * p * p * g)
+        return d
+
+    def slope(self, p, exact: bool = False):
+        """dX/dp of one ray (float64, or mpmath if exact)."""
+        if not exact:
+            return float(self.slopes(np.array([float(p)]))[0])
+        d = mpmath.mpf(0)
+        for h, va, vb, _ in self.legs:
+            h, va, vb = mpmath.mpf(h), mpmath.mpf(va), mpmath.mpf(vb)
+            ea, eb = mpmath.sqrt(1 - (p * va) ** 2), mpmath.sqrt(1 - (p * vb) ** 2)
+            s, e = va + vb, ea + eb
+            d += h * s / e + p * p * h * s * (va * va / ea + vb * vb / eb) / (e * e)
+        if self.turn is not None:
+            va, g = mpmath.mpf(self.turn[0]), mpmath.mpf(self.turn[1])
+            d -= 2 / (mpmath.sqrt(1 - (p * va) ** 2) * p * p * g)
+        return d
+
     def deepest(self, p: float) -> float:
         """Depth of the deepest point of the ray with the ray parameter p."""
         if self.turn is None:
@@ -489,6 +523,152 @@ def first_arrivals(model: GradientModel, z1: float, z2: float, offsets,
             second = float(min(others) - best[0]) if others else np.inf
             results.append((float(best[0]), best[2], best[3], best[4], second))
     return [np.array(column) for column in zip(*results)]
+
+
+def _pieces(family: _Family):
+    """(p_a, p_b, X(p_a), X(p_b)) of the pieces of a family on which X(p) is monotonic.
+
+    A dense scan of p in float64 finds the folds, where dX/dp changes its sign;
+    each fold is the root of dX/dp between two points of the scan.
+    """
+    from scipy.optimize import brentq
+
+    p = _scan(family.p_lo, family.p_hi)
+    x, d = family.offsets(p), family.slopes(p)
+    keep = np.isfinite(x) & np.isfinite(d)
+    p, x, d = p[keep], x[keep], d[keep]
+    ends = [(float(p[0]), float(x[0]))]
+    for i in np.flatnonzero(d[:-1] * d[1:] < 0):
+        fold = brentq(family.slope, float(p[i]), float(p[i + 1]), xtol=1e-300,
+                      rtol=4 * np.finfo(float).eps, maxiter=200)
+        ends.append((fold, family.offset_time(fold)[0]))
+    ends.append((float(p[-1]), float(x[-1])))
+    return [(pa, pb, xa, xb) for (pa, xa), (pb, xb) in zip(ends[:-1], ends[1:]) if pb > pa]
+
+
+def _families(model: GradientModel, z_deep: float, z_shallow: float):
+    """The family of rays without a turning point and one family for each layer with
+    g > 0 at or below z_deep, without the families that have no ray."""
+    families = [_Family(model, z_deep, z_shallow)]
+    families += [_Family(model, z_deep, z_shallow, k)
+                 for k in range(model.layer(z_deep), len(model.tops)) if model.g[k] > 0]
+    return [family for family in families if family.p_hi > family.p_lo]
+
+
+def branch_curves(model: GradientModel, z1: float, z2: float):
+    """Offset, time and KMAH index along each family of rays of the direct wave between the
+    depths z1 != z2, at the points of a dense scan of p (float64), for plots.
+
+    Returns a list of (turning layer, -1 without a turning point; X; T; KMAH index).
+    """
+    out = []
+    for family in _families(model, max(z1, z2), min(z1, z2)):
+        p = _scan(family.p_lo, family.p_hi)
+        with np.errstate(divide="ignore"):  # p = 0 of a turning family: X = T = inf
+            x, t = np.array([family.offset_time(q) for q in p]).T
+        kmah = (family.k is not None) & (family.slopes(p) > 0)
+        out.append((-1 if family.k is None else family.k, x, t, kmah.astype(int)))
+    return out
+
+
+def direct_rays(model: GradientModel, z1: float, z2: float, offsets,
+                digits: int = REFERENCE_DIGITS):
+    """Exact rays of the direct wave between the depths z1 != z2 at several offsets.
+
+    Each family of rays (``_Family``) is split at the folds of its offset X(p)
+    into pieces on which X is monotonic (``_pieces``), so a piece has at most
+    one ray at an offset, also next to a fold. Each ray is found in float64
+    and refined in mpmath. A ray at the junction of two families is kept once.
+
+    The KMAH index of a ray is the number of caustics that it touches. A ray
+    without a turning point touches none. A ray that turns touches one, between
+    its turning point and the shallower endpoint, where dX/dp > 0, and none where
+    dX/dp < 0: there the in-plane spreading changes its sign once on the upgoing
+    part of the ray, and nowhere else.
+
+    Returns, for each offset, the list of its rays sorted by time: (time, p,
+    turning layer (-1 without a turning point), KMAH index, depth of the deepest
+    point of the ray).
+    """
+    from scipy.optimize import brentq
+
+    z_deep, z_shallow = max(z1, z2), min(z1, z2)
+    if z_deep == z_shallow:
+        raise ValueError("the endpoints must be at different depths")
+    pieces = [(family, *piece) for family in _families(model, z_deep, z_shallow)
+              for piece in _pieces(family)]
+    results = []
+    for target in np.asarray(offsets, dtype=float):
+        rays = []
+        for family, pa, pb, xa, xb in pieces:
+            if not min(xa, xb) <= target <= max(xa, xb):
+                continue
+            try:
+                root = brentq(lambda q, f=family: f.offset_time(q)[0] - target, pa, pb,
+                              xtol=1e-300, rtol=4 * np.finfo(float).eps, maxiter=200)
+            except ValueError:  # the scalar and the scan disagree in the last digit
+                root = pa if abs(xa - target) < abs(xb - target) else pb
+            with mpmath.workdps(digits):
+                mt = mpmath.mpf(target)
+
+                def residual(q, family=family, mt=mt):
+                    return family.offset_time(q, exact=True)[0] - mt
+
+                lo = max(mpmath.mpf(root) * (1 - mpmath.mpf(1e-12)), mpmath.mpf(pa))
+                hi = min(mpmath.mpf(root) * (1 + mpmath.mpf(1e-12)), mpmath.mpf(pb))
+                if residual(lo) * residual(hi) > 0:
+                    lo, hi = mpmath.mpf(pa), mpmath.mpf(pb)
+                q = _illinois(residual, lo, hi, digits, mt)
+                turning = family.k is not None
+                rays.append((float(family.offset_time(q, exact=True)[1]), float(q),
+                             family.k if turning else -1,
+                             int(turning and family.slope(q, exact=True) > 0),
+                             family.deepest(float(q))))
+        rays.sort(key=lambda ray: ray[1])
+        unique = []
+        for ray in rays:
+            if unique and abs(ray[1] - unique[-1][1]) <= 1e-12 * ray[1] \
+                    and abs(ray[0] - unique[-1][0]) <= 1e-12 * ray[0]:
+                continue
+            unique.append(ray)
+        results.append(sorted(unique))
+    return results
+
+
+def reflection(model: GradientModel, z1: float, z2: float, depth: float, offset: float):
+    """Time and ray parameter of the reflection from the interface at ``depth``, below
+    both endpoints, at the offset, in float64; (NaN, NaN) where no ray reaches it.
+
+    The offset of the legs from both endpoints to the interface increases with p up
+    to 1/v of the largest velocity on the legs, so the ray at an offset is unique.
+    """
+    from scipy.optimize import brentq
+
+    legs = model.segments(z1, depth) + model.segments(z2, depth)
+    p_hi = 1.0 / max(v for leg in legs for v in leg[1:3])
+
+    def offset_of(p):
+        return sum(_leg(p, *leg, False)[0] for leg in legs) - offset
+
+    p_top = p_hi * (1 - 1e-15)
+    if offset_of(p_top) < 0:
+        return np.nan, np.nan
+    p = brentq(offset_of, 0.0, p_top, xtol=1e-300, rtol=4 * np.finfo(float).eps, maxiter=200)
+    return sum(_leg(p, *leg, False)[1] for leg in legs), p
+
+
+def interface_waves(model: GradientModel, z1: float, z2: float, offset: float):
+    """(time, ray parameter, row of the interface) of each path along an interface at the
+    offset (``_waves_along_interfaces``), in float64."""
+    out = []
+    for j, v_i, legs in _waves_along_interfaces(model, z1, z2):
+        x_legs = t_legs = 0.0
+        for leg in legs:
+            dx, dt = _leg(1.0 / v_i, *leg, False)
+            x_legs, t_legs = x_legs + dx, t_legs + dt
+        if offset >= x_legs * (1 - 1e-12):
+            out.append((t_legs + (offset - x_legs) / v_i, 1.0 / v_i, j))
+    return out
 
 
 # --------------------------------------------------------------------------

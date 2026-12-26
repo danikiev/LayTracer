@@ -1,0 +1,27 @@
+{
+  "date": "2026-12-26",
+  "laytracer_commit": "8d3ca1f",
+  "laytracer_modified": false,
+  "python": "3.12.16",
+  "platform": "Windows-11-10.0.26300-SP0",
+  "processor": "Intel64 Family 6 Model 170 Stepping 4, GenuineIntel",
+  "command": "python comparisons/turning_rays.py",
+  "rays": {
+    "model_iii": 60,
+    "five_layers": 113,
+    "transition_zone": 154,
+    "sediment": 54
+  },
+  "smallest_pv_reflection": 1.0018104750728891,
+  "versions": {
+    "numpy": "2.5.5",
+    "scipy": "1.18.1",
+    "pandas": "3.1.2",
+    "mpmath": "1.4.1",
+    "pyrocko": "2026.6.2",
+    "obspy": "1.5.1",
+    "joblib": "1.6.0",
+    "matplotlib": "3.11.2",
+    "cmcrameri": "2.0.2"
+  }
+}

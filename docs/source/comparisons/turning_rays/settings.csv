@@ -1,0 +1,62 @@
+Model,Code,Setting,Rays found,Other arrivals,Largest time error (s),Largest relative error of p,Run time per receiver (ms),TauP model build (s)
+Model III,cake,R = 1e10 m,60 of 60,,4.9e-04,2.2e-05,1.6,
+Model III,cake,R = 3e10 m,60 of 60,,1.6e-04,7.3e-06,0.81,
+Model III,cake,R = 1e11 m,60 of 60,,4.9e-05,2.2e-06,0.9,
+Model III,cake,R = 3e11 m,60 of 60,,1.6e-05,7.3e-07,1.1,
+Model III,cake,R = 1e12 m,60 of 60,,4.9e-06,2.2e-07,1.2,
+Model III,cake,R = 3e12 m,60 of 60,,1.6e-06,7.3e-08,1.1,
+Model III,cake,R = 1e13 m,60 of 60,,4.9e-07,2.2e-08,1.4,
+Model III,cake,R = 3e13 m,60 of 60,,1.6e-07,7.3e-09,1.2,
+Model III,cake,R = 1e14 m,60 of 60,,4.9e-08,2.2e-09,1.3,
+Model III,TauPy,"no sublayers, default sampling",60 of 60,,1.5e-02,4.1e-04,7,2.5
+Model III,TauPy,"sublayers 3000 m, default sampling",60 of 60,,4.0e-04,5.8e-06,8,3.1
+Model III,TauPy,"sublayers 1000 m, default sampling",60 of 60,,1.1e-04,2.4e-06,8.7,4.4
+Model III,TauPy,"sublayers 300 m, default sampling",60 of 60,,2.1e-05,4.7e-07,14,14
+Model III,TauPy,"sublayers 100 m, default sampling",60 of 60,,3.4e-06,6.4e-08,34,140
+Model III,TauPy,"sublayers 100 m, fine sampling",60 of 60,,2.7e-06,5.6e-08,43,200
+Model III,TauPy,"sublayers 100 m, finer sampling",60 of 60,,9.3e-07,2.3e-08,70,610
+Five layers,cake,R = 1e10 m,113 of 113,"128 reflections, 80 other",2.7e-08,5.7e-08,7,
+Five layers,cake,R = 3e10 m,113 of 113,128 reflections,1.6e-08,2.0e-08,6.9,
+Five layers,cake,R = 1e11 m,113 of 113,128 reflections,2.2e-08,1.3e-08,14,
+Five layers,cake,R = 3e11 m,113 of 113,128 reflections,5.9e-08,2.7e-08,6.4,
+Five layers,cake,R = 1e12 m,113 of 113,128 reflections,2.0e-07,1.1e-07,7.8,
+Five layers,cake,R = 3e12 m,113 of 113,128 reflections,7.0e-07,2.1e-07,9.1,
+Five layers,cake,R = 1e13 m,113 of 113,128 reflections,1.9e-06,3.6e-07,10,
+Five layers,cake,R = 3e13 m,113 of 113,128 reflections,8.6e-06,1.2e-06,9.4,
+Five layers,cake,R = 1e14 m,113 of 113,128 reflections,2.4e-05,5.2e-06,10,
+Five layers,TauPy,"no sublayers, default sampling",113 of 113,"128 reflections, 97 along an interface",1.3e-06,7.5e-05,43,3.7
+Five layers,TauPy,"sublayers 10 m, default sampling",113 of 113,"128 reflections, 97 along an interface",8.7e-07,7.6e-05,44,4.9
+Five layers,TauPy,"sublayers 3 m, default sampling",113 of 113,"128 reflections, 97 along an interface",1.4e-07,2.0e-05,46,8.3
+Five layers,TauPy,"sublayers 1 m, default sampling",113 of 113,"128 reflections, 97 along an interface",7.0e-08,1.9e-05,50,24
+Five layers,TauPy,"sublayers 1 m, fine sampling",113 of 113,"128 reflections, 97 along an interface",1.6e-08,6.8e-06,40,67
+Five layers,TauPy,"sublayers 1 m, finer sampling",113 of 113,"128 reflections, 97 along an interface",3.3e-09,1.2e-06,43,520
+Transition zone,cake,R = 1e10 m,154 of 154,,4.6e-07,3.5e-07,1.6,
+Transition zone,cake,R = 3e10 m,154 of 154,,1.5e-07,1.2e-07,1.7,
+Transition zone,cake,R = 1e11 m,154 of 154,,4.6e-08,3.5e-08,1.7,
+Transition zone,cake,R = 3e11 m,154 of 154,,1.5e-08,1.2e-08,1.6,
+Transition zone,cake,R = 1e12 m,154 of 154,,4.7e-09,8.7e-09,2,
+Transition zone,cake,R = 3e12 m,154 of 154,,1.6e-09,1.2e-09,1.8,
+Transition zone,cake,R = 1e13 m,154 of 154,,4.7e-10,3.5e-10,1.2,
+Transition zone,cake,R = 3e13 m,154 of 154,,1.6e-10,1.2e-10,2.1,
+Transition zone,cake,R = 1e14 m,154 of 154,,4.8e-11,3.5e-11,2,
+Transition zone,TauPy,"no sublayers, default sampling",154 of 154,,2.9e-04,3.7e-04,13,2.2
+Transition zone,TauPy,"sublayers 30 m, default sampling",154 of 154,,2.6e-06,4.9e-05,13,3.8
+Transition zone,TauPy,"sublayers 10 m, default sampling",154 of 154,,6.1e-07,1.7e-05,13,5.6
+Transition zone,TauPy,"sublayers 3 m, default sampling",154 of 154,,3.0e-07,1.7e-05,17,27
+Transition zone,TauPy,"sublayers 3 m, fine sampling",154 of 154,,9.5e-08,5.6e-06,14,63
+Transition zone,TauPy,"sublayers 3 m, finer sampling",154 of 154,,1.9e-08,7.4e-07,18,290
+Sediment layer,cake,R = 1e10 m,54 of 54,32 reflections,1.5e-07,3.0e-07,1.3,
+Sediment layer,cake,R = 3e10 m,54 of 54,"32 reflections, 30 other",5.0e-08,1.0e-07,1.4,
+Sediment layer,cake,R = 1e11 m,54 of 54,32 reflections,1.5e-08,3.0e-08,1.4,
+Sediment layer,cake,R = 3e11 m,54 of 54,32 reflections,5.0e-09,1.0e-08,1.2,
+Sediment layer,cake,R = 1e12 m,54 of 54,32 reflections,1.5e-09,3.0e-09,0.93,
+Sediment layer,cake,R = 3e12 m,54 of 54,32 reflections,5.0e-10,9.9e-10,1.4,
+Sediment layer,cake,R = 1e13 m,54 of 54,32 reflections,1.5e-10,3.0e-10,1.5,
+Sediment layer,cake,R = 3e13 m,54 of 54,32 reflections,5.1e-11,9.8e-11,1.3,
+Sediment layer,cake,R = 1e14 m,54 of 54,32 reflections,1.6e-11,2.8e-11,1.4,
+Sediment layer,TauPy,"no sublayers, default sampling",53 of 54,"32 reflections, 39 along an interface",1.8e-04,2.0e-04,20,2.3
+Sediment layer,TauPy,"sublayers 30 m, default sampling",54 of 54,"33 reflections, 39 along an interface",1.7e-06,3.1e-05,30,4.3
+Sediment layer,TauPy,"sublayers 10 m, default sampling",54 of 54,"33 reflections, 39 along an interface",1.1e-06,2.2e-05,28,7
+Sediment layer,TauPy,"sublayers 3 m, default sampling",54 of 54,"33 reflections, 39 along an interface",1.3e-07,4.9e-06,50,43
+Sediment layer,TauPy,"sublayers 3 m, fine sampling",54 of 54,"33 reflections, 39 along an interface",1.2e-07,5.3e-06,51,81
+Sediment layer,TauPy,"sublayers 3 m, finer sampling",54 of 54,"33 reflections, 39 along an interface",2.2e-08,2.0e-06,300,430

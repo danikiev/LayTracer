@@ -16,6 +16,7 @@ LayTracer with exact solutions and with other codes.
 | `direct_waves.py` | Direct waves in layered models | 10 to 20 minutes |
 | `head_waves.py` | Head waves and first arrivals | 1 to 2 minutes |
 | `gradient_first_arrivals.py` | First arrivals in layers with velocity gradients | 3 to 5 minutes |
+| `turning_rays.py` | Turning rays and later arrivals | 10 to 20 minutes |
 | `check_pages.py` | All pages: the check of the stored results | less than a minute |
 
 ## Environment
@@ -41,6 +42,7 @@ From the repository root:
 python comparisons/direct_waves.py
 python comparisons/head_waves.py
 python comparisons/gradient_first_arrivals.py
+python comparisons/turning_rays.py
 ```
 
 Each script limits BLAS, OpenMP and Numba to one thread, so that the run times
@@ -95,6 +97,7 @@ and `stored.npz`), so it does not need the other codes:
 python comparisons/direct_waves.py --laytracer-only
 python comparisons/head_waves.py --laytracer-only
 python comparisons/gradient_first_arrivals.py --laytracer-only
+python comparisons/turning_rays.py --laytracer-only
 ```
 
 The table of the run information on the page keeps the information on the

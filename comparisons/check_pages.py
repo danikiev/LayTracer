@@ -74,6 +74,15 @@ def statistic(kind: str, values, reference=None, mask=None):
     return float(np.max(error))
 
 
+def join_outputs(results, name: str) -> np.ndarray:
+    """One output of the results of several calls, one call for each receiver, joined in
+    the order of the receivers; ``ray_counts`` gives the number of rays of each call."""
+    if name == "ray_counts":
+        return np.array([np.size(result.travel_times) for result in results], dtype=np.int64)
+    return np.concatenate([np.atleast_1d(np.asarray(getattr(result, name)))
+                           for result in results])
+
+
 def save_sample(path: Path, *, calls, models, arrays, statistics, info) -> None:
     """Write the sample of a page.
 
@@ -83,7 +92,9 @@ def save_sample(path: Path, *, calls, models, arrays, statistics, info) -> None:
     ``dip`` as the dict of the arguments of ``LayerDip``), and
     ``outputs``: for each output name, ``{"exact": True}``, the tolerances
     ``{"rtol": ..., "atol": ...}``, or ``{"values": False}``, which compares only the
-    pattern of missing values. The stored output values are in ``arrays`` under
+    pattern of missing values. With ``"per_receiver": True``, the function is called
+    once for each receiver (a row of the receivers array) and the outputs of all calls
+    are joined (:func:`join_outputs`). The stored output values are in ``arrays`` under
     ``"<call>__<output>"``. Each entry of ``statistics`` gives ``label``, ``kind`` (see
     :func:`statistic`), ``call``, ``output``, ``reference`` and ``mask`` (keys of
     ``arrays`` or None), ``format``, ``value``, ``printed`` and ``floor``, the rounding
@@ -150,20 +161,25 @@ def check_page(path: Path) -> tuple[list[str], dict]:
                                         origin=tuple(dip["origin"]))
         model = pd.DataFrame(spec["models"][call["model"]])
         source = np.asarray(call["source"], dtype=float)
+        receivers = arrays[call["receivers"]]
         try:
             function = getattr(lt, call["function"])
-            result = function(source, arrays[call["receivers"]], model, **kwargs)
+            if call.get("per_receiver"):
+                results = [function(source, receiver, model, **kwargs) for receiver in receivers]
+            else:
+                result = function(source, receivers, model, **kwargs)
         except Exception as error:  # an API change is also a reason to recompute
             problems.append(f"{call['name']}: the call fails with {type(error).__name__}: {error}")
             continue
         for name, rule in call["outputs"].items():
             key = f"{call['name']}__{name}"
-            new[key] = np.asarray(getattr(result, name))
+            new[key] = (join_outputs(results, name) if call.get("per_receiver")
+                        else np.asarray(getattr(result, name)))
             problems += _compare(f"{call['name']}, {name}", arrays[key], new[key], rule)
     for item in spec["statistics"]:
         key = f"{item['call']}__{item['output']}"
-        if key not in new:
-            continue  # its call failed, which is reported above
+        if key not in new or new[key].shape != arrays[key].shape:
+            continue  # its call failed, or the output changed its shape: both are reported above
         value = statistic(item["kind"], new[key],
                           arrays[item["reference"]] if item.get("reference") else None,
                           arrays[item["mask"]] if item.get("mask") else None)
