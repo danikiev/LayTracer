@@ -1,0 +1,7 @@
+Waves,Example,Interfaces,Source depth,Offsets,Exact rays
+Five layers: PP and PS reflections,07,"100, 200, 400, 500 m",10 m,"25 to 4000 m, every 25 m",837
+Five layers: head wave along 100 m,07,100 m,10 m,"25 to 4000 m, every 25 m",148
+Five layers: waves along 300 and 500 m,07,"300, 500 m",10 m,"25 to 4000 m, every 25 m",139
+Sediment layer: PP and PS reflections,06,2000 m,1500 m,"100 to 6000 m, every 100 m",83
+Sediment layer: head wave along 2000 m,06,2000 m,1500 m,"100 to 6000 m, every 100 m",39
+Model III: P to S at 30 km,02,30 km,100 km,"5 to 300 km, every 5 km",56

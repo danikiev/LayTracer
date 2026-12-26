@@ -1,0 +1,86 @@
+Waves,Code,Setting,Rays found,Other arrivals,Largest time error (s),Largest relative error of p,Run time per receiver (ms),TauP model build (s)
+Five layers: PP and PS reflections,cake,R = 1e10 m,837 of 837,,4.6e-08,8.8e-08,2.3,
+Five layers: PP and PS reflections,cake,R = 3e10 m,837 of 837,,6.5e-08,3.3e-07,2.4,
+Five layers: PP and PS reflections,cake,R = 1e11 m,837 of 837,,1.5e-07,1.9e-06,4.2,
+Five layers: PP and PS reflections,cake,R = 3e11 m,837 of 837,,3.2e-07,2.2e-06,2.5,
+Five layers: PP and PS reflections,cake,R = 1e12 m,837 of 837,,1.7e-06,6.6e-06,2.6,
+Five layers: PP and PS reflections,cake,R = 3e12 m,837 of 837,,4.1e-06,2.4e-05,2.6,
+Five layers: PP and PS reflections,cake,R = 1e13 m,837 of 837,,1.4e-05,8.1e-05,2.9,
+Five layers: PP and PS reflections,cake,R = 3e13 m,837 of 837,,5.3e-05,2.1e-04,3.1,
+Five layers: PP and PS reflections,cake,R = 1e14 m,837 of 837,,1.3e-04,7.3e-04,2.9,
+Five layers: PP and PS reflections,TauPy,"no sublayers, default sampling",837 of 837,,1.0e-06,2.0e-06,7.9,3
+Five layers: PP and PS reflections,TauPy,"sublayers 10 m, default sampling",837 of 837,,6.8e-07,1.6e-06,7.9,3.9
+Five layers: PP and PS reflections,TauPy,"sublayers 3 m, default sampling",837 of 837,,1.3e-07,5.7e-07,8.1,6.5
+Five layers: PP and PS reflections,TauPy,"sublayers 1 m, default sampling",837 of 837,,6.6e-08,2.2e-07,7.7,18
+Five layers: PP and PS reflections,TauPy,"sublayers 1 m, fine sampling",837 of 837,,1.6e-08,6.4e-08,8,50
+Five layers: PP and PS reflections,TauPy,"sublayers 1 m, finer sampling",837 of 837,,3.9e-09,1.5e-08,9.1,430
+Five layers: head wave along 100 m,cake,R = 1e10 m,148 of 148,148 repeated,1.6e-08,1.0e-08,0.014,
+Five layers: head wave along 100 m,cake,R = 3e10 m,148 of 148,148 repeated,5.3e-09,3.3e-09,0.027,
+Five layers: head wave along 100 m,cake,R = 1e11 m,148 of 148,148 repeated,1.6e-09,1.0e-09,0.028,
+Five layers: head wave along 100 m,cake,R = 3e11 m,148 of 148,148 repeated,5.3e-10,3.3e-10,0.017,
+Five layers: head wave along 100 m,cake,R = 1e12 m,148 of 148,148 repeated,1.6e-10,1.0e-10,0.018,
+Five layers: head wave along 100 m,cake,R = 3e12 m,148 of 148,148 repeated,5.3e-11,3.3e-11,0.015,
+Five layers: head wave along 100 m,cake,R = 1e13 m,148 of 148,148 repeated,1.6e-11,1.0e-11,0.023,
+Five layers: head wave along 100 m,cake,R = 3e13 m,148 of 148,148 repeated,5.3e-12,3.3e-12,0.013,
+Five layers: head wave along 100 m,cake,R = 1e14 m,148 of 148,148 repeated,1.6e-12,1.0e-12,0.024,
+Five layers: head wave along 100 m,TauPy,"no sublayers, default sampling",148 of 148,,1.9e-07,1.0e-08,2.2,3
+Five layers: head wave along 100 m,TauPy,"sublayers 10 m, default sampling",148 of 148,,1.0e-07,1.0e-08,2.4,3.9
+Five layers: head wave along 100 m,TauPy,"sublayers 3 m, default sampling",148 of 148,,8.4e-08,1.0e-08,2.4,6.5
+Five layers: head wave along 100 m,TauPy,"sublayers 1 m, default sampling",148 of 148,,5.5e-08,1.0e-08,1.5,18
+Five layers: head wave along 100 m,TauPy,"sublayers 1 m, fine sampling",148 of 148,,2.4e-08,1.0e-08,1.9,50
+Five layers: head wave along 100 m,TauPy,"sublayers 1 m, finer sampling",148 of 148,,1.6e-08,1.0e-08,2.3,430
+Five layers: waves along 300 and 500 m,cake,R = 1e10 m,139 of 139,139 repeated,5.3e-08,1.5e-07,0.0093,
+Five layers: waves along 300 and 500 m,cake,R = 3e10 m,139 of 139,139 repeated,2.2e-08,1.2e-07,0.02,
+Five layers: waves along 300 and 500 m,cake,R = 1e11 m,139 of 139,139 repeated,1.7e-08,1.0e-07,0.015,
+Five layers: waves along 300 and 500 m,cake,R = 3e11 m,139 of 139,139 repeated,2.1e-08,1.0e-07,0.01,
+Five layers: waves along 300 and 500 m,cake,R = 1e12 m,139 of 139,139 repeated,1.2e-07,1.0e-07,0.011,
+Five layers: waves along 300 and 500 m,cake,R = 3e12 m,139 of 139,139 repeated,3.5e-07,1.0e-07,0.0089,
+Five layers: waves along 300 and 500 m,cake,R = 1e13 m,139 of 139,139 repeated,6.1e-07,1.0e-07,0.016,
+Five layers: waves along 300 and 500 m,cake,R = 3e13 m,139 of 139,139 repeated,2.4e-06,1.0e-07,0.0089,
+Five layers: waves along 300 and 500 m,cake,R = 1e14 m,139 of 139,139 repeated,1.6e-05,1.0e-07,0.016,
+Sediment layer: PP and PS reflections,cake,R = 1e10 m,82 of 83,,1.5e-07,3.0e-07,0.46,
+Sediment layer: PP and PS reflections,cake,R = 3e10 m,82 of 83,,4.9e-08,1.0e-07,0.51,
+Sediment layer: PP and PS reflections,cake,R = 1e11 m,82 of 83,,1.5e-08,3.0e-08,0.47,
+Sediment layer: PP and PS reflections,cake,R = 3e11 m,82 of 83,,4.9e-09,1.0e-08,0.55,
+Sediment layer: PP and PS reflections,cake,R = 1e12 m,82 of 83,,1.5e-09,3.0e-09,0.47,
+Sediment layer: PP and PS reflections,cake,R = 3e12 m,82 of 83,,4.9e-10,9.9e-10,0.48,
+Sediment layer: PP and PS reflections,cake,R = 1e13 m,82 of 83,,1.5e-10,3.0e-10,0.51,
+Sediment layer: PP and PS reflections,cake,R = 3e13 m,82 of 83,,4.9e-11,9.8e-11,0.48,
+Sediment layer: PP and PS reflections,cake,R = 1e14 m,82 of 83,,1.5e-11,2.8e-11,0.44,
+Sediment layer: PP and PS reflections,TauPy,"no sublayers, default sampling",82 of 83,,9.0e-04,3.2e-04,4.4,1.9
+Sediment layer: PP and PS reflections,TauPy,"sublayers 30 m, default sampling",83 of 83,,1.6e-06,8.7e-07,5.6,3.3
+Sediment layer: PP and PS reflections,TauPy,"sublayers 10 m, default sampling",83 of 83,,9.9e-07,5.3e-07,7.2,5.2
+Sediment layer: PP and PS reflections,TauPy,"sublayers 3 m, default sampling",83 of 83,,1.7e-07,6.9e-08,13,32
+Sediment layer: PP and PS reflections,TauPy,"sublayers 3 m, fine sampling",83 of 83,,1.2e-07,6.2e-08,18,62
+Sediment layer: PP and PS reflections,TauPy,"sublayers 3 m, finer sampling",83 of 83,,2.1e-08,1.9e-08,130,350
+Sediment layer: head wave along 2000 m,cake,R = 1e10 m,39 of 39,39 repeated,2.2e-07,2.0e-07,0.016,
+Sediment layer: head wave along 2000 m,cake,R = 3e10 m,39 of 39,39 repeated,7.3e-08,6.7e-08,0.019,
+Sediment layer: head wave along 2000 m,cake,R = 1e11 m,39 of 39,39 repeated,2.2e-08,2.0e-08,0.013,
+Sediment layer: head wave along 2000 m,cake,R = 3e11 m,39 of 39,39 repeated,7.3e-09,6.7e-09,0.032,
+Sediment layer: head wave along 2000 m,cake,R = 1e12 m,39 of 39,39 repeated,2.2e-09,2.0e-09,0.019,
+Sediment layer: head wave along 2000 m,cake,R = 3e12 m,39 of 39,39 repeated,7.3e-10,6.7e-10,0.015,
+Sediment layer: head wave along 2000 m,cake,R = 1e13 m,39 of 39,39 repeated,2.2e-10,2.0e-10,0.029,
+Sediment layer: head wave along 2000 m,cake,R = 3e13 m,39 of 39,39 repeated,7.3e-11,6.7e-11,0.0094,
+Sediment layer: head wave along 2000 m,cake,R = 1e14 m,39 of 39,39 repeated,2.2e-11,2.0e-11,0.017,
+Sediment layer: head wave along 2000 m,TauPy,"no sublayers, default sampling",39 of 39,,9.3e-05,1.0e-08,1.3,1.9
+Sediment layer: head wave along 2000 m,TauPy,"sublayers 30 m, default sampling",39 of 39,,1.1e-06,1.0e-08,1.1,3.3
+Sediment layer: head wave along 2000 m,TauPy,"sublayers 10 m, default sampling",39 of 39,,6.7e-07,1.0e-08,1.5,5.2
+Sediment layer: head wave along 2000 m,TauPy,"sublayers 3 m, default sampling",39 of 39,,8.9e-08,1.0e-08,1.7,32
+Sediment layer: head wave along 2000 m,TauPy,"sublayers 3 m, fine sampling",39 of 39,,8.6e-08,1.0e-08,1.3,62
+Sediment layer: head wave along 2000 m,TauPy,"sublayers 3 m, finer sampling",39 of 39,,2.1e-08,1.0e-08,2.1,350
+Model III: P to S at 30 km,cake,R = 1e10 m,56 of 56,,4.6e-04,2.2e-05,0.79,
+Model III: P to S at 30 km,cake,R = 3e10 m,56 of 56,,1.5e-04,7.3e-06,0.76,
+Model III: P to S at 30 km,cake,R = 1e11 m,56 of 56,,4.6e-05,2.2e-06,0.94,
+Model III: P to S at 30 km,cake,R = 3e11 m,56 of 56,,1.5e-05,7.3e-07,1.1,
+Model III: P to S at 30 km,cake,R = 1e12 m,56 of 56,,4.6e-06,2.2e-07,0.74,
+Model III: P to S at 30 km,cake,R = 3e12 m,56 of 56,,1.5e-06,7.3e-08,0.93,
+Model III: P to S at 30 km,cake,R = 1e13 m,56 of 56,,4.6e-07,2.2e-08,0.85,
+Model III: P to S at 30 km,cake,R = 3e13 m,56 of 56,,1.5e-07,7.3e-09,0.83,
+Model III: P to S at 30 km,cake,R = 1e14 m,56 of 56,,4.6e-08,2.2e-09,0.82,
+Model III: P to S at 30 km,TauPy,"no sublayers, default sampling",56 of 56,,1.7e-02,3.9e-04,6.3,2
+Model III: P to S at 30 km,TauPy,"sublayers 3000 m, default sampling",56 of 56,,6.9e-04,7.6e-06,5,2.4
+Model III: P to S at 30 km,TauPy,"sublayers 1000 m, default sampling",56 of 56,,1.0e-04,2.0e-06,7.4,3.6
+Model III: P to S at 30 km,TauPy,"sublayers 300 m, default sampling",56 of 56,,2.0e-05,2.9e-07,10,12
+Model III: P to S at 30 km,TauPy,"sublayers 100 m, default sampling",56 of 56,,6.5e-06,6.1e-08,29,100
+Model III: P to S at 30 km,TauPy,"sublayers 100 m, fine sampling",56 of 56,,3.4e-06,4.3e-08,36,160
+Model III: P to S at 30 km,TauPy,"sublayers 100 m, finer sampling",56 of 56,,9.9e-07,2.2e-08,82,520

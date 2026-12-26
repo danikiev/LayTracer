@@ -89,7 +89,9 @@ def save_sample(path: Path, *, calls, models, arrays, statistics, info) -> None:
     ``calls`` lists the LayTracer calls: ``name``, ``function`` (called as
     ``function(source, receivers, model, **kwargs)``), ``model`` (a key of
     ``models``), ``source``, ``receivers`` (a key of ``arrays``), ``kwargs`` (a
-    ``dip`` as the dict of the arguments of ``LayerDip``), and
+    ``dip`` as the dict of the arguments of ``LayerDip``, an ``itinerary`` as the dict
+    of ``source_phase`` and ``interactions``, a list of the arguments of each
+    ``Interaction``), and
     ``outputs``: for each output name, ``{"exact": True}``, the tolerances
     ``{"rtol": ..., "atol": ...}``, or ``{"values": False}``, which compares only the
     pattern of missing values. With ``"per_receiver": True``, the function is called
@@ -159,6 +161,11 @@ def check_page(path: Path) -> tuple[list[str], dict]:
             dip = kwargs["dip"]
             kwargs["dip"] = lt.LayerDip(angle=dip["angle"], azimuth=dip["azimuth"],
                                         origin=tuple(dip["origin"]))
+        if "itinerary" in kwargs:
+            itinerary = kwargs["itinerary"]
+            kwargs["itinerary"] = lt.RayItinerary(
+                itinerary["source_phase"],
+                [lt.Interaction(*step) for step in itinerary["interactions"]])
         model = pd.DataFrame(spec["models"][call["model"]])
         source = np.asarray(call["source"], dtype=float)
         receivers = arrays[call["receivers"]]

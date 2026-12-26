@@ -671,6 +671,68 @@ def interface_waves(model: GradientModel, z1: float, z2: float, offset: float):
     return out
 
 
+def legs_offset_time(legs, p, exact: bool = False):
+    """Offset and time of the ray with the ray parameter p through the legs (thickness,
+    velocity at the top, velocity at the bottom, gradient), none of which turns."""
+    x = t = mpmath.mpf(0) if exact else 0.0
+    for leg in legs:
+        dx, dt = _leg(p, *leg, exact)
+        x, t = x + dx, t + dt
+    return x, t
+
+
+def ray_through_legs(legs, offset: float, digits: int = REFERENCE_DIGITS):
+    """Time and ray parameter of the ray through the legs that reaches the offset, in
+    mpmath; (NaN, NaN) where no ray reaches it.
+
+    The legs are the parts of the layers that the ray crosses, each once, for example
+    from both endpoints down to a reflector. The offset of each leg increases with p up
+    to 1/vmax, the largest velocity on the legs, so the ray at an offset is unique. A leg
+    in a layer of constant velocity vmax becomes horizontal at p = 1/vmax, and its
+    offset grows without bound. Otherwise vmax is at the lower end of a leg in a
+    gradient layer, where the ray of p = 1/vmax becomes horizontal, and no ray reaches a
+    larger offset than this one.
+    """
+    vmax = max(v for leg in legs for v in leg[1:3])
+    unbounded = any(g == 0.0 and va == vmax for _, va, _, g in legs)
+    with mpmath.workdps(digits):
+        target = mpmath.mpf(offset)
+        p_end = 1 / mpmath.mpf(vmax)
+        if target == 0:
+            p = mpmath.mpf(0)
+        else:
+            if unbounded:
+                hi = p_end * (1 - mpmath.mpf(10) ** -3)
+                while legs_offset_time(legs, hi, True)[0] < target:
+                    hi = p_end - (p_end - hi) / 1000
+            else:
+                hi = p_end
+                if legs_offset_time(legs, hi, True)[0] < target:
+                    return np.nan, np.nan
+            p = _illinois(lambda q: legs_offset_time(legs, q, True)[0] - target,
+                          mpmath.mpf(0), hi, digits, target)
+        return float(legs_offset_time(legs, p, True)[1]), float(p)
+
+
+def head_wave_through_legs(legs, v_head: float, offset: float,
+                           digits: int = REFERENCE_DIGITS) -> float:
+    """Time of the wave along an interface at the velocity v_head, in mpmath; NaN at the
+    offsets before it starts. Its ray parameter is 1/v_head.
+
+    The legs are the parts of the layers between both endpoints and the interface. No
+    velocity on them may be larger than v_head, and only a leg in a gradient layer may
+    reach it, at the interface.
+    """
+    if max(v for leg in legs for v in leg[1:3]) > v_head * (1 + 1e-12) \
+            or any(g == 0.0 and va >= v_head for _, va, _, g in legs):
+        raise ValueError("a leg reaches the velocity of the wave along the interface")
+    with mpmath.workdps(digits):
+        p = 1 / mpmath.mpf(v_head)
+        x, t = legs_offset_time(legs, p, True)
+        target = mpmath.mpf(offset)
+        return np.nan if target < x else float(t + (target - x) * p)
+
+
 # --------------------------------------------------------------------------
 # Run information
 # --------------------------------------------------------------------------
@@ -716,6 +778,12 @@ def run_information(packages, **extra) -> dict:
 
 def write_json(data: dict, path: Path) -> None:
     path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+
+
+def records_json(frame) -> str:
+    """The rows of a table as JSON, with every float exact. ``DataFrame.to_json`` keeps only
+    10 decimal places, which turns small errors into 0."""
+    return json.dumps(frame.to_dict(orient="records"))
 
 
 def configure_matplotlib() -> None:

@@ -1,0 +1,13 @@
+Waves,Offset tolerance tol (m),Rays found,Rays without a result,Results without a ray,Largest time error (s),Largest relative error of p,Run time per receiver (ms)
+Five layers: PP and PS reflections,1e-4,837 of 837,0,0,3.9e-08,4.1e-07,0.28
+Five layers: PP and PS reflections,1e-9,837 of 837,0,0,4.0e-13,9.5e-12,0.31
+Five layers: head wave along 100 m,1e-4,148 of 148,0,0,2.2e-16,0,0.53
+Five layers: head wave along 100 m,1e-9,148 of 148,0,0,2.2e-16,0,0.35
+Five layers: waves along 300 and 500 m,1e-4,139 of 139,0,0,2.2e-16,0,0.27
+Five layers: waves along 300 and 500 m,1e-9,139 of 139,0,0,2.2e-16,0,0.3
+Sediment layer: PP and PS reflections,1e-4,83 of 83,0,0,2.6e-08,2.3e-07,0.36
+Sediment layer: PP and PS reflections,1e-9,83 of 83,0,0,1.3e-13,5.7e-12,0.35
+Sediment layer: head wave along 2000 m,1e-4,39 of 39,0,0,4.4e-16,0,0.31
+Sediment layer: head wave along 2000 m,1e-9,39 of 39,0,0,4.4e-16,0,0.37
+Model III: P to S at 30 km,1e-4,56 of 56,0,0,9.6e-09,7.6e-10,0.35
+Model III: P to S at 30 km,1e-9,56 of 56,0,0,5.7e-14,1.4e-13,0.37

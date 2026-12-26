@@ -35,3 +35,4 @@ again.
    head_waves
    gradient_first_arrivals
    turning_rays
+   gradient_interactions

@@ -393,10 +393,13 @@ def cake_pieces(frame, radius, z_bottom):
     return out
 
 
-def write_nd(frame, layers, path: Path, transform) -> Path:
+def write_nd(frame, layers, path: Path, transform, interfaces=(), keywords=None) -> Path:
     """A model file in the nd format (km, km/s, g/cm^3); ``transform(z, k, sign)`` gives the
     depth and the factor of the velocities at the top (sign -1) and the bottom (+1) of a
-    layer."""
+    layer. The depth of a top is repeated where the velocities jump and at the depths of
+    ``interfaces``. ``keywords`` maps a depth to a keyword line, such as ``mantle``,
+    before the top at that depth."""
+    keywords = keywords or {}
     lines, last = [], None
     for a, b, k in layers:
         rho = float(frame["Rho"].iloc[k]) / 1000
@@ -405,7 +408,10 @@ def write_nd(frame, layers, path: Path, transform) -> Path:
             depth_km, factor = transform(z, k, sign)
             ends.append((depth_km, velocity(frame, k, z, "Vp") * factor,
                          velocity(frame, k, z, "Vs") * factor))
-        if last is None or abs(last[1] - ends[0][1]) > 1e-12 or abs(last[2] - ends[0][2]) > 1e-12:
+        keyword = [word for depth, word in keywords.items() if abs(a - depth) < 1e-6]
+        lines += keyword
+        if last is None or keyword or any(abs(a - depth) < 1e-6 for depth in interfaces) \
+                or abs(last[1] - ends[0][1]) > 1e-12 or abs(last[2] - ends[0][2]) > 1e-12:
             lines.append(f"{ends[0][0]:.12f} {ends[0][1]:.15f} {ends[0][2]:.15f} {rho:.6f}")
         lines.append(f"{ends[1][0]:.12f} {ends[1][1]:.15f} {ends[1][2]:.15f} {rho:.6f}")
         last = ends[1]
@@ -419,26 +425,29 @@ def taup_depth_km(z) -> float:
     return float(f"{EARTH_RADIUS_M * (1.0 - math.exp(-float(z) / EARTH_RADIUS_M)) / 1000:.12f}")
 
 
-def write_taup_nd(frame, layers, path: Path) -> Path:
+def write_taup_nd(frame, layers, path: Path, moho=None) -> Path:
     """The Earth-flattening transform of the layers as a model file of TauP.
 
     A flat depth z maps to the radius R exp(-z/R) and a velocity v to v exp(-z/R).
     In a constant layer the spherical slowness is then constant, which TauP cannot
     build, so its velocity at the top is multiplied by 1 - TAUPY_TILT and at its
     bottom by 1 + TAUPY_TILT. The layers below the model are a placeholder that the
-    phases p and Pg do not reach: the keyword ``mantle`` marks the bottom of the model.
+    phases p and Pg do not reach: the keyword ``mantle`` marks the bottom of the model,
+    or the interface at the flat depth ``moho``, along which TauP gives the head wave Pn.
     """
     def transform(z, k, sign):
         tilt = TAUPY_TILT if float(frame["dVp_dz"].iloc[k]) == 0.0 else 0.0
         return taup_depth_km(z), math.exp(-z / EARTH_RADIUS_M) / 1000 * (1 + sign * tilt)
 
-    write_nd(frame, layers, path, transform)
-    top_speed = max(float(line.split()[1]) for line in path.read_text().splitlines())
+    write_nd(frame, layers, path, transform, keywords={} if moho is None else {moho: "mantle"})
+    top_speed = max(float(line.split()[1]) for line in path.read_text().splitlines()
+                    if line[:1].isdigit())
     vm = max(8.0, 1.2 * top_speed)
     deepest = taup_depth_km(layers[-1][1])
-    extra = ["mantle", f"{deepest:.12f} {vm:.4f} {vm / 1.8:.4f} 3.3",
-             f"2891.0 {vm + 5:.4f} 7.2 5.5", "outer-core", "2891.0 8.0 0.0 9.9",
-             "5150.0 10.3 0.0 12.1", "inner-core", "5150.0 11.0 3.5 12.7", "6371.0 11.3 3.7 13.0"]
+    extra = ["mantle"] if moho is None else []
+    extra += [f"{deepest:.12f} {vm:.4f} {vm / 1.8:.4f} 3.3",
+              f"2891.0 {vm + 5:.4f} 7.2 5.5", "outer-core", "2891.0 8.0 0.0 9.9",
+              "5150.0 10.3 0.0 12.1", "inner-core", "5150.0 11.0 3.5 12.7", "6371.0 11.3 3.7 13.0"]
     path.write_text(path.read_text() + "\n".join(extra) + "\n", encoding="ascii")
     return path
 
@@ -984,7 +993,7 @@ def write_stored(out, summary, values, info):
     about = {"date": info["date"], "laytracer_commit": info["laytracer_commit"],
              "versions": {name: info["versions"].get(name) for name in SOLVER_PACKAGES}}
     keys = [list(key) for key in values]
-    records = summary.to_json(orient="records")
+    records = common.records_json(summary)
     arrays = {f"{part}_{i}": array for i, key in enumerate(values)
               for part, array in zip(("t", "p"), values[key])}
     np.savez_compressed(out / STORED_FILE, info=np.array(json.dumps(about)),

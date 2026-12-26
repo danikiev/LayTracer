@@ -1010,8 +1010,8 @@ def write_stored(out, results, seconds, builds, radius, tilt, info):
         out / STORED_FILE, info=np.array(json.dumps(about)),
         seconds=np.array(json.dumps({code: seconds[code] for code in SOLVER_CODES})),
         builds=np.array(json.dumps(builds)),
-        radius=np.array(radius.to_json(orient="records")),
-        tilt=np.array(tilt.to_json(orient="records")), **arrays)
+        radius=np.array(common.records_json(radius)),
+        tilt=np.array(common.records_json(tilt)), **arrays)
 
 
 def load_stored(out, model_set):
