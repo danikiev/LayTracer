@@ -1,3 +1,3 @@
 Offset tolerance tol (m),"Largest error, direct wave (s)","Largest error, head waves (s)",Points with another first branch,Run time (s)
-0.0001,1.7e-08,8.9e-16,0,1.12
-1e-09,1.9e-13,8.9e-16,0,1.24
+0.0001,1.7e-08,8.9e-16,0,1.20
+1e-09,1.9e-13,8.9e-16,0,1.06

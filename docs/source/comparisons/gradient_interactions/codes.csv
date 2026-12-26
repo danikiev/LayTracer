@@ -1,12 +1,12 @@
 Waves,Code,Setting,Rays found,Other arrivals,Largest time error (s),Largest relative error of p,Run time per receiver (ms),TauP model build (s)
-Five layers: PP and PS reflections,cake,R = 1e10 m,837 of 837,,4.6e-08,8.8e-08,2.3,
-Five layers: PP and PS reflections,TauPy,"sublayers 1 m, finer sampling",837 of 837,,3.9e-09,1.5e-08,9.1,430
-Five layers: head wave along 100 m,cake,R = 1e14 m,148 of 148,148 repeated,1.6e-12,1.0e-12,0.024,
-Five layers: head wave along 100 m,TauPy,"sublayers 1 m, finer sampling",148 of 148,,1.6e-08,1.0e-08,2.3,430
-Five layers: waves along 300 and 500 m,cake,R = 1e11 m,139 of 139,139 repeated,1.7e-08,1.0e-07,0.015,
-Sediment layer: PP and PS reflections,cake,R = 1e14 m,82 of 83,,1.5e-11,2.8e-11,0.44,
-Sediment layer: PP and PS reflections,TauPy,"sublayers 3 m, finer sampling",83 of 83,,2.1e-08,1.9e-08,130,350
-Sediment layer: head wave along 2000 m,cake,R = 1e14 m,39 of 39,39 repeated,2.2e-11,2.0e-11,0.017,
-Sediment layer: head wave along 2000 m,TauPy,"sublayers 3 m, finer sampling",39 of 39,,2.1e-08,1.0e-08,2.1,350
-Model III: P to S at 30 km,cake,R = 1e14 m,56 of 56,,4.6e-08,2.2e-09,0.82,
-Model III: P to S at 30 km,TauPy,"sublayers 100 m, finer sampling",56 of 56,,9.9e-07,2.2e-08,82,520
+Five layers: PP and PS reflections,cake,R = 1e10 m,837 of 837,,4.6e-08,8.8e-08,2.6,
+Five layers: PP and PS reflections,TauPy,"sublayers 1 m, finer sampling",837 of 837,,3.9e-09,1.5e-08,9,450
+Five layers: head wave along 100 m,cake,R = 1e14 m,148 of 148,148 repeated,1.6e-12,1.0e-12,0.02,
+Five layers: head wave along 100 m,TauPy,"sublayers 1 m, finer sampling",148 of 148,,1.6e-08,1.0e-08,2.5,450
+Five layers: waves along 300 and 500 m,cake,R = 1e11 m,139 of 139,139 repeated,1.7e-08,1.0e-07,0.012,
+Sediment layer: PP and PS reflections,cake,R = 1e14 m,82 of 83,,1.5e-11,2.8e-11,0.6,
+Sediment layer: PP and PS reflections,TauPy,"sublayers 3 m, finer sampling",83 of 83,,2.1e-08,1.9e-08,130,360
+Sediment layer: head wave along 2000 m,cake,R = 1e14 m,39 of 39,39 repeated,2.2e-11,2.0e-11,0.018,
+Sediment layer: head wave along 2000 m,TauPy,"sublayers 3 m, finer sampling",39 of 39,,2.1e-08,1.0e-08,4.6,360
+Model III: P to S at 30 km,cake,R = 1e14 m,56 of 56,,4.6e-08,2.2e-09,2.8,
+Model III: P to S at 30 km,TauPy,"sublayers 100 m, finer sampling",56 of 56,,9.9e-07,2.2e-08,78,550

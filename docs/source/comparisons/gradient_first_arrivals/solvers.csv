@@ -1,64 +1,64 @@
 Model,Solver,h (m),Nodes,Run time (s),Largest error (ms),RMS error (ms),Mean error (ms)
-Model III,fteikpy,2000,"11,573",0.01,9.951,4.302,+0.255
+Model III,fteikpy,2000,"11,573",0.00,9.951,4.302,+0.255
 Model III,PyKonal,2000,"11,573",0.01,85.418,46.091,+41.146
 Model III,scikit-fmm,2000,"11,573",0.01,41.770,10.571,+8.280
-Model III,fteikpy,1000,"45,825",0.03,3.792,1.969,+0.865
-Model III,PyKonal,1000,"45,825",0.08,35.399,21.813,+19.354
-Model III,scikit-fmm,1000,"45,825",0.06,15.855,4.735,+3.160
-Model III,fteikpy,500,"182,369",0.14,1.901,1.016,+0.677
-Model III,PyKonal,500,"182,369",0.32,16.581,10.609,+9.356
-Model III,scikit-fmm,500,"182,369",0.23,6.955,2.359,+1.311
-Model III,fteikpy,250,"727,617",0.58,0.961,0.542,+0.420
-Model III,PyKonal,250,"727,617",1.30,8.013,5.233,+4.598
-Model III,scikit-fmm,250,"727,617",0.95,3.265,1.198,+0.586
-Model III,fteikpy,125,"2,906,753",2.33,0.485,0.287,+0.237
-Model III,PyKonal,125,"2,906,753",6.04,3.943,2.599,+2.279
-Model III,scikit-fmm,125,"2,906,753",3.32,1.580,0.606,+0.276
-Five layers,fteikpy,5,"67,691",0.04,0.534,0.111,+0.023
-Five layers,PyKonal,5,"67,691",0.08,3.126,0.836,+0.411
-Five layers,scikit-fmm,5,"67,691",0.05,2.661,0.738,-0.057
-Five layers,fteikpy,2.5,"269,445",0.19,0.271,0.057,+0.015
-Five layers,PyKonal,2.5,"269,445",0.37,1.568,0.419,+0.204
-Five layers,scikit-fmm,2.5,"269,445",0.23,1.351,0.372,-0.019
-Five layers,fteikpy,1.25,"1,075,145",0.69,0.212,0.030,+0.009
-Five layers,PyKonal,1.25,"1,075,145",1.90,0.785,0.210,+0.102
-Five layers,scikit-fmm,1.25,"1,075,145",1.26,0.681,0.187,-0.007
-Five layers,fteikpy,0.625,"4,295,313",4.73,0.192,0.018,+0.004
-Five layers,PyKonal,0.625,"4,295,313",8.51,0.393,0.105,+0.051
-Five layers,scikit-fmm,0.625,"4,295,313",6.58,0.342,0.094,-0.003
-Transition zone,fteikpy,20,"43,778",0.03,1.106,0.172,-0.109
-Transition zone,PyKonal,20,"43,778",0.07,2.835,2.088,+2.066
-Transition zone,scikit-fmm,20,"43,778",0.04,1.261,0.539,+0.517
-Transition zone,fteikpy,10,"174,075",0.19,0.532,0.067,-0.035
-Transition zone,PyKonal,10,"174,075",0.33,1.264,1.034,+1.023
-Transition zone,scikit-fmm,10,"174,075",0.17,0.522,0.266,+0.257
-Transition zone,fteikpy,5,"694,229",0.49,0.369,0.031,-0.011
-Transition zone,PyKonal,5,"694,229",1.12,0.616,0.514,+0.509
-Transition zone,scikit-fmm,5,"694,229",0.74,0.232,0.132,+0.128
-Transition zone,fteikpy,2.5,"2,772,777",2.41,0.295,0.019,-0.003
-Transition zone,PyKonal,2.5,"2,772,777",5.02,0.293,0.257,+0.254
-Transition zone,scikit-fmm,2.5,"2,772,777",3.97,0.110,0.066,+0.064
-Sediment layer,fteikpy,20,"40,064",0.03,2.952,0.171,-0.008
-Sediment layer,PyKonal,20,"40,064",0.05,1.801,0.694,+0.248
-Sediment layer,scikit-fmm,20,"40,064",0.03,2.026,1.312,-0.973
-Sediment layer,fteikpy,10,"159,375",0.13,2.928,0.156,-0.011
-Sediment layer,PyKonal,10,"159,375",0.20,0.796,0.358,+0.081
-Sediment layer,scikit-fmm,10,"159,375",0.16,0.884,0.635,-0.472
-Sediment layer,fteikpy,5,"635,741",0.53,3.283,0.155,-0.009
-Sediment layer,PyKonal,5,"635,741",1.14,0.370,0.186,+0.025
-Sediment layer,scikit-fmm,5,"635,741",0.81,0.489,0.352,-0.263
-Sediment layer,fteikpy,2.5,"2,539,449",2.35,2.310,0.133,-0.011
-Sediment layer,PyKonal,2.5,"2,539,449",5.12,0.180,0.096,+0.008
-Sediment layer,scikit-fmm,2.5,"2,539,449",3.45,0.273,0.197,-0.147
-Dipping sediment layer,fteikpy,20,"40,064",0.02,2.581,0.948,-0.715
-Dipping sediment layer,PyKonal,20,"40,064",0.06,4.402,2.191,+1.935
-Dipping sediment layer,scikit-fmm,20,"40,064",0.05,3.449,1.402,+0.972
-Dipping sediment layer,fteikpy,10,"159,375",0.13,2.038,0.663,-0.468
-Dipping sediment layer,PyKonal,10,"159,375",0.29,2.113,1.068,+0.927
-Dipping sediment layer,scikit-fmm,10,"159,375",0.20,1.628,0.682,+0.445
-Dipping sediment layer,fteikpy,5,"635,741",0.45,1.864,0.586,-0.380
-Dipping sediment layer,PyKonal,5,"635,741",1.14,0.993,0.507,+0.440
-Dipping sediment layer,scikit-fmm,5,"635,741",0.73,0.773,0.329,+0.201
-Dipping sediment layer,fteikpy,2.5,"2,539,449",2.01,1.783,0.587,-0.352
-Dipping sediment layer,PyKonal,2.5,"2,539,449",4.94,0.490,0.250,+0.215
-Dipping sediment layer,scikit-fmm,2.5,"2,539,449",3.65,0.382,0.164,+0.097
+Model III,fteikpy,1000,"45,825",0.02,3.792,1.969,+0.865
+Model III,PyKonal,1000,"45,825",0.03,35.399,21.813,+19.354
+Model III,scikit-fmm,1000,"45,825",0.01,15.855,4.735,+3.160
+Model III,fteikpy,500,"182,369",0.05,1.901,1.016,+0.677
+Model III,PyKonal,500,"182,369",0.11,16.581,10.609,+9.356
+Model III,scikit-fmm,500,"182,369",0.09,6.955,2.359,+1.311
+Model III,fteikpy,250,"727,617",0.23,0.961,0.542,+0.420
+Model III,PyKonal,250,"727,617",0.43,8.013,5.233,+4.598
+Model III,scikit-fmm,250,"727,617",0.28,3.265,1.198,+0.586
+Model III,fteikpy,125,"2,906,753",0.95,0.485,0.287,+0.237
+Model III,PyKonal,125,"2,906,753",1.95,3.943,2.599,+2.279
+Model III,scikit-fmm,125,"2,906,753",1.45,1.580,0.606,+0.276
+Five layers,fteikpy,5,"67,691",0.03,0.534,0.111,+0.023
+Five layers,PyKonal,5,"67,691",0.04,3.126,0.836,+0.411
+Five layers,scikit-fmm,5,"67,691",0.03,2.661,0.738,-0.057
+Five layers,fteikpy,2.5,"269,445",0.08,0.271,0.057,+0.015
+Five layers,PyKonal,2.5,"269,445",0.14,1.568,0.419,+0.204
+Five layers,scikit-fmm,2.5,"269,445",0.10,1.351,0.372,-0.019
+Five layers,fteikpy,1.25,"1,075,145",0.34,0.212,0.030,+0.009
+Five layers,PyKonal,1.25,"1,075,145",0.64,0.785,0.210,+0.102
+Five layers,scikit-fmm,1.25,"1,075,145",0.46,0.681,0.187,-0.007
+Five layers,fteikpy,0.625,"4,295,313",1.65,0.192,0.018,+0.004
+Five layers,PyKonal,0.625,"4,295,313",2.82,0.393,0.105,+0.051
+Five layers,scikit-fmm,0.625,"4,295,313",2.00,0.342,0.094,-0.003
+Transition zone,fteikpy,20,"43,778",0.01,1.106,0.172,-0.109
+Transition zone,PyKonal,20,"43,778",0.03,2.835,2.088,+2.066
+Transition zone,scikit-fmm,20,"43,778",0.02,1.261,0.539,+0.517
+Transition zone,fteikpy,10,"174,075",0.05,0.532,0.067,-0.035
+Transition zone,PyKonal,10,"174,075",0.09,1.264,1.034,+1.023
+Transition zone,scikit-fmm,10,"174,075",0.08,0.522,0.266,+0.257
+Transition zone,fteikpy,5,"694,229",0.20,0.369,0.031,-0.011
+Transition zone,PyKonal,5,"694,229",0.42,0.616,0.514,+0.509
+Transition zone,scikit-fmm,5,"694,229",0.26,0.232,0.132,+0.128
+Transition zone,fteikpy,2.5,"2,772,777",0.91,0.295,0.019,-0.003
+Transition zone,PyKonal,2.5,"2,772,777",1.76,0.293,0.257,+0.254
+Transition zone,scikit-fmm,2.5,"2,772,777",1.25,0.110,0.066,+0.064
+Sediment layer,fteikpy,20,"40,064",0.01,2.952,0.171,-0.008
+Sediment layer,PyKonal,20,"40,064",0.02,1.801,0.694,+0.248
+Sediment layer,scikit-fmm,20,"40,064",0.01,2.026,1.312,-0.973
+Sediment layer,fteikpy,10,"159,375",0.06,2.928,0.156,-0.011
+Sediment layer,PyKonal,10,"159,375",0.08,0.796,0.358,+0.081
+Sediment layer,scikit-fmm,10,"159,375",0.07,0.884,0.635,-0.472
+Sediment layer,fteikpy,5,"635,741",0.20,3.283,0.155,-0.009
+Sediment layer,PyKonal,5,"635,741",0.39,0.370,0.186,+0.025
+Sediment layer,scikit-fmm,5,"635,741",0.25,0.489,0.352,-0.263
+Sediment layer,fteikpy,2.5,"2,539,449",0.87,2.310,0.133,-0.011
+Sediment layer,PyKonal,2.5,"2,539,449",1.73,0.180,0.096,+0.008
+Sediment layer,scikit-fmm,2.5,"2,539,449",1.07,0.273,0.197,-0.147
+Dipping sediment layer,fteikpy,20,"40,064",0.01,2.581,0.948,-0.715
+Dipping sediment layer,PyKonal,20,"40,064",0.02,4.402,2.191,+1.935
+Dipping sediment layer,scikit-fmm,20,"40,064",0.01,3.449,1.402,+0.972
+Dipping sediment layer,fteikpy,10,"159,375",0.04,2.038,0.663,-0.468
+Dipping sediment layer,PyKonal,10,"159,375",0.11,2.113,1.068,+0.927
+Dipping sediment layer,scikit-fmm,10,"159,375",0.07,1.628,0.682,+0.445
+Dipping sediment layer,fteikpy,5,"635,741",0.20,1.864,0.586,-0.380
+Dipping sediment layer,PyKonal,5,"635,741",0.42,0.993,0.507,+0.440
+Dipping sediment layer,scikit-fmm,5,"635,741",0.27,0.773,0.329,+0.201
+Dipping sediment layer,fteikpy,2.5,"2,539,449",0.83,1.783,0.587,-0.352
+Dipping sediment layer,PyKonal,2.5,"2,539,449",1.75,0.490,0.250,+0.215
+Dipping sediment layer,scikit-fmm,2.5,"2,539,449",1.14,0.382,0.164,+0.097

@@ -231,8 +231,9 @@ Table 4 gives the run time per ray in one process.
 .. csv-table:: **Table 4.** Run time per ray (ms) in one process, and the time
    to build the TauP models of the four models.  LayTracer needs about the
    same time with both tolerances.  cake is about 10 to 25 times slower than
-   LayTracer with its default tolerance, and TauPy about 50 to 230 times.  All
-   codes need more time per ray in the model with thin layers.
+   LayTracer with its default tolerance, and TauPy with its default model
+   sampling about 45 to 280 times.  All codes need more time per ray in the
+   model with thin layers.
    :file: direct_waves/cost.csv
    :header-rows: 1
 
@@ -249,8 +250,8 @@ Result
   1e-6 s/rad for errors of 2.5e-7 s or less.  With its default tolerance, its
   errors reach 6.8e-4 s.  Below a fast layer, it has no ray that is flatter
   than a ray in that layer can be: this is 8 % of the rays of this page.
-- Per ray, LayTracer is about 10 to 25 times faster than cake and 50 to 230
-  times faster than TauPy.
+- Per ray, LayTracer is about 10 to 25 times faster than cake and 45 to 280
+  times faster than TauPy with its default model sampling.
 
 Run
 ---
