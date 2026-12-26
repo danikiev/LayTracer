@@ -459,13 +459,23 @@ def test_head_wave_sensitivities_match_central_differences(phase):
 
 
 def test_head_wave_validation():
-    """Head waves are pure mode, alone in their itinerary, and on an interior interface."""
+    """An itinerary has one head wave, on an interior interface, and no reflection."""
     model = _two_layer()
-    with pytest.raises(ValueError, match="exactly one interaction"):
-        laytracer.RayItinerary("P", [laytracer.Interaction(500.0, "head", "P"),
-                                     laytracer.Interaction(500.0, "reflect", "P")])
-    with pytest.raises(ValueError, match="pure mode"):
-        laytracer.RayItinerary("P", [laytracer.Interaction(500.0, "head", "SV")])
+    head = laytracer.Interaction(500.0, "head", "P")
+    for other in (head, laytracer.Interaction(500.0, "reflect", "P")):
+        with pytest.raises(ValueError, match="one head wave and no reflections"):
+            laytracer.RayItinerary("P", [head, other])
+    for kind in ("reflect", "transmit"):
+        with pytest.raises(ValueError, match="applies only to a head wave"):
+            laytracer.Interaction(500.0, kind, "P", interface_phase="P")
+    for source_phase, phase, interface_phase in (
+        ("P", "P", "SH"), ("P", "SH", None), ("SH", "SH", "SV"), ("SH", "P", "SH"),
+    ):
+        itinerary = laytracer.RayItinerary(source_phase, [
+            laytracer.Interaction(500.0, "head", phase, interface_phase=interface_phase),
+        ])
+        with pytest.raises(ValueError, match="SH"):
+            _trace([0.0, 0.0, 100.0], [3000.0, 0.0, 100.0], model, itinerary=itinerary)
     with pytest.raises(ValueError, match="Invalid head-wave depth"):
         _trace([0.0, 0.0, 100.0], [3000.0, 0.0, 100.0], model, itinerary=_head(0.0))
     with pytest.raises(ValueError, match="Invalid head-wave depth"):

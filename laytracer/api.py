@@ -24,7 +24,6 @@ from .model import (
     LayerDip,
     ModelArrays,
     _gradient_keys,
-    _layer_with_thickness,
     _lone_leg_layer,
     _segment_between,
     build_layer_stack,
@@ -41,7 +40,9 @@ from .sensitivity import (
 )
 from .solver import (
     SolveDiagnostics,
+    _head_wave_exists,
     _head_wave_times,
+    _HeadWavePath,
     _Needs,
     _no_ray,
     _normalize_transcoef_method,
@@ -55,6 +56,7 @@ from .turning import (
     direct_runs,
     direct_turning_rays,
     interface_glide,
+    interface_side,
     interface_waves,
 )
 
@@ -118,19 +120,23 @@ class Interaction:
     kind : {"reflect", "transmit", "head"}
         Whether propagation reverses or retains its vertical direction.
         ``"head"`` is a head wave: the ray meets the interface at the
-        critical angle, runs along it in the faster layer beyond it, and
-        leaves it at the critical angle on the side of the endpoints. In a
-        model with velocity gradients, it is any wave along the interface
-        (see the Notes of :func:`trace_rays`), which can also run on the
-        side of the endpoints.
+        critical angle, runs along it on the side where the phase along the
+        interface is faster, and leaves it at the critical angle. In a model
+        with velocity gradients, it is any wave along the interface (see the
+        Notes of :func:`trace_rays`).
     outgoing_phase : {"P", "SV", "SH", "S"}
         Phase immediately after the interaction. ``"S"`` is normalized to
-        ``"SV"``. A head wave is pure mode: its phase is the source phase.
+        ``"SV"``.
+    interface_phase : {"P", "SV", "SH", "S"} or None
+        Phase along the interface, only for a head wave. *None*, the default,
+        is the phase that meets the interface. ``"S"`` is normalized to
+        ``"SV"``.
     """
 
     depth: float
     kind: str
     outgoing_phase: str
+    interface_phase: str | None = None
 
     def __post_init__(self) -> None:
         depth = float(self.depth)
@@ -142,6 +148,10 @@ class Interaction:
         object.__setattr__(self, "depth", depth)
         object.__setattr__(self, "kind", kind)
         object.__setattr__(self, "outgoing_phase", normalize_phase(self.outgoing_phase))
+        if self.interface_phase is not None:
+            if kind != "head":
+                raise ValueError("interface_phase applies only to a head wave.")
+            object.__setattr__(self, "interface_phase", normalize_phase(self.interface_phase))
 
 
 @dataclass(frozen=True)
@@ -153,9 +163,9 @@ class RayItinerary:
     source_phase : {"P", "SV", "SH", "S"}
         Phase leaving the source. ``"S"`` is normalized to ``"SV"``.
     interactions : sequence of Interaction
-        Reflections and transmissions in the order the ray meets them,
-        stored as a tuple. A head-wave interaction is the only interaction
-        of its itinerary.
+        Reflections, transmissions and head waves in the order the ray meets
+        them, stored as a tuple. An itinerary with a head wave has one head
+        wave and no reflections.
     """
 
     source_phase: str
@@ -167,13 +177,12 @@ class RayItinerary:
             if not isinstance(interaction, Interaction):
                 raise TypeError("RayItinerary interactions must be Interaction objects.")
             normalized.append(interaction)
-        source_phase = normalize_phase(self.source_phase)
-        if any(interaction.kind == "head" for interaction in normalized):
-            if len(normalized) != 1:
-                raise ValueError("A head-wave itinerary must contain exactly one interaction.")
-            if normalized[0].outgoing_phase != source_phase:
-                raise ValueError("A head wave is pure mode: its phase must be the source phase.")
-        object.__setattr__(self, "source_phase", source_phase)
+        kinds = [interaction.kind for interaction in normalized]
+        if "head" in kinds and (kinds.count("head") > 1 or "reflect" in kinds):
+            raise ValueError(
+                "An itinerary with a head wave must have one head wave and no reflections."
+            )
+        object.__setattr__(self, "source_phase", normalize_phase(self.source_phase))
         object.__setattr__(self, "interactions", tuple(normalized))
 
 
@@ -712,10 +721,11 @@ def _compile_ordered_itinerary(
     depth_tolerance = 1e-9
 
     for interaction in interactions:
+        action = "run a head wave" if interaction.kind == "head" else interaction.kind
         delta = interaction.depth - current_depth
         if abs(delta) <= depth_tolerance:
             raise _UnreachableError(
-                f"Cannot {interaction.kind} at the starting depth "
+                f"Cannot {action} at the starting depth "
                 f"{_user_depth(ma, interaction.depth)} immediately."
             )
         incoming_direction = 1.0 if delta > 0.0 else -1.0
@@ -731,7 +741,7 @@ def _compile_ordered_itinerary(
         )
         if segment is None:
             raise _UnreachableError(
-                f"Cannot {interaction.kind} at the starting depth "
+                f"Cannot {action} at the starting depth "
                 f"{_user_depth(ma, interaction.depth)} immediately."
             )
         ray_segments.append(segment)
@@ -765,6 +775,83 @@ def _compile_ordered_itinerary(
             ray_segments.append(segment)
 
     return ray_segments, interaction_metadata
+
+
+def _head_wave_phases(
+    source_phase: str,
+    interactions: tuple[Interaction, ...],
+) -> tuple[int, tuple[str, str, str]]:
+    """Position of the head wave in its itinerary, and its phases.
+
+    The phases are the one that meets the interface, the one along it and the
+    one that leaves it.
+    """
+    position = next(k for k, item in enumerate(interactions) if item.kind == "head")
+    head = interactions[position]
+    incoming = interactions[position - 1].outgoing_phase if position else source_phase
+    return position, (incoming, head.interface_phase or incoming, head.outgoing_phase)
+
+
+def _converted_head_wave(
+    ma: ModelArrays,
+    source_depth: float,
+    receiver_depth: float,
+    epicentral_dist: float,
+    source_phase: str,
+    interactions: tuple[Interaction, ...],
+    rows: np.ndarray,
+) -> tuple[int, int | None, float, _HeadWavePath]:
+    """Select the head wave with conversions along the interface in *rows* for one pair.
+
+    Returns the row of the interface, the layer that carries the wave, its
+    velocity there and its path, as :func:`_trace_head_wave` takes them.  The
+    layer is *None* if the wave does not exist.  *rows* holds more than one
+    row for a repeated depth.
+
+    The wave runs on the side of the interface where its phase there is
+    faster.  Without a velocity jump, it runs below the interface, or above it
+    if the endpoints lie below.  An endpoint on the interface takes the side
+    of the other endpoint, or of the layer beyond the wave if both are on it;
+    where its phase is not slower than the wave on that side but on the other,
+    it takes the other.
+    """
+    position, (incoming, along, outgoing) = _head_wave_phases(source_phase, interactions)
+    depth = float(ma.depths[rows[0]])
+    source_leg: list[dict] = []
+    if position > 0 or abs(source_depth - depth) > 1e-9:
+        source_leg, _ = _compile_ordered_itinerary(
+            ma, source_depth, depth, source_phase, interactions[:position + 1]
+        )
+    receiver_leg, conversions = _compile_ordered_itinerary(
+        ma, depth, receiver_depth, outgoing, interactions[position + 1:]
+    )
+
+    # +1 above the interface, -1 below it, 0 on it.
+    sides = [
+        0.0 if not leg else 1.0 if z < depth else -1.0
+        for leg, z in ((source_leg, source_depth), (receiver_leg, receiver_depth))
+    ]
+    layer, velocity = interface_glide(ma, along, rows[0], 1.0 in sides or -1.0 not in sides)
+    beyond = 1.0 if layer >= rows[0] else -1.0
+    defaults = [side or beyond for side in reversed(sides)]
+    side_waves = []
+    for end, phase in enumerate((incoming, outgoing)):
+        waves = {side: interface_side(ma, phase, rows[0], side > 0.0) for side in (1.0, -1.0)}
+        if sides[end] == 0.0:
+            # The first of the slower sides, else the first where the phase has the same velocity.
+            sides[end] = min(
+                (defaults[end], -defaults[end]),
+                key=lambda side: (
+                    not 0.0 < waves[side][0] < velocity, waves[side][0] != velocity
+                ),
+            )
+        side_waves.append(waves[sides[end]])
+    path = _HeadWavePath(
+        along, source_leg, receiver_leg, tuple(sides), tuple(side_waves), conversions
+    )
+    exists = _head_wave_exists(path, velocity, epicentral_dist)
+    row = int(rows[-1] if 1.0 in sides else rows[0])
+    return row, layer if exists else None, velocity, path
 
 
 def _ray_sensitivity(
@@ -1255,13 +1342,18 @@ def _trace_one(
             res.endpoint_directions,
         ), res.q, res.turning_depth is not None)
 
-    if ordered_interactions and ordered_interactions[0].kind == "head":
+    if ordered_interactions and any(item.kind == "head" for item in ordered_interactions):
+        position, phases = _head_wave_phases(source_phase, ordered_interactions)
         # A repeated depth gives several rows for one interface.
-        distance = np.abs(ma.depths[1:] - ordered_interactions[0].depth)
+        distance = np.abs(ma.depths[1:] - ordered_interactions[position].depth)
         rows = 1 + np.flatnonzero(distance == distance.min())
-        glide_velocity = above = None
+        glide_velocity = above = path = None
         between = False
-        if ma.has_gradients:
+        if len(ordered_interactions) > 1 or len(set(phases)) > 1:
+            row, glide_layer, glide_velocity, path = _converted_head_wave(
+                ma, sz, rz, epic, source_phase, ordered_interactions, rows
+            )
+        elif ma.has_gradients:
             waves = interface_waves(ma, sz, rz, source_phase, epic, rows=rows)
             wave = min(waves, key=lambda candidate: candidate.time, default=None)
             row, glide_layer = int(rows[0]), None
@@ -1283,6 +1375,7 @@ def _trace_one(
             glide_velocity=glide_velocity,
             above=above,
             between=between,
+            path=path,
             need_rays=need_rays,
             need_ray_parameters=need_ray_parameters,
             need_tstar=need_tstar,
@@ -1372,6 +1465,7 @@ def _trace_head_wave(
     glide_velocity: float | None = None,
     above: bool | None = None,
     between: bool = False,
+    path: _HeadWavePath | None = None,
 ) -> tuple:
     """Trace the head wave along the interface in row *interface_index*.
 
@@ -1382,7 +1476,8 @@ def _trace_head_wave(
     along the interface and *above* whether the endpoints lie above it (see
     :func:`~laytracer.turning.interface_waves`); by default, the wave runs
     at the velocity of *glide_layer*, beyond the interface.  With *between*,
-    the interface lies between the endpoints.
+    the interface lies between the endpoints.  A head wave with conversions
+    has its own *path*; by default, every part has the source phase.
     """
     if glide_layer is None:
         return (
@@ -1408,33 +1503,28 @@ def _trace_head_wave(
     dx, dy = rx - sx, ry - sy
     epic = np.sqrt(dx * dx + dy * dy)
     depth = float(ma.depths[interface_index])
-    segments = [
-        segment
-        for segment in (
+    if path is None:
+        if above is None:
+            above = glide_layer == interface_index
+        sides = (1.0, 1.0) if above else (-1.0, -1.0)
+        if between:
+            sides = (1.0, -1.0) if sz < depth else (-1.0, 1.0)
+        legs = (
             _segment_between(ma, sz, depth, source_phase),
             _segment_between(ma, depth, rz, source_phase),
         )
-        if segment is not None
-    ]
-    velocities = ma.vp if source_phase == "P" else ma.vs
-    q_factors = ma.qp if source_phase == "P" else ma.qs
-    # The layer next to the interface on the side of the endpoints, past any
-    # layer without thickness, and its velocity at the interface.
-    if above is None:
-        above = glide_layer == interface_index
-    side_layer = (
-        _layer_with_thickness(ma.depths, interface_index - 1, -1) if above
-        else _layer_with_thickness(ma.depths, interface_index, 1)
-    )
+        path = _HeadWavePath(
+            source_phase,
+            *([] if segment is None else [segment] for segment in legs),
+            sides,
+            tuple(interface_side(ma, source_phase, interface_index, side > 0.0) for side in sides),
+            [],
+        )
     if glide_velocity is None:
-        glide_velocity = float(velocities[glide_layer])
-    side_velocity = float(velocities[side_layer])
-    gradients = ma.gradient(source_phase) if ma.has_gradients else None
-    if gradients is not None and side_layer < interface_index:
-        side_velocity += float(gradients[side_layer]) * (depth - float(ma.depths[side_layer]))
+        glide_velocity = float((ma.vp if path.phase == "P" else ma.vs)[glide_layer])
+    q_factors = ma.qp if path.phase == "P" else ma.qs
     res = _solve_head_wave(
-        segments,
-        source_phase,
+        path,
         glide_velocity=glide_velocity,
         glide_q=None if q_factors is None else float(q_factors[glide_layer]),
         epicentral_dist=epic,
@@ -1452,12 +1542,10 @@ def _trace_head_wave(
         need_endpoint_cosines=need_endpoint_cosines,
         need_wavefront_curvatures=need_wavefront_curvatures,
         need_endpoint_directions=need_endpoint_directions,
-        side_velocity=side_velocity,
     )
     sensitivity = (
         compute_head_wave_sensitivity(
-            ma, src, rcv, source_phase, interface_index, glide_layer, side_layer,
-            glide_velocity=glide_velocity, above=above, between=between,
+            ma, src, rcv, path, interface_index, glide_layer, glide_velocity
         )
         if need_sensitivities else None
     )
@@ -1692,7 +1780,8 @@ def _check_gradient_restrictions(
     A wave along an interface runs on the side that has the larger velocity
     at the interface (see :func:`~laytracer.turning.interface_glide`).  It
     is rejected where the velocity on that side increases away from the
-    interface, for the sides of the interface that the pairs use.
+    interface, for the sides of the interface that the pairs use, or for both
+    sides if the wave has conversions.
     """
     tolerance = 1e-9
     for interaction in ordered_interactions or ():
@@ -1705,7 +1794,11 @@ def _check_gradient_restrictions(
             sides.append(True)
         if max(source_depths) >= depth - tolerance and max(receiver_depths) >= depth - tolerance:
             sides.append(False)
-        for phase in source_phases:
+        for source_phase in source_phases:
+            _, phases = _head_wave_phases(source_phase, ordered_interactions)
+            if len(ordered_interactions) > 1 or len(set(phases)) > 1:
+                sides = [True, False]
+            phase = phases[1]
             if any(interface_glide(ma, phase, row, above) is None for above in sides):
                 raise ValueError(
                     f"A wave along the interface at depth {_user_depth(ma, depth)} would run "
@@ -1933,7 +2026,7 @@ def trace_rays(
     derivatives of the ray parameter grow without limit.
 
     In a model with gradients, a wave runs along an interface on the side
-    with the larger velocity :math:`v_i` at the interface, or on the side
+    with the larger velocity :math:`v_i` of its phase there, or on the side
     beyond it if the velocity has no jump. This is a head wave, a wave along
     an interface without a velocity jump, or a wave along the largest
     velocity of a gradient layer next to a slower layer. Its legs can cross
@@ -1958,6 +2051,16 @@ def trace_rays(
     Its ``spreading``, ``trans_product`` and ``complex_coefficient_product``
     are therefore NaN.
 
+    A head wave can change between P and SV. The phase that meets the
+    interface, the phase along it (``interface_phase``) and the phase that
+    leaves it (``outgoing_phase``) can differ, and ``"transmit"``
+    interactions convert the wave at other interfaces before and after it.
+    Such a wave runs on the side of the interface where its phase along it
+    is faster, at the velocity :math:`v_n` there. It exists if its phase in
+    each layer of the legs is slower than :math:`v_n` and the offset reaches
+    the critical distance. The endpoints can lie on the same side of the
+    interface or on different sides.
+
     ``doffset_dray_parameter``, ``endpoint_cosines`` and
     ``wavefront_curvatures`` describe the wavefront where the ray meets an
     endpoint, for a wave that comes from the other endpoint. With the
@@ -1979,11 +2082,12 @@ def trace_rays(
     :math:`X_p = \sum_k h_k v_k`, and both curvatures equal :math:`v_e/X_p`.
     A horizontal ray within one layer has an infinite :math:`X_p`, zero
     cosines and both curvatures equal to :math:`1/X`. A head wave has an
-    infinite :math:`X_p` and :math:`\kappa_{\mathrm{in}} = 0`, because its
-    front is a cone; an endpoint on its interface takes the velocity of the
-    layer on the side of the endpoints. A receiver on the interface of the
-    last interaction meets the outgoing wave there. The three outputs are NaN
-    for coincident endpoints.
+    infinite :math:`X_p`, which leaves only the gradient term of
+    :math:`\kappa_{\mathrm{in}}`. An endpoint on its interface takes the
+    velocity on a side where the wave exists: the side of the other endpoint,
+    if possible. A receiver on the interface of the last interaction meets
+    the outgoing wave there. The three outputs are NaN for coincident
+    endpoints.
 
     With ``dip``, all interfaces are parallel planes with the dip
     :math:`\delta`. In the frame of the layers of :class:`LayerDip`, the
@@ -2140,10 +2244,12 @@ def trace_rays(
         )
 
     for phase in source_phases:
-        explicit_phases = (
-            [(item.depth, item.outgoing_phase) for item in ordered_interactions]
-            if ordered_interactions is not None else []
-        )
+        explicit_phases = [
+            (item.depth, item_phase)
+            for item in ordered_interactions or ()
+            for item_phase in (item.interface_phase, item.outgoing_phase)
+            if item_phase is not None
+        ]
         _validate_sh_coupling(phase, refl_list + refr_list + explicit_phases)
 
     refl_z = {z for z, _ in refl_list}

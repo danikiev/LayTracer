@@ -7,8 +7,9 @@ and the first arrival at each receiver: the earliest of the direct wave and
 all head waves. All of them are rays. An interactive explorer first steps
 through these waves, receiver by receiver. The first arrival is the travel
 time that an eikonal solver computes on a grid; LayTracer computes it from
-rays, without a grid. The last section shows the amplitudes, and where the
-amplitude formula of a head wave fails.
+rays, without a grid. The last two sections show head waves that change
+between P and SV, and the amplitudes, with the distances where the amplitude
+formula of a head wave fails.
 """
 
 ###############################################################################
@@ -73,9 +74,9 @@ lt.plot.ray_explorer(vel_df, source, receivers, waves, presets=crossovers,
 # Trace the direct wave and the head waves
 # ----------------------------------------
 #
-# A head wave is an interaction of kind ``"head"``. It is the only interaction
-# of its itinerary, and its phase is the source phase. It exists only beyond
-# its critical distance: closer to the source, its travel time is NaN.
+# A head wave is an interaction of kind ``"head"``. These head waves keep the
+# source phase. A head wave exists only beyond its critical distance: closer to
+# the source, its travel time is NaN.
 
 direct = lt.trace_rays(source, receivers, vel_df, source_phase="P", verbose=False)
 
@@ -188,6 +189,90 @@ print(f"Ray parameter x Vp:   {head.ray_parameters[0] * 6500.0:.6f}")
 print(f"t*:                   {head.tstar[0]:.3e} s")
 print(f"Spreading:            {head.spreading[0]}")
 print(f"Transmission product: {head.trans_product[0]}")
+
+###############################################################################
+# Head waves that change between P and SV
+# ---------------------------------------
+#
+# The leg to the interface, the part along it and the leg away from it can have
+# different phases, which name the wave (see :ref:`converted-head-waves`).
+# ``interface_phase`` is the phase along the interface. Without it, the wave
+# keeps the phase that meets the interface. A ``"transmit"`` interaction
+# converts the wave at another interface. The four waves below run along the
+# interface at 3500 m as P waves.
+
+basement = interfaces[-1]
+itineraries = {
+    "P-P-P": lt.RayItinerary("P", [lt.Interaction(basement, "head", "P")]),
+    "P-P-P, SV above 1000 m": lt.RayItinerary("P", [
+        lt.Interaction(basement, "head", "P"),
+        lt.Interaction(interfaces[0], "transmit", "SV"),
+    ]),
+    "P-P-SV": lt.RayItinerary("P", [lt.Interaction(basement, "head", "SV")]),
+    "SV-P-SV": lt.RayItinerary("SV", [
+        lt.Interaction(basement, "head", "SV", interface_phase="P"),
+    ]),
+}
+converted = {
+    name: lt.trace_rays(source, receivers, vel_df, itinerary=itinerary, verbose=False)
+    for name, itinerary in itineraries.items()
+}
+first_s = lt.trace_rays(source, receivers, vel_df, source_phase="SV",
+                        first_arrival=True, verbose=False)
+
+###############################################################################
+# The rays to the receiver at 10 km. Each layer is crossed at the critical angle
+# of the phase there, so an SV leg is steeper than a P leg, and the wave runs a
+# longer way along the interface.
+
+k = np.flatnonzero(offsets == 10000.0)[0]
+# The phase in each layer on the way down, along the interface and on the way up
+phases = {"P-P-P": "PPP P PPP", "P-P-P, SV above 1000 m": "PPP P PPS",
+          "P-P-SV": "PPP P SSS", "SV-P-SV": "SSS P SSS"}
+colors = {"P": "C0", "S": "C3"}
+fig, axes = plt.subplots(2, 2, figsize=(10, 6), sharex=True, sharey=True,
+                         layout="constrained")
+for ax, (name, wave) in zip(axes.flat, converted.items()):
+    lt.plot.rays_2d(vel_df, rays=[], ax=ax, unit="km", xlim=(-0.5, 10.5),
+                    ylim=(4.2, -0.2), layer_colors=["0.96", "0.9", "0.84", "0.78"],
+                    equal_scale=False, add_colorbar=False)
+    x, z = wave.rays[k][:, 0] / 1000, wave.rays[k][:, 2] / 1000
+    for i, phase in enumerate(phases[name].replace(" ", "")):
+        ax.plot(x[i:i + 2], z[i:i + 2], color=colors[phase], linewidth=2)
+    ax.scatter(x[0], z[0], marker="*", s=150, color="k", zorder=5, clip_on=False)
+    ax.scatter(x[-1], z[-1], marker="v", s=40, color="k", zorder=5, clip_on=False)
+    ax.set_title(f"{name}: {wave.travel_times[k]:.3f} s", fontsize=10)
+    ax.label_outer()
+fig.legend(handles=[Line2D([], [], color=colors["P"], linewidth=2, label="P"),
+                    Line2D([], [], color=colors["S"], linewidth=2, label="SV")],
+           loc="outside lower center", ncol=2)
+plt.show()
+
+###############################################################################
+# From 7.5 km on, the three converted waves arrive between the first P and the
+# first S arrival. All waves have the slowness of the P wave along the
+# interface, so their curves are parallel. The delay behind P-P-P comes only
+# from the layers that a wave crosses as SV instead of P. The converted waves
+# reach the receiver as SV waves, but earlier than the first S arrival of
+# ``first_arrival=True``, which compares waves of one phase only.
+
+fig, ax = plt.subplots(figsize=(9, 5))
+ax.plot(offsets / 1000, first.travel_times, color="0.8", linewidth=7,
+        label="First P arrival")
+ax.plot(offsets / 1000, first_s.travel_times, color="0.6", linewidth=7,
+        label="First S arrival")
+for i, (name, wave) in enumerate(converted.items()):
+    ax.plot(offsets / 1000, wave.travel_times, color=f"C{i}", linewidth=1.5, label=name)
+    delay = wave.travel_times[-1] - converted["P-P-P"].travel_times[-1]
+    print(f"{name:23s} {wave.travel_times[-1]:.4f} s at 30 km, "
+          f"{delay:.4f} s behind P-P-P")
+ax.set_xlim(0, offsets[-1] / 1000)
+ax.set_ylim(0, 1.05 * np.max(first_s.travel_times))
+ax.set_xlabel("Offset (km)")
+ax.set_ylabel("Travel time (s)")
+ax.grid(alpha=0.3)
+ax.legend(loc="upper left")
+plt.show()
 
 ###############################################################################
 # Amplitudes near the critical distance

@@ -918,6 +918,22 @@ def interface_glide(ma: ModelArrays, phase: str, row: int, above: bool) -> tuple
     return (near, v_i) if sign * gradient[near] >= 0.0 else None
 
 
+def interface_side(ma: ModelArrays, phase: str, row: int, above: bool) -> tuple[float, float]:
+    """Velocity of *phase* at the interface in *row* and its gradient, on one side.
+
+    The side is the layer above the interface if *above*, and the layer below
+    it otherwise.  Layers without thickness, from a repeated depth, are
+    passed over.
+    """
+    velocity, gradient = _velocity_line(ma, phase)
+    layer = (
+        _layer_with_thickness(ma.depths, row - 1, -1) if above
+        else _layer_with_thickness(ma.depths, row, 1)
+    )
+    height = ma.depths[row] - ma.depths[layer]
+    return float(velocity[layer] + gradient[layer] * height), float(gradient[layer])
+
+
 def _leg_pieces(velocity, gradient, depths, z, above):
     """Layers between depth *z* and the interfaces below it (*above*) or above it.
 

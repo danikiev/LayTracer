@@ -35,7 +35,7 @@ Overview
 **Features:**
 
 * Checked two-point solves using the dimensionless ray parameter
-* Explicit prescribed reflected, transmitted, converted, multiple, and head-wave paths
+* Explicit prescribed reflected, transmitted, converted, multiple, and head-wave paths, also with conversion between P and SV along the head wave
 * First arrivals as the earliest of the direct wave and all head waves, without a grid
 * Layers with a linear velocity gradient, whose rays are circular arcs in closed form
 * Turning waves, with all rays of a triplication and their KMAH indices

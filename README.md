@@ -28,7 +28,7 @@ Documentation: [https://danikiev.github.io/LayTracer](https://danikiev.github.io
 | :------- | :--------- |
 | **Ray tracing** | Second-order dimensionless-*q* iteration with a checked bracketed fallback, independently verified endpoint residual, and full precision up to grazing incidence |
 | **Phase itineraries** | Explicit prescribed direct, reflected, transmitted, converted, multiple, and head-wave P–SV/SH paths |
-| **Head waves and first arrivals** | Head waves and, in models with gradients, other waves along interfaces in closed form, and the earliest of the direct wave and all these waves for every source–receiver pair, as from an eikonal solver but without a grid |
+| **Head waves and first arrivals** | Head waves, also with conversion between P and SV, and, in models with gradients, other waves along interfaces in closed form; the earliest of the direct wave and all these waves of one phase for every source–receiver pair, as from an eikonal solver but without a grid |
 | **Gradient layers** | Layers whose velocities change linearly with depth, next to layers of constant velocity: closed-form circular arcs, with the same outputs as in constant layers |
 | **Turning waves** | Direct waves that turn in any layer with a gradient: the earliest ray, or all rays of a triplication, with KMAH indices and the distance to the edge of a branch |
 | **Dipping layers** | Parallel interfaces with one dip and azimuth, traced exactly in the frame of the layers, with derivatives with respect to the dip and its azimuth |
@@ -240,6 +240,32 @@ earliest of the direct wave and all head waves. This is the first-arrival time
 that an eikonal solver computes on a grid; LayTracer computes it from rays,
 without a grid. ``branches`` is -1 for the direct wave, or the row of the
 head-wave interface in the ``Depth`` column.
+
+### Trace converted head waves
+
+```python
+# P to the interface and along it, SV to the receiver
+pps = laytracer.RayItinerary("P", [laytracer.Interaction(3500.0, "head", "SV")])
+# P only along the interface
+sps = laytracer.RayItinerary(
+    "SV", [laytracer.Interaction(3500.0, "head", "SV", interface_phase="P")]
+)
+# P-P-P that changes to SV at 1000 m
+ppp_s = laytracer.RayItinerary("P", [
+    laytracer.Interaction(3500.0, "head", "P"),
+    laytracer.Interaction(1000.0, "transmit", "SV"),
+])
+for itinerary in (pps, sps, ppp_s):
+    wave = laytracer.trace_rays(source, receiver, vel_df, itinerary=itinerary)
+    print(wave.travel_times[0])
+```
+
+A head wave can change between P and SV where it meets the interface and where it
+leaves it. ``interface_phase`` is the phase along the interface, by default the
+phase that meets it. ``"transmit"`` interactions before and after the head wave
+convert it at other interfaces. The endpoints can also lie on different sides of
+the interface, and the outputs are those of any head wave.
+``first_arrival=True`` compares waves of one phase only.
 
 ### Get the wavefront at the source and at the receiver
 
@@ -630,7 +656,7 @@ LayTracer implements the method of [Fang & Chen (2019)](https://doi.org/10.1111/
    - Geometrical spreading from analytic ∂*X*/∂*p*
    - Full P-SV R/T coefficients and decoupled SH-SH coefficients (Lay & Wallace (1995) formulation)
 
-5. **Head waves** travel along an interface with the velocity of the faster layer beyond it, which fixes their ray parameter. Their travel time and path therefore have a closed form. The first-arrival mode takes the earliest of the direct wave and all head waves.
+5. **Head waves** travel along an interface with the velocity of the faster layer next to it, which fixes their ray parameter. Their travel time and path therefore have a closed form, also where they change between P and SV. The first-arrival mode takes the earliest of the direct wave and all head waves of the same phase.
 
 6. **Gradient layers and turning rays**: in a layer whose velocity changes linearly with depth, a ray is an arc of a circle, and its offset and time have a closed form in the same parameter *q*. Where the velocity increases with depth, the direct wave can turn. The rays that turn in one layer form a branch, and where branches fold back or overlap, several rays reach the same receiver.
 
@@ -661,6 +687,7 @@ Test modules:
 - `test_api.py` — multi-ray tracing interface
 - `test_model.py` — velocity model input and discretized gradient layers
 - `test_head_waves.py` — head waves and first arrivals against closed-form solutions
+- `test_converted_head_waves.py` — head waves that change between P and SV against closed-form solutions
 - `test_wavefront.py` — ∂*X*/∂*p*, endpoint cosines and wavefront curvatures against exact answers
 - `test_sensitivity.py` — analytic traveltime and ray-parameter derivatives
 - `test_approximation.py` — traveltime approximation from exact anchors
@@ -715,6 +742,7 @@ LayTracer/
 │   ├── test_api.py
 │   ├── test_model.py
 │   ├── test_head_waves.py
+│   ├── test_converted_head_waves.py
 │   ├── test_wavefront.py
 │   ├── test_sensitivity.py
 │   ├── test_approximation.py

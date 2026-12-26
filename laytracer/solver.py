@@ -2090,9 +2090,93 @@ def _head_waves_below_endpoints(
     return times
 
 
+@dataclass(frozen=True)
+class _HeadWavePath:
+    """Legs of a head wave, and the phase that runs along the interface.
+
+    Attributes
+    ----------
+    phase : str
+        Canonical phase of the wave along the interface.
+    source_leg, receiver_leg : list of dict
+        Segments of :func:`solve` from the source to the interface and from
+        the interface to the receiver, in the order of the ray.  A leg goes
+        only down or only up, and each of its segments has its own phase.
+        An endpoint on the interface has no segments.
+    sides : tuple of float
+        For the source and the receiver, +1 above the interface and -1 below
+        it.  An endpoint on the interface belongs to one of its sides.
+    side_waves : tuple of tuple of float
+        For the source and the receiver, the velocity (m/s) and the gradient
+        (1/s) of the phase that meets the interface, or leaves it, at the
+        interface on that side.
+    interactions : list of dict
+        Conversions on the receiver leg, as in :func:`solve`.
+    """
+
+    phase: str
+    source_leg: list[dict]
+    receiver_leg: list[dict]
+    sides: tuple[float, float]
+    side_waves: tuple[tuple[float, float], tuple[float, float]]
+    interactions: list[dict]
+
+
+def _in_ray_order(leg: list[dict], key: str) -> np.ndarray:
+    """Concatenate one per-layer array of the segments of a leg, in the order of the ray."""
+    step = int(_segment_direction(leg[0]))
+    return np.concatenate([np.asarray(seg[key], dtype=np.float64)[::step] for seg in leg])
+
+
+def _leg_velocities(leg: list[dict]) -> tuple[np.ndarray, np.ndarray, np.ndarray | None]:
+    """Velocities where the ray enters and leaves each layer of a leg, and the gradients.
+
+    The gradients are *None* for a leg in layers of constant velocity.
+    """
+    v_top = _in_ray_order(leg, "v")
+    if not any("g" in seg and np.any(np.asarray(seg["g"]) != 0.0) for seg in leg):
+        return v_top, v_top, None
+    v_bottom, gradients = _in_ray_order(leg, "v_bottom"), _in_ray_order(leg, "g")
+    if _segment_direction(leg[0]) > 0.0:
+        return v_top, v_bottom, gradients
+    return v_bottom, v_top, gradients
+
+
+def _head_wave_exists(path: _HeadWavePath, glide_velocity: float, epicentral_dist: float) -> bool:
+    r"""Return whether the head wave of *path* exists at the offset :math:`X`.
+
+    Every layer of the legs must be slower than :math:`v_n`, the velocity
+    along the interface, for the phase that the wave has there, and no leg
+    may have zero velocity (S waves in a fluid).  Only the end of a leg at
+    the interface can reach :math:`v_n`.  The same holds for the phase of an
+    endpoint without a leg of its own.  The offset must reach
+    :math:`X_{\mathrm{crit}}`, the offset of both legs at :math:`p = 1/v_n`.
+    """
+    v_n = glide_velocity
+    x_crit = 0.0
+    for end, leg in enumerate((path.source_leg, path.receiver_leg)):
+        if not leg:
+            if not 0.0 < path.side_waves[end][0] <= v_n:
+                return False
+            continue
+        v_in, v_out, _ = _leg_velocities(leg)
+        if end == 0:
+            at_interface, elsewhere = v_out[-1], np.append(v_in, v_out[:-1])
+        else:
+            at_interface, elsewhere = v_in[0], np.append(v_in[1:], v_out)
+        if not (0.0 < at_interface <= v_n and np.all((elsewhere > 0.0) & (elsewhere < v_n))):
+            return False
+        c_in = np.sqrt((v_n - v_in) * (v_n + v_in)) / v_n
+        c_out = np.sqrt((v_n - v_out) * (v_n + v_out)) / v_n
+        x_crit += float(np.sum(_in_ray_order(leg, "h") * (v_in + v_out) / (v_n * (c_in + c_out))))
+    outgoing = _outgoing_wave(path.receiver_leg, path.interactions)
+    if outgoing is not None and not 0.0 < outgoing[0] < v_n:
+        return False
+    return epicentral_dist >= x_crit - 64.0 * _FLOAT_EPS * max(epicentral_dist, 1.0)
+
+
 def _solve_head_wave(
-    segments: list[dict],
-    phase: str,
+    path: _HeadWavePath,
     glide_velocity: float,
     glide_q: float | None,
     epicentral_dist: float,
@@ -2109,17 +2193,17 @@ def _solve_head_wave(
     need_doffset_dray_parameter: bool = False,
     need_endpoint_cosines: bool = False,
     need_wavefront_curvatures: bool = False,
-    side_velocity: float | None = None,
     need_endpoint_directions: bool = False,
 ) -> RayResult:
     r"""Trace a head wave in closed form.
 
     The ray meets the interface at the critical angle, runs the glide length
-    :math:`L = X - X_{\mathrm{crit}}` along it at the velocity :math:`v_n` of
-    the layer beyond it, and leaves it at the critical angle.  With
-    :math:`p = 1/v_n` and :math:`r_k = \sqrt{(v_n - v_k)(v_n + v_k)} =
-    v_n\cos\theta_k`, a leg layer adds :math:`h_k v_k / r_k` to the offset
-    and :math:`h_k v_n / (v_k r_k)` to the time, so that
+    :math:`L = X - X_{\mathrm{crit}}` along it at the velocity :math:`v_n`,
+    and leaves it at the critical angle.  With :math:`p = 1/v_n`, the
+    velocity :math:`v_k` of the phase that the wave has in a leg layer and
+    :math:`r_k = \sqrt{(v_n - v_k)(v_n + v_k)} = v_n\cos\theta_k`, the
+    layer adds :math:`h_k v_k / r_k` to the offset and
+    :math:`h_k v_n / (v_k r_k)` to the time, so that
 
     .. math::
 
@@ -2127,27 +2211,26 @@ def _solve_head_wave(
        t^* = \sum_k \frac{h_k v_n}{v_k r_k Q_k} + \frac{L}{v_n Q_n}.
 
     A head wave is not a zero-order ray, so the spreading and the
-    coefficient products are NaN.  Its front is a cone: :math:`X_p` is
-    infinite, the curvature in the ray plane is zero, and the curvature
-    across it is :math:`p\,v_e/X`.  The caller checks that the head wave
-    exists (see :func:`_head_wave_times`).  A leg layer with a velocity
-    gradient adds the offset and the intercept time of
+    coefficient products are NaN.  All its rays have the same :math:`p`:
+    :math:`X_p` is infinite, and the curvature of its front across the ray
+    plane is :math:`p\,v_e/X`.  In the ray plane, the front is straight in a
+    layer of constant velocity; at an endpoint in a layer with the gradient
+    :math:`g_e`, its curvature is :math:`\pm p^2 v_e g_e/c_e`, with the plus
+    sign above the interface.  The caller checks that the head wave exists
+    (see :func:`_head_wave_times` and :func:`_head_wave_exists`).  A leg
+    layer with a velocity gradient adds the offset and the intercept time of
     :func:`_gradient_leg_times` at :math:`p = 1/v_n`.
 
     Parameters
     ----------
-    segments : list of dict
-        The source leg toward the interface and the receiver leg away from
-        it, with keys 'h', 'v', 'phase', 'start_z', 'end_z' and, for t*,
-        'qp' or 'qs'.  Legs with velocity gradients also have 'v_bottom'
-        and 'g', as in :func:`solve`.  A leg of zero length is omitted.
-    phase : str
-        Canonical phase of the head wave.
+    path : _HeadWavePath
+        The legs, with keys 'h', 'v', 'phase', 'start_z', 'end_z' and, for
+        t*, 'qp' or 'qs' in each segment.  Segments with velocity gradients
+        also have 'v_bottom' and 'g', as in :func:`solve`.
     glide_velocity : float
         Velocity :math:`v_n` of the wave along the interface (m/s): the
-        velocity of the layer beyond the interface, or, in a model with
-        velocity gradients, the larger velocity at the interface (see
-        :func:`~laytracer.turning.interface_waves`).  A leg can reach it
+        larger velocity of its phase at the interface (see
+        :func:`~laytracer.turning.interface_glide`).  A leg can reach it
         only at the interface.
     glide_q : float or None
         Quality factor :math:`Q_n` of the layer that carries the wave,
@@ -2165,12 +2248,8 @@ def _solve_head_wave(
     need_diagnostics : bool
         Return a :class:`SolveDiagnostics` record with ``method="head_wave"``.
     need_doffset_dray_parameter, need_endpoint_cosines, need_wavefront_curvatures : bool
-        Wavefront outputs, as in :func:`solve`.
-    side_velocity : float or None
-        Velocity of the layer next to the interface on the side of the
-        endpoints (m/s).  An endpoint on the interface has no leg and takes
-        its cosine and its velocity from this layer.  Needed for the
-        wavefront outputs.
+        Wavefront outputs, as in :func:`solve`.  An endpoint on the interface
+        has no leg and takes its velocity from *path*.
     need_endpoint_directions : bool
         Return the vertical direction of the ray at the endpoints, as in
         :func:`solve`; 0 at an endpoint on the interface.
@@ -2182,9 +2261,13 @@ def _solve_head_wave(
     """
     v_n = float(glide_velocity)
     if need_tstar:
-        _validate_dynamic_inputs(segments, [], need_tstar=True, need_coefficients=False)
+        _validate_dynamic_inputs(
+            path.source_leg + path.receiver_leg, [], need_tstar=True, need_coefficients=False
+        )
         if glide_q is None:
-            raise ValueError(f"{q_factor_key(phase).upper()} is required when tstar is requested.")
+            raise ValueError(
+                f"{q_factor_key(path.phase).upper()} is required when tstar is requested."
+            )
         if not np.isfinite(glide_q) or glide_q <= 0.0:
             raise ValueError("Requested tstar requires finite, positive Q values.")
 
@@ -2192,30 +2275,22 @@ def _solve_head_wave(
     tstar_val = 0.0
     x_legs = 0.0
     pts_list = [[0.0, z_src]]
-    # Velocities at the source and at the receiver; an endpoint without a leg
-    # is on the interface.
-    v_ends = [side_velocity, side_velocity]
+    # Velocities and gradients at the source and at the receiver; an endpoint
+    # without a leg is on the interface.
+    v_ends, g_ends = np.array(path.side_waves, dtype=np.float64).T
     directions = [0.0, 0.0]
-    for seg in segments:
-        going_down = seg["end_z"] >= seg["start_z"]
-        order = slice(None) if going_down else slice(None, None, -1)
-        seg_h = np.asarray(seg["h"], dtype=np.float64)[order]
-        seg_v = np.asarray(seg["v"], dtype=np.float64)[order]
-        gradient = "g" in seg and np.any(np.asarray(seg["g"]) != 0.0)
+    for end, leg in enumerate((path.source_leg, path.receiver_leg)):
+        if not leg:
+            continue
+        going_down = _segment_direction(leg[0]) > 0.0
+        seg_h = _in_ray_order(leg, "h")
+        v_in, v_out, seg_g = _leg_velocities(leg)
+        gradient = seg_g is not None
+        # The source leg starts at the source, and the receiver leg ends at the receiver.
+        v_ends[end] = v_in[0] if end == 0 else v_out[-1]
+        g_ends[end] = seg_g[0 if end == 0 else -1] if gradient else 0.0
+        directions[end] = 1.0 if going_down else -1.0
         if gradient:
-            # Velocities where the ray enters and leaves each leg layer.
-            seg_vb = np.asarray(seg["v_bottom"], dtype=np.float64)[order]
-            v_in, v_out = (seg_v, seg_vb) if going_down else (seg_vb, seg_v)
-        else:
-            v_in = v_out = seg_v
-        if seg["end_z"] == interface_depth:
-            v_ends[0] = float(v_in[0])
-            directions[0] = 1.0 if going_down else -1.0
-        else:
-            v_ends[1] = float(v_out[-1])
-            directions[1] = 1.0 if going_down else -1.0
-        if gradient:
-            seg_g = np.asarray(seg["g"], dtype=np.float64)[order]
             c_in = np.sqrt((v_n - v_in) * (v_n + v_in)) / v_n
             c_out = np.sqrt((v_n - v_out) * (v_n + v_out)) / v_n
             dx = seg_h * (v_in + v_out) / (v_n * (c_in + c_out))
@@ -2225,21 +2300,23 @@ def _solve_head_wave(
                 dt, dtau = _gradient_leg_times(seg_h, v_out, v_in, seg_g, c_out, c_in)
             tt += float(np.sum(dtau))
         else:
-            root = np.sqrt((v_n - seg_v) * (v_n + seg_v))
-            dx = seg_h * seg_v / root
-            tt += float(np.sum(seg_h * root / (seg_v * v_n)))
+            root = np.sqrt((v_n - v_in) * (v_n + v_in))
+            dx = seg_h * v_in / root
+            tt += float(np.sum(seg_h * root / (v_in * v_n)))
         x_legs += float(np.sum(dx))
         if need_tstar:
-            seg_q = np.asarray(seg[q_factor_key(seg["phase"])], dtype=np.float64)[order]
+            seg_q = _in_ray_order(
+                [{**seg, "q": seg[q_factor_key(seg["phase"])]} for seg in leg], "q"
+            )
             if gradient:
                 tstar_val += float(np.sum(dt / seg_q))
             else:
-                tstar_val += float(np.sum(seg_h * v_n / (seg_v * root * seg_q)))
+                tstar_val += float(np.sum(seg_h * v_n / (v_in * root * seg_q)))
         if return_ray_path:
             step_z = seg_h if going_down else -seg_h
-            z = seg["start_z"] + np.cumsum(step_z)
-            z[-1] = seg["end_z"]
-            if seg["end_z"] == interface_depth:
+            z = leg[0]["start_z"] + np.cumsum(step_z)
+            z[-1] = leg[-1]["end_z"]
+            if end == 0:
                 # Source leg: from the source to the start of the glide.
                 x = np.cumsum(dx)
             else:
@@ -2250,7 +2327,7 @@ def _solve_head_wave(
             if gradient:
                 sign = 1.0 if going_down else -1.0
                 x_start = np.append(pts_list[-1][0], x[:-1])
-                z_start = np.append(seg["start_z"], z[:-1])
+                z_start = np.append(leg[0]["start_z"], z[:-1])
                 for k in range(len(seg_h)):
                     pts_list.extend(_arc_points(
                         x_start[k], z_start[k],
@@ -2268,8 +2345,8 @@ def _solve_head_wave(
 
     pts = None
     if return_ray_path:
-        if not segments or segments[-1]["end_z"] == interface_depth:
-            # No receiver leg: the glide ends at the receiver.
+        if not path.receiver_leg:
+            # The glide ends at the receiver.
             pts_list.append([epicentral_dist, z_rcv])
         pts = np.array(pts_list)
 
@@ -2290,10 +2367,17 @@ def _solve_head_wave(
 
     cosines_val = curvatures_val = None
     if need_doffset_dray_parameter or need_endpoint_cosines or need_wavefront_curvatures:
-        v_ends = np.array(v_ends, dtype=np.float64)
+        outgoing = _outgoing_wave(path.receiver_leg, path.interactions)
+        if outgoing is not None:
+            v_ends[1], _, g_ends[1] = outgoing
         cosines_val = np.sqrt((v_n - v_ends) * (v_n + v_ends)) / v_n
         across = p * v_ends / epicentral_dist if epicentral_dist > 0.0 else np.full(2, np.inf)
-        curvatures_val = np.column_stack((np.zeros(2), across))
+        # The ray is horizontal at an endpoint on the interface whose phase has v_n there.
+        with np.errstate(divide="ignore", invalid="ignore"):
+            in_plane = np.where(
+                g_ends == 0.0, 0.0, np.array(path.sides) * p * p * v_ends * g_ends / cosines_val
+            )
+        curvatures_val = np.column_stack((in_plane, across))
 
     return RayResult(
         travel_time=tt,

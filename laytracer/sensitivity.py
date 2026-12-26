@@ -13,7 +13,7 @@ from typing import Sequence
 import numpy as np
 
 from .model import ModelArrays, normalize_phase
-from .solver import _atanh_remainder, _outgoing_wave
+from .solver import _atanh_remainder, _HeadWavePath, _outgoing_wave
 from .turning import TurningBranch
 
 
@@ -357,6 +357,34 @@ def compile_path_legs(
             )
 
     return legs
+
+
+def _outgoing_leg(
+    legs: Sequence[PathLeg],
+    segments: Sequence[dict],
+    interactions: Sequence[dict],
+) -> list[PathLeg]:
+    """Leg of zero length for the outgoing wave of a receiver on the last interaction.
+
+    *legs* are the legs of the *segments*.  Returns an empty list if the path
+    ends with a leg.
+    """
+    outgoing = _outgoing_wave(segments, interactions)
+    if outgoing is None:
+        return []
+    velocity, direction, gradient = outgoing
+    last = legs[-1]
+    return [PathLeg(
+        # The next layer for a transmission, the same one for a reflection.
+        layer_index=last.layer_index + int(0.5 * (last.direction + direction)),
+        phase=normalize_phase(interactions[-1]["out_phase"]),
+        z_start=last.z_end,
+        z_end=float(np.nextafter(last.z_end, direction * np.inf)),
+        thickness=0.0,
+        velocity=velocity,
+        end_velocity=velocity,
+        gradient=gradient,
+    )]
 
 
 def _interface_coefficients(legs: Sequence[PathLeg]) -> dict[int, np.ndarray]:
@@ -899,21 +927,7 @@ def compute_ray_sensitivity(
         return _horizontal_path_sensitivity(model, source, receiver, source_phase)
     if ray_parameter is None or not np.isfinite(ray_parameter):
         return _empty_sensitivity(False, "The solved ray parameter is not finite.")
-    outgoing = _outgoing_wave(segments, interactions)
-    if outgoing is not None:
-        velocity, direction, gradient = outgoing
-        last = legs[-1]
-        legs.append(PathLeg(
-            # The next layer for a transmission, the same one for a reflection.
-            layer_index=last.layer_index + int(0.5 * (last.direction + direction)),
-            phase=normalize_phase(interactions[-1]["out_phase"]),
-            z_start=last.z_end,
-            z_end=float(np.nextafter(last.z_end, direction * np.inf)),
-            thickness=0.0,
-            velocity=velocity,
-            end_velocity=velocity,
-            gradient=gradient,
-        ))
+    legs += _outgoing_leg(legs, segments, interactions)
 
     p = float(ray_parameter)
     if model.has_gradients:
@@ -1007,19 +1021,17 @@ def compute_head_wave_sensitivity(
     model: ModelArrays,
     source: np.ndarray,
     receiver: np.ndarray,
-    source_phase: str,
+    path: _HeadWavePath,
     interface_index: int,
     glide_layer: int,
-    side_layer: int,
-    glide_velocity: float | None = None,
-    above: bool | None = None,
-    between: bool = False,
+    glide_velocity: float,
 ) -> RaySensitivity:
     r"""Differentiate one head wave at fixed horizontal offset.
 
-    The head wave runs along the interface in row *interface_index* of the
-    model ``Depth`` array, in *glide_layer*, at the velocity :math:`v_n`.
-    Its ray parameter :math:`p = 1/v_n` does not depend on the geometry, so
+    The head wave of *path* runs along the interface in row
+    *interface_index* of the model ``Depth`` array, in *glide_layer*, at the
+    velocity :math:`v_n` of its phase there, *glide_velocity*.  Its ray
+    parameter :math:`p = 1/v_n` does not depend on the geometry, so
     :math:`X_p` is infinite and the only ray-parameter derivative is
     :math:`p_{v_n} = -1/v_n^2`.  The time
     :math:`T = pX + \sum_j h_j c_j / v_j`, with
@@ -1032,48 +1044,39 @@ def compute_head_wave_sensitivity(
        \frac{\partial T}{\partial v_n} = -\frac{L}{v_n^2}, \qquad
        L = X - \sum_j \frac{h_j p v_j}{c_j},
 
-    where :math:`L` is the length of the path along the interface.  An
-    endpoint on the interface takes its depth derivative from *side_layer*,
-    the layer on the side of the endpoints, where the head wave exists.  Legs
-    in layers with a velocity gradient use the integrals of
-    :func:`_leg_integrals` at :math:`p = 1/v_n`.
+    where :math:`L` is the length of the path along the interface and
+    :math:`v_j` the velocity of the phase that the wave has in that layer.
+    With the vertical slownesses :math:`\eta = \sqrt{1/v^2 - p^2}` of the
+    waves that meet and leave the interface, and :math:`s = 1` for a leg
+    above it and -1 for a leg below it, the derivative with respect to the
+    depth :math:`d` of the interface is
 
-    In a model with velocity gradients, *glide_velocity* is the velocity
-    :math:`v_n` of the wave at the interface and *above* whether the
-    endpoints lie above it (see :func:`~laytracer.turning.interface_waves`);
-    by default, the wave runs beyond the interface at the velocity of
-    *glide_layer*.  :math:`v_n` is the velocity line of *glide_layer* at the
-    interface, so its derivatives follow from those of that line.  A layer
-    on the side of the endpoints can carry the wave, at the largest velocity
-    of its legs; its legs and the wave then share its derivatives.  At an
-    interface without a velocity jump, the wave runs in the layer beyond
-    it, and the derivatives with respect to the two velocity lines at the
-    interface are one-sided.  With *between*, the interface lies between the
-    endpoints, and each leg ends in the layer on its own side.
+    .. math::
+
+       \frac{\partial T}{\partial d} =
+       s_{\mathrm{in}}\,\eta_{\mathrm{in}} + s_{\mathrm{out}}\,\eta_{\mathrm{out}}.
+
+    An endpoint on the interface takes its depth derivative from the layer on
+    its side in *path*, where the head wave exists.  Legs in layers with a
+    velocity gradient use the integrals of :func:`_leg_integrals` at
+    :math:`p = 1/v_n`.
+
+    :math:`v_n` is the velocity line of *glide_layer* at the interface, so
+    its derivatives follow from those of that line.  In a model with velocity
+    gradients, a layer on the side of the endpoints can carry the wave, at
+    the largest velocity of its legs; its legs and the wave then share its
+    derivatives.  At an interface without a velocity jump, the derivatives
+    with respect to the two velocity lines at the interface are one-sided.
     """
     source = np.asarray(source, dtype=np.float64)
     receiver = np.asarray(receiver, dtype=np.float64)
-    phase = normalize_phase(source_phase)
-    velocities = model.vp if phase == "P" else model.vs
-    v_n = float(velocities[glide_layer]) if glide_velocity is None else float(glide_velocity)
+    v_n = float(glide_velocity)
     p = 1.0 / v_n
     depth = float(model.depths[interface_index])
-    # +1 if the endpoints are above the interface, -1 if they are below it.
-    if above is None:
-        side = 1.0 if glide_layer == interface_index else -1.0
-    else:
-        side = 1.0 if above else -1.0
-    side_source = side_receiver = side
-    if between:
-        side_source = 1.0 if source[2] < depth else -1.0
-        side_receiver = -side_source
-
-    def _legs(z_start, z_end):
-        segment = {"start_z": z_start, "end_z": z_end, "phase": phase}
-        return compile_path_legs(model, [segment])
-
-    source_legs = _legs(float(source[2]), depth)
-    receiver_legs = _legs(depth, float(receiver[2]))
+    side_source, side_receiver = path.sides
+    source_legs = compile_path_legs(model, path.source_leg)
+    receiver_legs = compile_path_legs(model, path.receiver_leg)
+    receiver_legs += _outgoing_leg(receiver_legs, path.receiver_leg, path.interactions)
     legs = source_legs + receiver_legs
     h = np.array([leg.thickness for leg in legs], dtype=np.float64)
     v = np.array([leg.velocity for leg in legs], dtype=np.float64)
@@ -1081,7 +1084,7 @@ def compute_head_wave_sensitivity(
     delta = receiver - source
     horizontal = float(np.hypot(delta[0], delta[1]))
     layer_indices = np.array([leg.layer_index for leg in legs] + [glide_layer], dtype=np.int64)
-    phases = np.array([leg.phase for leg in legs] + [phase])
+    phases = np.array([leg.phase for leg in legs] + [path.phase])
     # Lever of a gradient change: the depth of the leg midpoint, or of the
     # interface for the layer that carries the head wave, below the layer top.
     lever = np.append(
@@ -1125,15 +1128,11 @@ def compute_head_wave_sensitivity(
         layer_indices, phases, dtime_dgradient, lever * dparameter_dvelocity
     )
 
-    # The legs of both endpoints end in the layer next to the interface.
-    v_end = float(velocities[side_layer])
-    if model.has_gradients:
-        side_gradients = model.gradient(phase)
-        if side_gradients is not None:
-            v_end += float(side_gradients[side_layer]) * (
-                depth - float(model.depths[side_layer])
-            )
-    eta_end = float(np.sqrt(max((v_n - v_end) * (v_n + v_end), 0.0))) / (v_n * v_end)
+    # Vertical slownesses of the waves that meet and leave the interface.
+    eta_in, eta_out = (
+        float(np.sqrt(max((v_n - v_end) * (v_n + v_end), 0.0))) / (v_n * v_end)
+        for v_end, _ in path.side_waves
+    )
     # Each endpoint has its own path to the interface.
     if model.has_gradients:
         sign = np.where(down, 1.0, -1.0)
@@ -1142,21 +1141,24 @@ def compute_head_wave_sensitivity(
             sign * eta_start, sign * eta_end_legs, -J0, -J0, starts=(0, len(source_legs)),
         )
         dtime_by_row = dict(zip(rows, dtime_rows))
-        eta_interface = (eta_end, eta_end)
-        if between:
-            eta_interface = (eta_end_legs[len(source_legs) - 1], eta_start[len(source_legs)])
+        if side_source != side_receiver:
+            # The legs end in the layers on the two sides of the interface.
+            if source_legs:
+                eta_in = eta_end_legs[len(source_legs) - 1]
+            if receiver_legs:
+                eta_out = eta_start[len(source_legs)]
         # The head interface: both legs reach it, and it moves the velocity
         # line of the layer below it.  A wave in the layer above it runs at
         # the velocity of that layer at the interface: v_n grows with the
         # depth of the interface and falls with the depth of the layer top.
-        glide_gradients = model.gradient(phase)
+        glide_gradients = model.gradient(path.phase)
         glide_gradient = 0.0
         if glide_layer < interface_index and glide_gradients is not None:
             glide_gradient = float(glide_gradients[glide_layer])
         dtime_glide = glide_length * glide_gradient / v_n**2
         dtime_by_row[interface_index] = (
             dtime_by_row.get(interface_index, 0.0) - dtime_glide
-            + float(side_source * eta_interface[0] + side_receiver * eta_interface[1])
+            + float(side_source * eta_in + side_receiver * eta_out)
         )
         dparameter_by_row = {interface_index: -glide_gradient / v_n**2}
         # The first row is no interface.  No leg gives the row of the layer top
@@ -1164,20 +1166,20 @@ def compute_head_wave_sensitivity(
         if glide_gradient != 0.0 and glide_layer >= 1:
             dtime_by_row[glide_layer] = dtime_by_row.get(glide_layer, 0.0) + dtime_glide
             dparameter_by_row[glide_layer] = glide_gradient / v_n**2
-        source_eta = eta_start[0] if source_legs else eta_end
-        receiver_eta = eta_end_legs[-1] if receiver_legs else eta_end
+        source_eta = eta_start[0] if source_legs else eta_in
+        receiver_eta = eta_end_legs[-1] if receiver_legs else eta_out
     else:
-        dtime_by_row = {interface_index: 2.0 * side * eta_end}
+        dtime_by_row = {interface_index: side_source * eta_in + side_receiver * eta_out}
         eta = c / v
-        for path, path_eta in ((source_legs, eta[:len(source_legs)]),
-                               (receiver_legs, eta[len(source_legs):])):
-            for row, thickness_coeff in _interface_coefficients(path).items():
+        for leg, leg_eta in ((source_legs, eta[:len(source_legs)]),
+                             (receiver_legs, eta[len(source_legs):])):
+            for row, thickness_coeff in _interface_coefficients(leg).items():
                 dtime_by_row[row] = dtime_by_row.get(row, 0.0) + float(
-                    np.sum(thickness_coeff * path_eta)
+                    np.sum(thickness_coeff * leg_eta)
                 )
         dparameter_by_row = {}
-        source_eta = c[0] / v[0] if source_legs else eta_end
-        receiver_eta = c[-1] / v[-1] if receiver_legs else eta_end
+        source_eta = c[0] / v[0] if source_legs else eta_in
+        receiver_eta = c[-1] / v[-1] if receiver_legs else eta_out
     interface_indices = sorted(dtime_by_row)
     dtime_interfaces = [dtime_by_row[row] for row in interface_indices]
     dparameter_interfaces = [dparameter_by_row.get(row, 0.0) for row in interface_indices]

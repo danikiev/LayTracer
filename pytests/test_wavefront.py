@@ -250,6 +250,33 @@ def test_head_wave_has_a_conical_front():
                                result.wavefront_curvatures[0, 1, 1] / 1500.0, rtol=1e-6)
 
 
+@pytest.mark.parametrize("phases, z_s", [
+    ("P-P-P", 300.0), ("P-P-SV", 300.0), ("SV-P-P", 1400.0),
+])
+def test_head_wave_front_is_curved_in_a_gradient_layer(phases, z_s):
+    """With one p for all rays, T = p X + tau(z), and kappa_in = p^2 v^3 d2T/dz2."""
+    model = pd.DataFrame({"Depth": [0.0, 1000.0], "Vp": [2000.0, 5000.0],
+                          "Vs": [1000.0, 2800.0], "dVp_dz": [0.8, 0.0], "dVs_dz": [0.4, 0.3]})
+    incoming, along, outgoing = phases.split("-")
+    itinerary = laytracer.RayItinerary(incoming, [_I(1000.0, "head", outgoing, along)])
+    ends = np.array([[0.0, 0.0, z_s], [6000.0, 0.0, 200.0]])
+    curvatures = _trace(*ends, model, itinerary=itinerary).wavefront_curvatures[0]
+    step = 2.0
+    for end, phase in enumerate((incoming, outgoing)):
+        layer = int(ends[end, 2] > 1000.0)
+        v = model["Vp" if phase == "P" else "Vs"][layer]
+        v += model["dVp_dz" if phase == "P" else "dVs_dz"][layer] * (
+            ends[end, 2] - model["Depth"][layer])
+        times = []
+        for dz in (-step, 0.0, step):
+            moved = ends.copy()
+            moved[end, 2] += dz
+            times.append(_trace(*moved, model, itinerary=itinerary).travel_times[0])
+        second = (times[0] - 2.0 * times[1] + times[2]) / step**2
+        np.testing.assert_allclose(curvatures[end, 0], v**3 * second / 5000.0**2, rtol=1e-6)
+        np.testing.assert_allclose(curvatures[end, 1], v / (5000.0 * 6000.0), rtol=1e-14)
+
+
 def test_special_rays():
     """A missing head wave and coincident endpoints give NaN; first arrivals follow the branch."""
     model = pd.DataFrame({"Depth": [0.0, 500.0], "Vp": [2000.0, 4000.0], "Vs": [1100.0, 2200.0]})

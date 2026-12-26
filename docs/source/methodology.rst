@@ -77,12 +77,12 @@ A ray cannot turn inside a flat layer of constant velocity.  The first arrival
 between two points is therefore the direct wave or a head wave.  In a layer
 with a velocity gradient, a ray can turn, and a wave can also run along an
 interface where the velocity has no jump (see :ref:`gradient-layers`).  A
-head wave runs along an interface at depth :math:`d` in the layer beyond it: in the layer
-below :math:`d` if both endpoints are above :math:`d`, and in the layer above
-:math:`d` if both endpoints are below it.  Let :math:`v_n` be the velocity of
-that layer, and let :math:`h_k` and :math:`v_k` be the thicknesses and
-velocities of the legs between the endpoints and the interface.  The head wave
-has the closed form
+head wave of one phase runs along an interface at depth :math:`d` in the layer
+beyond it: in the layer below :math:`d` if both endpoints are above :math:`d`,
+and in the layer above :math:`d` if both endpoints are below it.  Let
+:math:`v_n` be the velocity of that layer, and let :math:`h_k` and :math:`v_k`
+be the thicknesses and velocities of the legs between the endpoints and the
+interface.  The head wave has the closed form
 
 .. math::
    p = \frac{1}{v_n}, \qquad
@@ -100,9 +100,9 @@ The head wave exists only if every :math:`v_k < v_n` and
 equals that of the critically reflected wave.  An endpoint on the interface
 has a leg of zero length.
 
-``Interaction(depth, "head", phase)`` is the only interaction of its
-itinerary, and its phase is the source phase.  LayTracer evaluates the closed
-form without a root solve, and the diagnostics report ``method="head_wave"``.
+In an itinerary, ``Interaction(depth, "head", phase)`` with the source phase
+describes this head wave.  LayTracer evaluates the closed form without a root
+solve, and the diagnostics report ``method="head_wave"``.
 Where the head wave does not exist, its outputs are NaN and its ray path is
 empty.  The attenuation operator adds :math:`L/(v_n Q_n)` for the path along
 the interface.  The sensitivities use the leg derivatives of
@@ -130,6 +130,78 @@ of head waves.  As the layers get thinner, their first arrival approaches that
 of the gradient layer, which the columns ``dVp_dz`` and ``dVs_dz`` describe
 exactly.  :ref:`sphx_glr_examples_06_gradient_layers.py` compares the two.
 
+.. _converted-head-waves:
+
+Converted head waves
+--------------------
+
+An interface couples P and SV waves.  The leg to the interface, the part along
+it and the leg away from it can therefore have different phases.  These three
+phases name the wave: P-P-SV runs along the interface as a P wave and leaves
+it as an SV wave.  In an itinerary, ``interface_phase`` is the phase along the
+interface.  Without it, the wave keeps the phase that meets the interface:
+
+.. code-block:: python
+
+   # P-P-SV
+   RayItinerary("P", [Interaction(2000.0, "head", "SV")])
+   # SV-P-SV
+   RayItinerary("SV", [Interaction(2000.0, "head", "SV", interface_phase="P")])
+   # P-P-P that changes to SV at 800 m, on its way to the receiver
+   RayItinerary("P", [Interaction(2000.0, "head", "P"),
+                      Interaction(800.0, "transmit", "SV")])
+
+``"transmit"`` interactions convert the wave at other interfaces, before and
+after the head wave.  An itinerary with a head wave has no second one and no
+reflections.
+
+The closed form stays the same.  :math:`v_k` is now the velocity of the phase
+that the wave has in the layer, and :math:`v_n` the velocity of the phase along
+the interface.  The wave runs on the side of the interface where :math:`v_n`
+is larger.  It exists under the same two conditions, every :math:`v_k < v_n`
+and :math:`X \ge X_{\mathrm{crit}}`, but they now allow more:
+
+- **Endpoints on both sides of the interface.**  An S leg is slower than a P
+  wave in the same layer.  The waves SV-P-P and SV-P-SV can therefore start
+  below the interface, run along it in the same layer and leave it upward.
+- **Fluid layers.**  A P leg can cross a layer with :math:`v_S = 0`.  The wave
+  P-SV-P runs along a hard sea floor as an S wave.
+
+At :math:`X = X_{\mathrm{crit}}`, the time equals that of the ray with the same
+legs that reflects at the interface, or crosses it if it lies between the
+endpoints.
+
+Let :math:`\eta = \sqrt{1/v^2 - p^2}` be the vertical slowness of a phase.  The
+waves P-P-P and P-P-SV have the same :math:`p`, so the delay between them,
+
+.. math::
+   T_{\text{P-P-SV}} - T_{\text{P-P-P}} =
+   \sum_k h_k \left(\eta_{S,k} - \eta_{P,k}\right),
+
+does not depend on the offset.  It comes only from the layers between the
+interface and the receiver.  Such converted refractions are used for S-wave
+statics (:cite:t:`MeulenbroekHearn2011`).
+
+Each derivative of the time belongs to the P or the S velocity of a layer, by
+the phase of the leg there.  With the vertical slownesses
+:math:`\eta_{\mathrm{in}}` and :math:`\eta_{\mathrm{out}}` of the waves that
+meet and leave the interface, the derivative with respect to its depth is
+
+.. math::
+   \frac{\partial T}{\partial d} =
+   s_{\mathrm{in}}\,\eta_{\mathrm{in}} + s_{\mathrm{out}}\,\eta_{\mathrm{out}},
+
+where :math:`s` is 1 for a leg above the interface and -1 for a leg below it.
+
+LayTracer does not search for these waves: the itinerary names them, and
+``first_arrival=True`` leaves them out.  The phase along the interface can also
+run on its slower side.  This wave never arrives earlier, and LayTracer does
+not trace it.  Nor does it trace a wave along the top of the model, which is
+not an interface.
+
+:ref:`sphx_glr_examples_05_head_waves_first_arrivals.py` shows converted head
+waves.
+
 .. _head-wave-amplitude:
 
 Head-wave amplitude
@@ -153,6 +225,13 @@ is
 with :math:`R = R_{PP}` for a P head wave and the derivative taken at
 :math:`\eta_n = 0`.  For legs through several layers, see
 :cite:t:`CervenyRavindra1971`.
+
+A converted head wave comes from the coefficient for the phases that meet and
+leave the interface, at the branch point of the phase along it.  P-P-SV and
+P-SV-SV, for example, come from the two branch points of :math:`R_{PS}` at the
+slownesses of the P and the S wave along the interface.  If the interface lies
+between the endpoints, the transmission coefficient takes the place of
+:math:`R`.
 
 The formula fails near the critical distance.  As :math:`L \to 0` it grows
 without bound, while the true amplitude stays finite.  There the head wave
@@ -629,8 +708,8 @@ Special cases:
   are zero, and both curvatures equal :math:`1/X`.
 - **Head wave:** :math:`X_p` is infinite and
   :math:`\kappa_{\mathrm{in}} = 0`, because the front of a head wave is a
-  cone.  An endpoint on the interface takes the velocity of the layer on the
-  side of the endpoints.
+  cone.  An endpoint on the interface takes the velocity on a side where the
+  wave exists: the side of the other endpoint, if possible.
 - **Receiver on the interface of the last interaction:** the wave at the
   receiver is the outgoing one, with its velocity and cosine.  The spreading,
   the coefficient product and the derivatives belong to the same wave.
@@ -1069,6 +1148,9 @@ Outputs
   with :math:`\sigma_e = 1` for a wave that arrives at the endpoint moving
   downward and :math:`-1` for one that arrives moving upward.  LayTracer
   evaluates it in a rearranged form that does not divide by :math:`c_e`.
+  For a head wave, :math:`X_p` is infinite and only the last term remains.
+  It is infinite where the ray is horizontal at the endpoint: on the
+  interface, in a layer with a gradient that carries the wave.
 - **Interface coefficients**: on each side of an interface, the velocity is
   the velocity at the interface depth: the bottom of the layer above, and
   the top of the layer below.  An interface with the same velocities and
@@ -1140,8 +1222,8 @@ Waves along interfaces
 In constant layers, a head wave runs along an interface in the faster layer
 beyond it (see `Head waves and first arrivals`_).  With gradients, a wave
 also runs along an interface in three more cases.  Let :math:`v_i` be the
-larger of the two velocities at the interface depth.  One rule covers all
-cases:
+larger of the two velocities of its phase at the interface depth.  One rule
+covers all cases:
 
 - **Side**: the wave runs on the side of the interface that has
   :math:`v_i`.  If the velocity has no jump, it runs in the layer beyond
@@ -1193,6 +1275,12 @@ velocity has no jump, the legs end at the critical angle, and the
 derivatives with respect to the velocities, gradients and top depths of the
 two layers at the interface are one-sided.  They hold for changes that keep
 the wave in the layer beyond the interface.
+
+The rule also holds for `Converted head waves`_.  :math:`v_i` then belongs to
+the phase along the interface, and each leg stays below it with the velocity
+of its own phase.  If :math:`v_i` has no jump and the endpoints lie on
+different sides, the wave runs in the layer below the interface.  Without a
+jump, the velocity must not increase away from the interface on either side.
 
 Channels
 --------

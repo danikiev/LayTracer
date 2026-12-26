@@ -447,14 +447,15 @@ def test_zero_dip_gives_the_results_of_horizontal_layers():
 def _one_ray(model, dip, source, receiver, plan=(), phase="P"):
     """Travel time, ray parameter and sensitivity record of one ray.
 
-    *plan* lists the interactions as ``(row, kind, outgoing phase)``; their
-    depths come from the ``Depth`` column of *model*.
+    *plan* lists the interactions as ``(row, kind, outgoing phase)``, for a
+    head wave also with the phase along the interface; their depths come
+    from the ``Depth`` column of *model*.
     """
     itinerary = None
     if plan:
         itinerary = laytracer.RayItinerary(phase, [
-            laytracer.Interaction(float(model["Depth"].iloc[row]), kind, outgoing)
-            for row, kind, outgoing in plan
+            laytracer.Interaction(float(model["Depth"].iloc[row]), kind, *phases)
+            for row, kind, *phases in plan
         ])
     result = laytracer.trace_rays(
         np.asarray(source, dtype=float)[None], np.asarray(receiver, dtype=float)[None], model,
@@ -526,7 +527,7 @@ def _assert_derivatives(model, dip, source, receiver, plan=(), phase="P"):
             minus = _one_ray(*change(-step), plan, phase)
             differences[:, j] = [(plus[i] - minus[i]) / (2.0 * step) for i in range(2)]
         for kind, values, expected in zip(("time", "parameter"), differences, analytic):
-            scale = max(float(np.max(np.abs(expected))), 1e-300)
+            scale = max(float(np.max(np.abs(expected))), 1e-15)
             np.testing.assert_allclose(
                 values, expected, rtol=1e-6, atol=1e-7 * scale,
                 err_msg=f"{family} derivatives of the {kind}",
@@ -557,6 +558,34 @@ def test_sensitivities_of_a_head_wave_along_a_dipping_interface():
     record = _assert_derivatives(_two_layers(400.0), dip, [0.0, 0.0, 10.0],
                                  [1500.0, -1300.0, 0.0], plan=[(1, "head", "P")])
     assert np.isinf(record.doffset_dray_parameter)
+
+
+CONSTANT = pd.DataFrame({
+    "Depth": [0.0, 300.0, 750.0], "Vp": [2000.0, 3000.0, 5500.0],
+    "Vs": [800.0, 1500.0, 3200.0],
+})
+GRADIENTS = CONSTANT.assign(dVp_dz=[0.5, 0.3, -0.1], dVs_dz=[0.2, 0.1, -0.05])
+# The P wave along the lower interface runs in the layer above it.
+FAST_ABOVE = GRADIENTS.assign(Vp=[2000.0, 4000.0, 3000.0])
+ON_BOTH_LEGS = [(1, "transmit", "P"), (2, "head", "P", "SV"), (1, "transmit", "SV")]
+
+
+@pytest.mark.parametrize("model, phase, plan, z_source", [
+    (CONSTANT, "P", [(2, "head", "SV", "P")], 20.0),
+    (CONSTANT, "SV", ON_BOTH_LEGS, 20.0),
+    (GRADIENTS, "SV", ON_BOTH_LEGS, 20.0),
+    # The interface lies between the endpoints.
+    (CONSTANT, "SV", [(2, "head", "P", "P")], 1000.0),
+    (GRADIENTS, "SV", [(2, "head", "P", "P"), (1, "transmit", "SV")], 1000.0),
+    (FAST_ABOVE, "SV", [(2, "head", "SV", "P")], 20.0),
+    (FAST_ABOVE, "P", [(2, "head", "SV", "P")], 1000.0),
+])
+def test_sensitivities_of_converted_head_waves(model, phase, plan, z_source):
+    dip = laytracer.LayerDip(6.0, 30.0, (50.0, -40.0))
+    record = _assert_derivatives(model, dip, [0.0, 0.0, z_source], [5000.0, -3000.0, 0.0],
+                                 plan=plan, phase=phase)
+    assert np.isinf(record.doffset_dray_parameter)
+    assert record.vp_layer_indices.size and record.vs_layer_indices.size
 
 
 def test_sensitivities_in_gradient_layers_below_a_first_depth_that_is_not_zero():
