@@ -705,14 +705,42 @@ def _user_depth(ma: ModelArrays, depth: float) -> str:
     return f"{depth / ma.dip_cosine:.12g}"
 
 
+def _check_s_leg(ma: ModelArrays, segment: dict | None, start: str, end: str) -> None:
+    """Refuse an S leg of an itinerary in a fluid; *start* and *end* name its ends."""
+    if segment is None or segment["phase"] == "P":
+        return
+    fluid = (segment["v"] == 0.0) & (np.asarray(segment.get("g", 0.0)) == 0.0)
+    if not np.any(fluid):
+        return
+    # The number of layers that the leg crosses before the fluid.
+    step = 1 if segment["end_z"] > segment["start_z"] else -1
+    n_before = int(np.argmax(fluid[::step]))
+    phase, advice = segment["phase"], ""
+    if n_before == 0:
+        place = "starts in a fluid layer (Vs = 0)"
+    else:
+        depth = segment["start_z"] + step * float(np.sum(segment["h"][::step][:n_before]))
+        place = f"enters a fluid layer (Vs = 0) at {_user_depth(ma, depth)} m"
+        if phase == "SV":
+            advice = " Convert the wave to P there."
+    raise _UnreachableError(
+        f"The {phase} leg from {start} to {end} {place}. A fluid carries only P waves.{advice}"
+    )
+
+
 def _compile_ordered_itinerary(
     ma: ModelArrays,
     source_depth: float,
     receiver_depth: float,
     source_phase: str,
     interactions: tuple[Interaction, ...],
+    start: str = "the source",
 ) -> tuple[list[dict], list[dict]]:
-    """Compile an explicit ordered itinerary into solver metadata."""
+    """Compile an explicit ordered itinerary into solver metadata.
+
+    *start* names the point at *source_depth* in the message on an S leg in
+    a fluid.
+    """
     ray_segments: list[dict] = []
     interaction_metadata: list[dict] = []
     current_depth = source_depth
@@ -744,6 +772,9 @@ def _compile_ordered_itinerary(
                 f"Cannot {action} at the starting depth "
                 f"{_user_depth(ma, interaction.depth)} immediately."
             )
+        end = f"the interface at {_user_depth(ma, interaction.depth)} m"
+        _check_s_leg(ma, segment, start, end)
+        start = end
         ray_segments.append(segment)
         properties = _material_beyond_interaction(
             ma, interaction.depth, going_down=direction > 0.0
@@ -772,7 +803,14 @@ def _compile_ordered_itinerary(
             )
         segment = _segment_between(ma, current_depth, receiver_depth, current_phase)
         if segment is not None:
+            _check_s_leg(ma, segment, start, "the receiver")
             ray_segments.append(segment)
+    elif current_phase != "P" and interactions and interactions[-1].kind != "head":
+        # The receiver is on the last interface, where it meets the wave that leaves it.
+        leaving = _segment_between(
+            ma, current_depth, current_depth + 1e-6 * direction, current_phase
+        )
+        _check_s_leg(ma, leaving, start, "the receiver")
 
     return ray_segments, interaction_metadata
 
@@ -823,7 +861,8 @@ def _converted_head_wave(
             ma, source_depth, depth, source_phase, interactions[:position + 1]
         )
     receiver_leg, conversions = _compile_ordered_itinerary(
-        ma, depth, receiver_depth, outgoing, interactions[position + 1:]
+        ma, depth, receiver_depth, outgoing, interactions[position + 1:],
+        start=f"the interface at {_user_depth(ma, depth)} m",
     )
 
     # +1 above the interface, -1 below it, 0 on it.
@@ -1365,6 +1404,14 @@ def _trace_one(
             times, glide_layers = _head_wave_times(ma.depths, velocities, sz, rz, epic)
             row = int(rows[np.argmin(times[rows - 1])])
             glide_layer = int(glide_layers[row - 1]) if np.isfinite(times[row - 1]) else None
+        if glide_layer is None and path is None and source_phase != "P":
+            depth = float(ma.depths[row])
+            interface = f"the interface at {_user_depth(ma, depth)} m"
+            for leg, start, end in (
+                (_segment_between(ma, sz, depth, source_phase), "the source", interface),
+                (_segment_between(ma, depth, rz, source_phase), interface, "the receiver"),
+            ):
+                _check_s_leg(ma, leg, start, end)
         return _result(_trace_head_wave(
             ma=ma,
             src=src,
@@ -1513,11 +1560,18 @@ def _trace_head_wave(
             _segment_between(ma, sz, depth, source_phase),
             _segment_between(ma, depth, rz, source_phase),
         )
+        side_waves = {
+            side: interface_side(ma, source_phase, interface_index, side > 0.0)
+            for side in (1.0, -1.0)
+        }
+        if side_waves[sides[0]][0] == 0.0:
+            # An S wave between two points on the boundary of a fluid: they belong to the solid.
+            sides = (-sides[0], -sides[1])
         path = _HeadWavePath(
             source_phase,
             *([] if segment is None else [segment] for segment in legs),
             sides,
-            tuple(interface_side(ma, source_phase, interface_index, side > 0.0) for side in sides),
+            tuple(side_waves[side] for side in sides),
             [],
         )
     if glide_velocity is None:
@@ -1768,7 +1822,18 @@ def _unpack_multi_results(
     }
 
 
-def _check_gradient_restrictions(
+def _check_velocities(velocity_df: pd.DataFrame, phases: Sequence[str]) -> None:
+    """Refuse velocities that no layer can have, in the columns that *phases* use."""
+    for name in sorted({velocity_key(phase) for phase in phases}):
+        v = velocity_df[name].to_numpy(dtype=np.float64)
+        if not np.all(np.isfinite(v) & (v >= 0.0 if name == "Vs" else v > 0.0)):
+            raise ValueError(
+                "The Vs column must hold finite values, positive in a solid and 0 in a fluid."
+                if name == "Vs" else "The Vp column must hold finite, positive values."
+            )
+
+
+def _check_head_waves(
     ma: ModelArrays,
     source_phases: tuple[str, ...],
     ordered_interactions: tuple[Interaction, ...] | None,
@@ -1777,11 +1842,13 @@ def _check_gradient_restrictions(
 ) -> None:
     """Reject the head waves that cannot be traced.
 
-    A wave along an interface runs on the side that has the larger velocity
-    at the interface (see :func:`~laytracer.turning.interface_glide`).  It
-    is rejected where the velocity on that side increases away from the
-    interface, for the sides of the interface that the pairs use, or for both
-    sides if the wave has conversions.
+    No S wave runs along the boundary of two fluids.  In a model with velocity
+    gradients, a wave along an interface runs on the side that has the larger
+    velocity at the interface (see
+    :func:`~laytracer.turning.interface_glide`).  It is rejected where the
+    velocity on that side increases away from the interface, for the sides of
+    the interface that the pairs use, or for both sides if the wave has
+    conversions.
     """
     tolerance = 1e-9
     for interaction in ordered_interactions or ():
@@ -1799,6 +1866,11 @@ def _check_gradient_restrictions(
             if len(ordered_interactions) > 1 or len(set(phases)) > 1:
                 sides = [True, False]
             phase = phases[1]
+            if all(interface_side(ma, phase, row, above) == (0.0, 0.0) for above in (True, False)):
+                raise ValueError(
+                    f"No {phase} wave runs along the interface at depth "
+                    f"{_user_depth(ma, depth)}: both sides are fluids (Vs = 0)."
+                )
             if any(interface_glide(ma, phase, row, above) is None for above in sides):
                 raise ValueError(
                     f"A wave along the interface at depth {_user_depth(ma, depth)} would run "
@@ -1898,6 +1970,7 @@ def trace_rays(
     velocity_df : pandas.DataFrame
         Velocity model with columns ``Depth``, ``Vp``, ``Vs`` and
         optionally ``Rho``, ``Qp``, ``Qs``, ``dVp_dz`` and ``dVs_dz``.
+        ``Vs`` = 0 marks a fluid layer, such as water (see Notes).
         The gradient columns (1/s) give a velocity that changes linearly
         with depth in each layer (see Notes).
     source_phase : str or sequence of str
@@ -1974,11 +2047,14 @@ def trace_rays(
     cannot be connected in the prescribed order, for example a receiver below
     the reflector of a reflected wave from above.
 
-    An S wave does not cross a layer with ``Vs`` = 0, such as water. Its
-    outputs are then NaN, its ray path is empty, and ``failure_reason`` in the
-    diagnostics says why. The interface coefficients need a solid on both
-    sides: ``trans_product`` and ``complex_coefficient_product`` raise a
-    ``ValueError`` for a P wave that meets the boundary of a fluid layer.
+    A layer with ``Vs`` = 0 is a fluid, such as water. It carries only P
+    waves, so a wave that is an S wave in a solid needs a conversion to P
+    where it enters the fluid. An itinerary, or a ``reflection`` or
+    ``refraction`` list, with an S leg in a fluid has no path, and the
+    ``ValueError`` names the leg. A direct S wave through a fluid has NaN
+    outputs, an empty ray path and a ``failure_reason`` in its diagnostics.
+    The coefficients at the boundary of a fluid are those of a boundary that
+    can slip (see :func:`psv_rt_coefficients`).
 
     With the gradient columns, the velocity in layer :math:`k` is
     :math:`v(z) = V_k + g_k\,(z - D_k)`, where :math:`V_k` is the ``Vp`` or
@@ -2059,7 +2135,8 @@ def trace_rays(
     is faster, at the velocity :math:`v_n` there. It exists if its phase in
     each layer of the legs is slower than :math:`v_n` and the offset reaches
     the critical distance. The endpoints can lie on the same side of the
-    interface or on different sides.
+    interface or on different sides. Along the boundary of a fluid, an S wave
+    runs only in the solid.
 
     ``doffset_dray_parameter``, ``endpoint_cosines`` and
     ``wavefront_curvatures`` describe the wavefront where the ray meets an
@@ -2086,7 +2163,8 @@ def trace_rays(
     :math:`\kappa_{\mathrm{in}}`. An endpoint on its interface takes the
     velocity on a side where the wave exists: the side of the other endpoint,
     if possible, or, for two endpoints on it, the side that does not carry
-    the wave. A receiver on the interface of the last interaction meets
+    the wave (the solid side for an S wave along the boundary of a fluid). A
+    receiver on the interface of the last interaction meets
     the outgoing wave there. The three outputs are NaN for coincident
     endpoints.
 
@@ -2244,14 +2322,15 @@ def trace_rays(
             for interaction in ordered_interactions
         )
 
+    phase_changes = refl_list + refr_list + [
+        (item.depth, phase)
+        for item in ordered_interactions or ()
+        for phase in (item.interface_phase, item.outgoing_phase)
+        if phase is not None
+    ]
     for phase in source_phases:
-        explicit_phases = [
-            (item.depth, item_phase)
-            for item in ordered_interactions or ()
-            for item_phase in (item.interface_phase, item.outgoing_phase)
-            if item_phase is not None
-        ]
-        _validate_sh_coupling(phase, refl_list + refr_list + explicit_phases)
+        _validate_sh_coupling(phase, phase_changes)
+    _check_velocities(velocity_df, [*source_phases, *(phase for _, phase in phase_changes)])
 
     refl_z = {z for z, _ in refl_list}
     refr_z = {z for z, _ in refr_list}
@@ -2281,11 +2360,9 @@ def trace_rays(
         return traced if dip is None else _in_user_frame(traced, dip, *user_inputs)
 
     ma = replace(ModelArrays.from_dataframe(velocity_df), dip_cosine=cos_dip)
-    if ma.has_gradients:
-        _check_gradient_restrictions(
-            ma, source_phases, ordered_interactions,
-            sources[:, 2], receivers[:, 2],
-        )
+    _check_head_waves(
+        ma, source_phases, ordered_interactions, sources[:, 2], receivers[:, 2]
+    )
 
     common_kw = dict(
         ma=ma,
@@ -2576,6 +2653,7 @@ def trace_all_direct_rays(
     if not isinstance(source_phase, str):
         raise ValueError("source_phase must be one phase.")
     phase = normalize_phase(source_phase)
+    _check_velocities(velocity_df, [phase])
     requested_set = _normalize_requested(requested)
     rays = _trace_one(
         ma=ModelArrays.from_dataframe(velocity_df),

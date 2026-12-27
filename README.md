@@ -32,6 +32,7 @@ Documentation: [https://danikiev.github.io/LayTracer](https://danikiev.github.io
 | **Gradient layers** | Layers whose velocities change linearly with depth, next to layers of constant velocity: closed-form circular arcs, with the same outputs as in constant layers |
 | **Turning waves** | Direct waves that turn in any layer with a gradient: the earliest ray, or all rays of a triplication, with KMAH indices and the distance to the edge of a branch |
 | **Dipping layers** | Parallel interfaces with one dip and azimuth, traced exactly in the frame of the layers, with derivatives with respect to the dip and its azimuth |
+| **Fluid layers** | Water, magma or air as layers with `Vs` = 0: waves that convert at the sea floor, with closed-form coefficients there, and the head waves along it |
 | **Diagnostics** | Opt-in solve route, iterations, residual, conditioning, and criticality margin for every ray |
 | **Sensitivities** | Sparse fixed-topology derivatives of traveltime and physical ray parameter with respect to layer velocities, velocity gradients, interface depths, endpoints, and the dip of the layers |
 | **Travel time** | Layer-by-layer travel time summation from the solved ray parameter |
@@ -158,6 +159,8 @@ vel_df = pd.DataFrame({
     "Qs":    [100.0,  200.0,  300.0,  400.0],
 })
 ```
+
+``Vs`` = 0 marks a fluid layer, such as water; a marine model follows below.
 
 ### Trace a single ray
 
@@ -410,6 +413,49 @@ azimuth. ``trace_all_direct_rays()`` and the traveltime approximator do not
 take ``dip``. The ray explorer draws dipping layers for receivers on a line
 along the dip direction.
 
+### Trace waves in a marine model
+
+```python
+marine_df = pd.DataFrame({
+    "Depth": [0.0, 500.0, 1200.0],
+    "Vp":    [1500.0, 3500.0, 5500.0],
+    "Vs":    [0.0, 1900.0, 3200.0],  # 0: the first layer is a fluid
+    "Rho":   [1000.0, 2400.0, 2650.0],
+})
+marine_source, streamer = np.array([0.0, 0.0, 10.0]), np.array([2000.0, 0.0, 20.0])
+converted_twice = laytracer.trace_rays(
+    marine_source,
+    streamer,
+    marine_df,
+    itinerary=laytracer.RayItinerary("P", [
+        laytracer.Interaction(500.0, "transmit", "SV"),   # into the rock
+        laytracer.Interaction(1200.0, "reflect", "SV"),
+        laytracer.Interaction(500.0, "transmit", "P"),    # back into the water
+    ]),
+    requested={"travel_times", "rays", "trans_product"},
+)
+print(converted_twice.travel_times[0])   # 1.802 s
+print(converted_twice.trans_product[0])  # 0.687; 0.233 for P waves in all layers
+
+along_floor = laytracer.trace_rays(  # S wave along the sea floor, P waves in the water
+    marine_source,
+    streamer,
+    marine_df,
+    itinerary=laytracer.RayItinerary(
+        "P", [laytracer.Interaction(500.0, "head", "P", interface_phase="SV")]
+    ),
+)
+print(along_floor.travel_times[0])       # 1.450 s
+```
+
+A fluid carries P waves but no S waves. The first wave is an S wave in the rock,
+so it converts at the sea floor on its way down and on its way up. Its
+coefficients there are closed forms for the boundary of a fluid, which
+``psv_rt_coefficients()`` also gives for ``Vs`` = 0. An itinerary with an S leg in
+a fluid raises a ``ValueError`` that names the leg. The second wave runs along
+the sea floor as an S wave, which needs a hard sea floor: one whose S velocity is
+higher than the P velocity of the water.
+
 ### Approximate a dense traveltime table from exact anchors
 
 ```python
@@ -517,7 +563,7 @@ explorer.save("explorer.html")
 
 | Symbol | Description |
 | --- | --- |
-| `psv_rt_coefficients(p, vp1, vs1, rho1, vp2, vs2, rho2)` | All 8 P-SV reflection/transmission coefficients (Zoeppritz) |
+| `psv_rt_coefficients(p, vp1, vs1, rho1, vp2, vs2, rho2)` | All 8 P-SV reflection/transmission coefficients (Zoeppritz), also at the boundary of a fluid (`vs1` or `vs2` = 0) |
 | `sh_rt_coefficients(p, vs1, rho1, vs2, rho2)` | Decoupled SH-SH reflection/transmission coefficients |
 | `normalize_rt_coefficient(coeff, p, v_in, rho_in, v_out, rho_out)` | Energy-flux normalization of R/T coefficients (Červený, 2001) |
 | `transmission_normal(v1, rho1, v2, rho2)` | Displacement transmission coefficient at normal incidence |
@@ -565,7 +611,7 @@ The first three functions also take the keyword arguments `q` and `vmax`, with w
 Full documentation is built with [Sphinx](https://www.sphinx-doc.org) and includes:
 
 - **Getting Started** — installation and environment setup
-- **Methodology** — complete mathematical derivations (dimensionless parameter, Newton iteration, travel time, head waves and first arrivals, *t\**, geometrical spreading, wavefront curvatures, Zoeppritz coefficients, critical & Brewster angles, gradient layers and turning rays, 3-D extension)
+- **Methodology** — complete mathematical derivations (dimensionless parameter, Newton iteration, travel time, head waves and first arrivals, *t\**, geometrical spreading, wavefront curvatures, Zoeppritz coefficients, critical & Brewster angles, fluid layers, gradient layers and turning rays, 3-D extension)
 - **Examples Gallery** — runnable scripts for each wave type, with interactive ray explorers, rendered with [Sphinx-Gallery](https://sphinx-gallery.github.io)
 - **Comparisons** — LayTracer against exact solutions and other codes, such as grid eikonal solvers
 - **API Reference** — auto-generated from docstrings with [numpydoc](https://numpydoc.readthedocs.io)
@@ -697,6 +743,7 @@ Test modules:
 - `test_turning_rays.py` — rays of the direct wave that turn in gradient layers: branches, triplications, all rays of a pair, KMAH indices, edges and sensitivities
 - `test_interface_waves.py` — waves along interfaces, first arrivals and low-velocity channels in gradient models
 - `test_dipping_layers.py` — parallel dipping layers against exact solutions: reflections, head waves, transmissions, gradient layers, pairs without a path, outputs and sensitivities
+- `test_fluid_layers.py` — fluid layers: coefficients against the boundary conditions, S legs, head waves along the boundary of a fluid, and velocities that no layer can have
 - `test_plot.py` — plotting helpers and visualisation options
 - `test_explorer.py` — interactive ray explorer: its data, missing rays, dipping layers and HTML page
 - `test_symmetry.py` — reciprocity and physical consistency checks
@@ -729,9 +776,10 @@ LayTracer/
 │   ├── 06_gradient_layers.py
 │   ├── 07_turning_waves.py
 │   ├── 08_dipping_layers.py
-│   ├── 09_amplitude_analysis.py
-│   ├── 10_homogeneous_equivalence.py
-│   ├── 11_visualizing_sensitivities.py
+│   ├── 09_fluid_layers.py
+│   ├── 10_amplitude_analysis.py
+│   ├── 11_homogeneous_equivalence.py
+│   ├── 12_visualizing_sensitivities.py
 │   └── README.txt
 ├── comparisons/             # Scripts of the comparison pages, run by hand
 ├── branding/                # Branding assets and logo source
@@ -752,6 +800,7 @@ LayTracer/
 │   ├── test_turning_rays.py
 │   ├── test_interface_waves.py
 │   ├── test_dipping_layers.py
+│   ├── test_fluid_layers.py
 │   ├── test_plot.py
 │   ├── test_explorer.py
 │   ├── test_symmetry.py

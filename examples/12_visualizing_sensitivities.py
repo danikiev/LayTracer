@@ -1,5 +1,5 @@
 r"""
-11. Visualizing and using sensitivities
+12. Visualizing and using sensitivities
 =======================================
 
 One traced ray can say more than where the ray goes and when it arrives.

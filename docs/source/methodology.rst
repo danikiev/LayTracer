@@ -64,7 +64,8 @@ branch discovery or automatic phase search.
 
 The path must exist.  If the endpoints cannot be connected in the prescribed
 order, LayTracer raises a ``ValueError``, for example for a receiver below the
-reflector of a wave that comes from above.
+reflector of a wave that comes from above, or for an S leg in a fluid (see
+:ref:`fluid-layers`).
 
 ----
 
@@ -165,7 +166,7 @@ and :math:`X \ge X_{\mathrm{crit}}`, but they now allow more:
   wave in the same layer.  The waves SV-P-P and SV-P-SV can therefore start
   below the interface, run along it in the same layer and leave it upward.
 - **Fluid layers.**  A P leg can cross a layer with :math:`v_S = 0`.  The wave
-  P-SV-P runs along a hard sea floor as an S wave.
+  P-SV-P runs along a hard sea floor as an S wave (see :ref:`fluid-layers`).
 
 At :math:`X = X_{\mathrm{crit}}`, the time equals that of the ray with the same
 legs that reflects at the interface, or crosses it if it lies between the
@@ -596,7 +597,7 @@ distance limits using representative validation retraces. LayTracer
 deliberately does not perform those retraces, adapt anchors to an error
 tolerance, or fall back to exact tracing automatically. The visual
 accuracy--cost experiments in
-:ref:`sphx_glr_examples_11_visualizing_sensitivities.py` illustrate this
+:ref:`sphx_glr_examples_12_visualizing_sensitivities.py` illustrate this
 validation workflow.
 
 ----
@@ -711,7 +712,8 @@ Special cases:
   :math:`\kappa_{\mathrm{in}} = 0`, because the front of a head wave is a
   cone.  An endpoint on the interface takes the velocity on a side where the
   wave exists: the side of the other endpoint, if possible.  Two endpoints on
-  the interface take the side that does not carry the wave.
+  the interface take the side that does not carry the wave.  For an S wave
+  along the boundary of a fluid, they take the solid side.
 - **Receiver on the interface of the last interaction:** the wave at the
   receiver is the outgoing one, with its velocity and cosine.  The spreading,
   the coefficient product and the derivatives belong to the same wave.
@@ -737,10 +739,9 @@ LayTracer computes interface coefficients using the full angle-dependent P-SV Zo
 - ``"standard"`` — displacement-amplitude coefficients (Zoeppritz); this is the default.
 - ``"normalized"`` — energy-flux-normalized coefficients following :cite:t:`Cerveny2001`, Eq. 5.3.10.
 
-The formulations hold for a solid on both sides of the interface.  At the
-boundary of a fluid layer (:math:`v_S = 0`), the coefficient outputs raise a
-``ValueError``, while travel times of P waves remain available.  An S wave does
-not cross a fluid layer, so its outputs are NaN there.
+The formulations of this section hold for a solid on both sides of the
+interface.  :ref:`fluid-layers` gives the coefficients where one side or both
+are a fluid.
 
 Angle-dependent P-SV formulation (welded solid-solid interface)
 ---------------------------------------------------------------
@@ -944,6 +945,153 @@ LayTracer provides the function :func:`~laytracer.amplitude.find_brewster_angles
 which numerically detects these minima in the computed coefficient curves by
 searching for local minima of :math:`|C(\theta)|` whose value falls below a
 user-specified threshold.
+
+----
+
+.. _fluid-layers:
+
+Fluid layers
+============
+
+A layer with :math:`v_S = 0` is a fluid, for example water or magma.  In the
+velocity model, ``Vs`` = 0 marks it.  With gradient columns, ``dVs_dz`` is 0
+there too.  A fluid carries P waves, and the equations of this page hold for
+them.  It carries no S waves.  This section describes what follows for the
+path of a wave, for the interface coefficients and for head waves.
+:ref:`sphx_glr_examples_09_fluid_layers.py` shows these waves in a marine
+model.
+
+Waves that cross a fluid
+------------------------
+
+A wave that is an S wave in a solid changes to P where it enters a fluid.  The
+itinerary prescribes this change with a ``"transmit"`` interaction:
+
+.. code-block:: python
+
+   # Water down to 500 m: P legs in the water, SV legs between 500 and 1200 m
+   RayItinerary("P", [Interaction(500.0, "transmit", "SV"),
+                      Interaction(1200.0, "reflect", "SV"),
+                      Interaction(500.0, "transmit", "P")])
+
+An itinerary with an S leg in a fluid raises a ``ValueError`` that names the
+leg, also if the receiver lies on the interface where this leg would start.
+With ``dip``, the outputs of the pair are NaN instead, and the diagnostics give
+the same text as ``failure_reason``.  A direct S wave through a fluid always
+has NaN outputs with a reason, also with ``first_arrival=True``, because these
+calls do not prescribe a path.
+
+Coefficients at the boundary of a fluid
+---------------------------------------
+
+At the boundary of a fluid, the normal displacement and the normal traction
+are continuous, as at a welded interface.  But a fluid can slip along a solid:
+the tangential displacement can have a jump, and the shear traction on the
+solid is zero.  Let :math:`v_S`, :math:`\eta_{\alpha}` and
+:math:`\eta_{\beta}` be the S velocity and the vertical slownesses of the
+solid, and
+
+.. math::
+   \Gamma = 1 - 2v_S^2p^2, \qquad
+   \Lambda = 4v_S^4p^2\,\eta_{\alpha}\eta_{\beta}.
+
+**Incident P-wave in a fluid** (:math:`v_{S1} = 0`):
+
+.. math::
+   D = \rho_2\,\eta_{\alpha1}\left(\Gamma^2+\Lambda\right)
+       + \rho_1\,\eta_{\alpha2},
+
+.. math::
+   R_{PP} = \frac{\rho_2\,\eta_{\alpha1}\left(\Gamma^2+\Lambda\right)
+                  - \rho_1\,\eta_{\alpha2}}{D},
+
+.. math::
+   T_{PP} = \frac{2\rho_1\,\eta_{\alpha1}\,\Gamma\,(v_{P1}/v_{P2})}{D},
+   \qquad
+   T_{PS} = -\frac{4\rho_1v_{P1}v_S\,p\,\eta_{\alpha1}\eta_{\alpha2}}{D}.
+
+If medium 2 is a fluid too, :math:`\Gamma = 1` and :math:`\Lambda = 0`.
+
+**Incident P- or SV-wave in a solid that meets a fluid**
+(:math:`v_{S2} = 0`):
+
+.. math::
+   D = \rho_2\,\eta_{\alpha1}
+       + \rho_1\,\eta_{\alpha2}\left(\Gamma^2+\Lambda\right),
+
+.. math::
+   R_{PP} = \frac{\rho_2\,\eta_{\alpha1}
+                  - \rho_1\,\eta_{\alpha2}\left(\Gamma^2-\Lambda\right)}{D},
+   \qquad
+   R_{SS} = \frac{\rho_2\,\eta_{\alpha1}
+                  + \rho_1\,\eta_{\alpha2}\left(\Gamma^2-\Lambda\right)}{D},
+
+.. math::
+   R_{PS} = \frac{4\rho_1v_{P1}v_S\,p\,\eta_{\alpha1}\eta_{\alpha2}\,\Gamma}{D},
+   \qquad
+   R_{SP} = \frac{4\rho_1\,(v_S^3/v_{P1})\,p\,\eta_{\beta}\eta_{\alpha2}\,\Gamma}{D},
+
+.. math::
+   T_{PP} = \frac{2\rho_1\,\eta_{\alpha1}\,\Gamma\,(v_{P1}/v_{P2})}{D},
+   \qquad
+   T_{SP} = -\frac{4\rho_1\,(v_S^3/v_{P2})\,p\,\eta_{\alpha1}\eta_{\beta}}{D}.
+
+An SH wave in the solid reflects completely: :math:`R_{SHSH} = 1` and
+:math:`T_{SHSH} = 0`.
+
+For the waves that exist, these coefficients are the limit of those of a
+welded interface for a vanishing S velocity in the fluid.  The coefficient of
+an S wave that would leave into a fluid is 0, and the coefficients of an S
+wave that would arrive in one are NaN.  The energy-flux normalization, the
+critical angles and the evaluation from :math:`q` are the same as above.
+:cite:t:`Ergin1952` derives the shares of the energy that the waves carry away
+from a boundary between water and rock.
+
+Head waves along the boundary of a fluid
+----------------------------------------
+
+The rules of :ref:`converted-head-waves` apply.  A wave along the boundary
+runs on the side where its phase is faster, and each leg must be slower than
+it.  An S wave can run only in the solid.  If the P velocity of the solid is
+higher than that of the fluid, as at most sea floors, these head waves exist:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 15 15 70
+
+   * - Source in
+     - Receiver in
+     - Head waves
+   * - the fluid
+     - the fluid
+     - P-P-P; also P-SV-P if the S velocity of the solid is higher than the P
+       velocity of the fluid (a hard sea floor)
+   * - the fluid
+     - the solid
+     - P-P-SV
+   * - the solid
+     - the fluid
+     - SV-P-P
+   * - the solid
+     - the solid
+     - SV-P-SV
+
+Between two endpoints on the boundary itself, SV-SV-SV and SH-SH-SH are the S
+wave along the solid, with the time :math:`X/v_S`.  No S wave runs along the
+boundary of two fluids, so an itinerary with one raises a ``ValueError``.
+Scholte and Stoneley waves are not rays, and LayTracer does not compute them.
+
+Reflection at a free surface
+----------------------------
+
+The top of the model is not an interface, so no ray reflects there.  A layer
+of air above it, with :math:`v_P = 340` m/s, :math:`v_S = 0` and
+:math:`\rho = 1.2` kg/m\ :sup:`3`, makes the surface an interface that
+reflects rays.  Air has a much lower impedance than water and rock, so the
+coefficients of this interface are close to those of a free surface.  In the
+model of the gallery example, they differ from them by at most
+:math:`5.4 \times 10^{-4}` for the water and :math:`1.5 \times 10^{-4}` for the
+rock.
 
 ----
 

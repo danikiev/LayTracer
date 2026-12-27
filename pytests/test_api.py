@@ -1040,13 +1040,20 @@ def test_multi_phase_coefficients_without_an_s_ray():
         assert np.all(np.isnan(result[phase].trans_product))
 
 
-def test_coefficients_at_a_fluid_raise_a_clear_error():
-    pair = ([0.0, 0.0, 100.0], [600.0, 0.0, 900.0], WATER)
+def test_direct_p_ray_through_the_sea_floor():
+    """Its product is the coefficient of the boundary between the water and the solid."""
+    names = ("trans_product", "complex_coefficient_product")
+    result = laytracer.trace_rays(
+        [0.0, 0.0, 100.0], [600.0, 0.0, 900.0], WATER,
+        requested={"travel_times", "ray_parameters", *names},
+    )
     expected = np.sum(_two_point_leg_times([400.0, 400.0], [1500.0, 2200.0], 600.0))
-    assert laytracer.trace_rays(*pair).travel_times[0] == pytest.approx(expected, rel=1e-6)
-    for name in ("trans_product", "complex_coefficient_product"):
-        with pytest.raises(ValueError, match="solid on both sides"):
-            laytracer.trace_rays(*pair, requested={"travel_times", name})
+    assert result.travel_times[0] == pytest.approx(expected, rel=1e-6)
+    coefficients = laytracer.psv_rt_coefficients(
+        result.ray_parameters, 1500.0, 0.0, 1000.0, 2200.0, 800.0, 2000.0,
+    )
+    for name in names:
+        np.testing.assert_allclose(getattr(result, name), coefficients["Tpp"], rtol=1e-13)
 
 
 def _two_point_leg_times(h, v, offset):

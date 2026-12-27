@@ -43,11 +43,11 @@ def _check_q_vmax(q, vmax) -> None:
         raise ValueError("q and vmax must be given together.")
 
 
-def _check_solids(vs1, vs2) -> None:
-    if not (vs1 > 0.0 and vs2 > 0.0):
+def _check_s_velocities(vs1, vs2) -> None:
+    if not (vs1 >= 0.0 and vs2 >= 0.0):
         raise ValueError(
-            "Interface coefficients need a solid on both sides of the interface: Vs must "
-            f"be positive, got {vs1} and {vs2} m/s. Fluid layers are not supported."
+            "Interface coefficients need the S velocity on both sides of the interface, "
+            f"positive in a solid and 0 in a fluid, got {vs1} and {vs2} m/s."
         )
 
 
@@ -112,6 +112,9 @@ def sh_rt_coefficients(
         T_{SHSH} = \frac{2 \rho_1 v_{S1}^2 \eta_1}
             {\rho_1 v_{S1}^2 \eta_1 + \rho_2 v_{S2}^2 \eta_2}.
 
+    A boundary with a fluid (:math:`v_{S2} = 0`) reflects the whole wave:
+    :math:`R_{SHSH} = 1` and :math:`T_{SHSH} = 0`.
+
     Parameters
     ----------
     p : float or array_like
@@ -119,7 +122,8 @@ def sh_rt_coefficients(
     vs1, rho1 : float
         S-wave velocity and density of the incident medium.
     vs2, rho2 : float
-        S-wave velocity and density of the transmitted medium.
+        S-wave velocity and density of the transmitted medium.  The S-wave
+        velocity of a fluid is 0.
     q, vmax : float or array_like, optional
         Transformed ray parameter
         :math:`q = p\,v_{\max}/\sqrt{1 - p^2 v_{\max}^2}` and the largest
@@ -132,18 +136,22 @@ def sh_rt_coefficients(
     Returns
     -------
     dict
-        Keys ``'Rshsh'`` and ``'Tshsh'`` with the same shape as *p*.
+        Keys ``'Rshsh'`` and ``'Tshsh'`` with the same shape as *p*.  Both
+        are NaN if the incident medium is a fluid, which carries no S wave.
 
     Raises
     ------
     ValueError
-        If one of the media is a fluid (zero S-wave velocity), or if only one
-        of *q* and *vmax* is given.
+        If an S-wave velocity is negative or NaN, or if only one of *q* and
+        *vmax* is given.
     """
     p = np.asarray(p, dtype=complex)
     csqrt = np.lib.scimath.sqrt
     _check_q_vmax(q, vmax)
-    _check_solids(vs1, vs2)
+    _check_s_velocities(vs1, vs2)
+    if vs1 == 0.0 or vs2 == 0.0:
+        Rshsh = np.full_like(p, 1.0 if vs1 > 0.0 else np.nan)
+        return dict(Rshsh=Rshsh, Tshsh=0.0 * Rshsh)
 
     if q is None:
         eta1 = csqrt(1.0 / (vs1 * vs1) - p * p)
@@ -166,6 +174,40 @@ def sh_rt_coefficients(
 #  Full P-SV reflection / transmission matrix
 # =======================================================================
 
+def _psv_rt_at_fluid(p, eta, vp1, vs1, rho1, vp2, vs2, rho2) -> dict:
+    """P-SV coefficients where medium 1, medium 2 or both are a fluid.
+
+    *eta* returns the vertical slowness of a velocity.  The Notes of
+    :func:`psv_rt_coefficients` give the formulas.
+    """
+    eta_a1, eta_a2 = eta(vp1), eta(vp2)
+    zero, none = np.zeros_like(p), np.full_like(p, np.nan)
+    vs = max(vs1, vs2)  # that of the solid; 0 for two fluids
+    eta_b = eta(vs) if vs > 0.0 else zero
+    gamma = 1.0 - 2.0 * vs * vs * p * p
+    lam = 4.0 * vs**4 * p * p * (eta_a1 if vs1 > 0.0 else eta_a2) * eta_b
+    with np.errstate(invalid="ignore", divide="ignore"):
+        if vs1 == 0.0:
+            D = rho2 * eta_a1 * (gamma * gamma + lam) + rho1 * eta_a2
+            return dict(
+                Rpp=(rho2 * eta_a1 * (gamma * gamma + lam) - rho1 * eta_a2) / D,
+                Rps=zero, Rss=none, Rsp=none,
+                Tpp=2.0 * rho1 * eta_a1 * gamma * (vp1 / vp2) / D,
+                Tps=-4.0 * rho1 * vp1 * vs * p * eta_a1 * eta_a2 / D,
+                Tss=none, Tsp=none,
+            )
+        D = rho2 * eta_a1 + rho1 * eta_a2 * (gamma * gamma + lam)
+        return dict(
+            Rpp=(rho2 * eta_a1 - rho1 * eta_a2 * (gamma * gamma - lam)) / D,
+            Rps=4.0 * rho1 * vp1 * vs * p * eta_a1 * eta_a2 * gamma / D,
+            Rss=(rho2 * eta_a1 + rho1 * eta_a2 * (gamma * gamma - lam)) / D,
+            Rsp=4.0 * rho1 * (vs**3 / vp1) * p * eta_b * eta_a2 * gamma / D,
+            Tpp=2.0 * rho1 * eta_a1 * gamma * (vp1 / vp2) / D,
+            Tps=zero, Tss=zero,
+            Tsp=-4.0 * rho1 * (vs**3 / vp2) * p * eta_a1 * eta_b / D,
+        )
+
+
 def psv_rt_coefficients(
     p,
     vp1: float,
@@ -181,7 +223,8 @@ def psv_rt_coefficients(
     r"""Compute all eight P-SV reflection/transmission coefficients.
 
     Direct port of the Ammon MATLAB ``PSVRTmatrix`` function
-    (Lay & Wallace / Aki & Richards formulation).
+    (Lay & Wallace / Aki & Richards formulation).  A medium with an
+    S-velocity of 0 is a fluid; see Notes.
 
     For an incident P-wave the system unknowns are
     :math:`[R_{PP},\; R_{PS},\; T_{PP},\; T_{PS}]`.
@@ -193,7 +236,8 @@ def psv_rt_coefficients(
     p : float or array_like
         Ray parameter (horizontal slowness, s/m).  Scalar or 1-D array.
     vp1, vs1, rho1 : float
-        P-velocity, S-velocity, density of the *incident* medium.
+        P-velocity, S-velocity, density of the *incident* medium.  The
+        S-velocity of a fluid is 0.
     vp2, vs2, rho2 : float
         Same for the *transmitted* medium.
     q, vmax : float or array_like, optional
@@ -209,30 +253,69 @@ def psv_rt_coefficients(
     dict
         Keys ``'Rpp'``, ``'Rps'``, ``'Rss'``, ``'Rsp'``,
         ``'Tpp'``, ``'Tps'``, ``'Tss'``, ``'Tsp'``.
-        Each value has the same shape as *p* (complex).
+        Each value has the same shape as *p* (complex).  In a fluid, the
+        coefficients of an outgoing S wave are 0 and those of an incident S
+        wave are NaN.
 
     Raises
     ------
     ValueError
-        If one of the media is a fluid (zero S-wave velocity), or if only one
-        of *q* and *vmax* is given.
+        If an S-wave velocity is negative or NaN, or if only one of *q* and
+        *vmax* is given.
+
+    Notes
+    -----
+    A fluid can slip along a solid.  At their boundary, the normal
+    displacement and the normal traction are continuous, and the shear
+    traction on the solid is zero.  With the S velocity :math:`v_S` and the
+    vertical slownesses :math:`\eta_\alpha` of P and :math:`\eta_\beta` of S
+    in the solid, let
+
+    .. math::
+
+       \Gamma = 1 - 2 v_S^2 p^2, \qquad
+       \Lambda = 4 v_S^4 p^2\,\eta_\alpha\,\eta_\beta.
+
+    A P wave in a fluid (:math:`v_{S1} = 0`) then has
+
+    .. math::
+
+       D &= \rho_2\,\eta_{\alpha 1}\,(\Gamma^2 + \Lambda) + \rho_1\,\eta_{\alpha 2}, \\
+       R_{PP} &= \frac{\rho_2\,\eta_{\alpha 1}\,(\Gamma^2 + \Lambda)
+                 - \rho_1\,\eta_{\alpha 2}}{D}, \\
+       T_{PP} &= \frac{2 \rho_1\,\eta_{\alpha 1}\,\Gamma\,(v_{P1}/v_{P2})}{D}, \qquad
+       T_{PS} = -\frac{4 \rho_1 v_{P1} v_S\,p\,\eta_{\alpha 1}\,\eta_{\alpha 2}}{D}.
+
+    If medium 2 is a fluid too, :math:`\Gamma = 1` and :math:`\Lambda = 0`.
+    A wave in a solid that meets a fluid (:math:`v_{S2} = 0`) has
+
+    .. math::
+
+       D &= \rho_2\,\eta_{\alpha 1} + \rho_1\,\eta_{\alpha 2}\,(\Gamma^2 + \Lambda), \\
+       R_{PP} &= \frac{\rho_2\,\eta_{\alpha 1}
+                 - \rho_1\,\eta_{\alpha 2}\,(\Gamma^2 - \Lambda)}{D}, \qquad
+       R_{SS} = \frac{\rho_2\,\eta_{\alpha 1}
+                + \rho_1\,\eta_{\alpha 2}\,(\Gamma^2 - \Lambda)}{D}, \\
+       R_{PS} &= \frac{4 \rho_1 v_{P1} v_S\,p\,\eta_{\alpha 1}\,\eta_{\alpha 2}\,\Gamma}{D}, \qquad
+       R_{SP} = \frac{4 \rho_1 (v_S^3/v_{P1})\,p\,\eta_\beta\,\eta_{\alpha 2}\,\Gamma}{D}, \\
+       T_{PP} &= \frac{2 \rho_1\,\eta_{\alpha 1}\,\Gamma\,(v_{P1}/v_{P2})}{D}, \qquad
+       T_{SP} = -\frac{4 \rho_1 (v_S^3/v_{P2})\,p\,\eta_{\alpha 1}\,\eta_\beta}{D}.
     """
     p = np.asarray(p, dtype=complex)
     csqrt = np.lib.scimath.sqrt
     _check_q_vmax(q, vmax)
-    _check_solids(vs1, vs2)
+    _check_s_velocities(vs1, vs2)
 
-    # Vertical slownesses
-    if q is None:
-        eta_a1 = csqrt(1.0 / (vp1 * vp1) - p * p)
-        eta_a2 = csqrt(1.0 / (vp2 * vp2) - p * p)
-        eta_b1 = csqrt(1.0 / (vs1 * vs1) - p * p)
-        eta_b2 = csqrt(1.0 / (vs2 * vs2) - p * p)
-    else:
-        eta_a1 = _cosine_from_q(vp1, q, vmax) / vp1
-        eta_a2 = _cosine_from_q(vp2, q, vmax) / vp2
-        eta_b1 = _cosine_from_q(vs1, q, vmax) / vs1
-        eta_b2 = _cosine_from_q(vs2, q, vmax) / vs2
+    def eta(v):
+        """Vertical slowness of a wave with the velocity *v*."""
+        if q is None:
+            return csqrt(1.0 / (v * v) - p * p)
+        return _cosine_from_q(v, q, vmax) / v
+
+    if vs1 == 0.0 or vs2 == 0.0:
+        return _psv_rt_at_fluid(p, eta, vp1, vs1, rho1, vp2, vs2, rho2)
+
+    eta_a1, eta_a2, eta_b1, eta_b2 = eta(vp1), eta(vp2), eta(vs1), eta(vs2)
 
     a = rho2 * (1.0 - 2.0 * vs2 * vs2 * p * p) - rho1 * (1.0 - 2.0 * vs1 * vs1 * p * p)
     b = rho2 * (1.0 - 2.0 * vs2 * vs2 * p * p) + 2.0 * rho1 * vs1 * vs1 * p * p
@@ -282,7 +365,8 @@ def critical_angle(
     v_incident : float
         Phase velocity of the incident wave.
     v_outgoing : float
-        Phase velocity of the reflected or transmitted wave.
+        Phase velocity of the reflected or transmitted wave.  It is 0 for an
+        S wave in a fluid, which has no critical angle.
 
     Returns
     -------
@@ -293,8 +377,10 @@ def critical_angle(
     v_incident = float(v_incident)
     v_outgoing = float(v_outgoing)
 
-    if v_incident <= 0.0 or v_outgoing <= 0.0:
-        raise ValueError("Wave velocities must be positive.")
+    if v_incident <= 0.0 or v_outgoing < 0.0:
+        raise ValueError(
+            "Wave velocities must be positive; only that of an outgoing S wave in a fluid is 0."
+        )
 
     if v_incident >= v_outgoing:
         return None
@@ -316,8 +402,8 @@ def find_critical_angles(
     v_incident : float
         Phase velocity of the incident wave.
     velocities : dict or sequence of float
-        Candidate outgoing wave speeds. If a dictionary is provided, its
-        keys are used as labels.
+        Candidate outgoing wave speeds, 0 for an S wave in a fluid. If a
+        dictionary is provided, its keys are used as labels.
     labels : list of str, optional
         Labels to use when *velocities* is not a dictionary.
     include_none : bool, optional

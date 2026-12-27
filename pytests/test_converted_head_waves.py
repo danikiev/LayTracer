@@ -209,23 +209,24 @@ def test_interface_phase_defaults_to_the_phase_that_meets_the_interface(before):
 
 
 def test_waves_along_a_hard_sea_floor():
-    """P-SV-P runs along the sea floor as S.  No S leg crosses the water."""
+    """P-SV-P runs along the sea floor as S.  An S leg in the water is refused."""
     floor = 1500.0
     model = pd.DataFrame({"Depth": [0.0, floor], "Vp": [1500.0, 4500.0], "Vs": [0.0, 2600.0],
                           "Qp": [1000.0, 200.0], "Qs": [1000.0, 100.0]})
     requested = {"travel_times", "ray_parameters", "tstar", "rays", "sensitivities"}
+    pair = [0.0, 0.0, 10.0], [9000.0, 0.0, 20.0], model
     for phases in itertools.product(("P", "SV"), repeat=3):
         plan = [phases[0], (floor, phases[1]), phases[2]]
+        if "SV" in phases[::2]:
+            with pytest.raises(ValueError, match="A fluid carries only P waves"):
+                _trace(plan, *pair, requested=requested)
+            continue
         with warnings.catch_warnings():
             warnings.simplefilter("error")
-            result = _trace(plan, [0.0, 0.0, 10.0], [9000.0, 0.0, 20.0], model, requested=requested)
+            result = _trace(plan, *pair, requested=requested)
         exact = _exact(plan, 10.0, 20.0, 9000.0, model)
-        assert (exact is not None) == (phases[0] == phases[2] == "P")
-        if exact is None:
-            assert np.isnan(result.travel_times[0])
-        else:
-            np.testing.assert_allclose(result.travel_times[0], exact.time, rtol=1e-14)
-            np.testing.assert_allclose(result.tstar[0], exact.tstar, rtol=1e-13)
+        np.testing.assert_allclose(result.travel_times[0], exact.time, rtol=1e-14)
+        np.testing.assert_allclose(result.tstar[0], exact.tstar, rtol=1e-13)
 
 
 @pytest.mark.parametrize("gradients", [False, True])

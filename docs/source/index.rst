@@ -40,6 +40,7 @@ Overview
 * Layers with a linear velocity gradient, whose rays are circular arcs in closed form
 * Turning waves, with all rays of a triplication and their KMAH indices
 * Parallel dipping layers, with derivatives with respect to the dip and its azimuth
+* Fluid layers, such as water, with the coefficients and the head waves at their boundaries
 * Opt-in numerical diagnostics and sparse fixed-topology sensitivities
 * Travel time, attenuation, and relative spreading/coefficient attributes
 * Ray direction cosines and wavefront curvatures at the source and at the receiver

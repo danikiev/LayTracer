@@ -361,17 +361,22 @@ def _topology_key(
             "end_z": receiver_depth,
             "phase": current_phase,
         })
+    elif interactions and current_phase != "P":
+        # The receiver is on the last interface, where it meets the wave that leaves it.
+        beyond = _layer_indices(np.array([current_depth + 1e-6 * direction]), model.depths)[0]
+        if model.vs[beyond] == 0.0:
+            return None
 
     legs = compile_path_legs(model, segments)
-    if legs:
-        return tuple((leg.layer_index, leg.phase, int(leg.direction)) for leg in legs)
-
-    horizontal_distance = float(np.linalg.norm(receiver[:2] - source[:2]))
-    # As in the solver, a horizontal ray runs in the layer of the shallower endpoint.
-    layer = int(_layer_indices(np.array([min(source_depth, receiver_depth)]), model.depths)[0])
-    if horizontal_distance > tolerance:
-        return ((layer, current_phase, 0),)
-    return ((layer, current_phase, "coincident"),)
+    key = tuple((leg.layer_index, leg.phase, int(leg.direction)) for leg in legs)
+    if not legs:
+        horizontal_distance = float(np.linalg.norm(receiver[:2] - source[:2]))
+        # As in the solver, a horizontal ray runs in the layer of the shallower endpoint.
+        layer = int(_layer_indices(np.array([min(source_depth, receiver_depth)]), model.depths)[0])
+        key = ((layer, current_phase, 0 if horizontal_distance > tolerance else "coincident"),)
+    if any(phase != "P" and model.vs[layer] == 0.0 for layer, phase, _ in key):
+        return None  # No S wave runs in a fluid.
+    return key
 
 
 def _distance_allowed(distance: np.ndarray, limit: float | None) -> np.ndarray:

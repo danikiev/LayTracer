@@ -826,12 +826,11 @@ def test_tstar_of_a_horizontal_s_ray_uses_qs():
     assert result.tstar[0] == pytest.approx(900.0 / 1500.0 / 100.0)
 
 
-@pytest.mark.parametrize("media", [
-    ((1500.0, 0.0, 1000.0), UPPER), (UPPER, (1500.0, 0.0, 1000.0)),
-])
-def test_coefficients_of_a_fluid_are_refused(media):
-    (vp1, vs1, rho1), (vp2, vs2, rho2) = media
-    with pytest.raises(ValueError, match="solid on both sides"):
-        laytracer.psv_rt_coefficients(1e-4, vp1, vs1, rho1, vp2, vs2, rho2)
-    with pytest.raises(ValueError, match="solid on both sides"):
-        laytracer.sh_rt_coefficients(1e-4, vs1, rho1, vs2, rho2)
+@pytest.mark.parametrize("vs", [-800.0, np.nan])
+def test_coefficients_need_the_s_velocity_of_both_sides(vs):
+    medium = (3000.0, vs, 2200.0)
+    for (vp1, vs1, rho1), (vp2, vs2, rho2) in ((medium, UPPER), (UPPER, medium)):
+        with pytest.raises(ValueError, match="positive in a solid and 0 in a fluid"):
+            laytracer.psv_rt_coefficients(1e-4, vp1, vs1, rho1, vp2, vs2, rho2)
+        with pytest.raises(ValueError, match="positive in a solid and 0 in a fluid"):
+            laytracer.sh_rt_coefficients(1e-4, vs1, rho1, vs2, rho2)
