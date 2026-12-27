@@ -67,7 +67,7 @@ import pandas as pd
 import matplotlib.pyplot as plt
 from cmcrameri import cm
 
-# sphinx_gallery_thumbnail_number = 1
+# sphinx_gallery_thumbnail_number = 2
 
 model = pd.DataFrame({
     "Depth": [0.0, 500.0, 1200.0, 2000.0, 3000.0],
@@ -120,8 +120,8 @@ def compare(name, expected, result, skip=(), **factors):
 #    \qquad L = v R, \qquad \kappa = \frac{1}{R},
 #
 # where :math:`L` is the spreading and :math:`\kappa` the curvature of the
-# wavefront. The coefficients are 1. One layer and 100 equal layers must both
-# give these values.
+# wavefront. The coefficients are 1. One layer, two equal layers with an
+# interface at 1500 m, and 100 equal layers must all give these values.
 
 
 def medium(n, gp=0.0, gs=0.0):
@@ -143,9 +143,45 @@ def straight_rays(v, q):
 
 
 for phase, v, q in ("P", 2000, 100), ("SV", 1100, 50), ("SH", 1100, 50):
-    for n in 1, 100:
+    for n in 1, 2, 100:
         compare(f"{phase} wave, {n} layer(s)", straight_rays(v, q),
                 trace(deep, receivers, medium(n), source_phase=phase))
+
+###############################################################################
+# The figure compares one layer with two equal layers for the P wave. The rays
+# cross the interface without a change of direction, and the curves of the two
+# models lie on top of each other. The last curve is the amplitude relative to
+# that at the nearest receiver, for a source that radiates equally in all
+# directions. It combines three outputs. With the product :math:`C` of the
+# normalized coefficients and the frequency :math:`f`, here 10 Hz, the
+# amplitude is
+#
+# .. math::
+#
+#    A(f) \propto \frac{C}{L} \exp(-\pi f t^*).
+
+fig, axes = plt.subplot_mosaic("AAABBB;CCDDEE", figsize=(10, 7))
+for n, name, ax, style in (
+        (1, "One layer", axes["A"], {"lw": 4, "alpha": 0.5}),
+        (2, "Two equal layers", axes["B"], {"lw": 2, "ls": "--"})):
+    result = trace(deep, receivers, medium(n))
+    lt.plot.rays_2d(medium(n), result.rays[3::4], ax=ax, sources=deep,
+                    receivers=receivers[3::4], layer_colors=[cm.batlow(0.5)],
+                    model_alpha=0.35, unit="km", equal_scale=False,
+                    xlim=(-0.2, 10.2), ylim=(3, 0))
+    ax.set_title(name)
+    amplitude = (result.trans_product / result.spreading
+                 * np.exp(-np.pi * 10.0 * result.tstar))
+    for panel, label, values in (
+            ("C", "Travel time (s)", result.travel_times),
+            ("D", "Spreading (m²/s)", result.spreading),
+            ("E", "Relative amplitude, 10 Hz", amplitude / amplitude[0])):
+        axes[panel].plot(x / 1000, values, label=name, **style)
+        axes[panel].set(xlabel="Offset (km)", ylabel=label)
+        axes[panel].grid(alpha=0.3)
+axes["C"].legend()
+fig.tight_layout()
+plt.show()
 
 ###############################################################################
 # The layers can also have a dip. Only the ray parameter then differs, because
