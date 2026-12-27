@@ -349,11 +349,11 @@ def load_cake(nd_path, radius: float):
     return cake, cake.load_model(str(nd_path), format="nd")
 
 
-def cake_pair(cake_model, phase, radius, z_deep, z_shallow):
+def cake_pair(cake_model, phase, radius, z_deep, z_shallow, offsets=OFFSETS):
     """Time and ray parameter of the earliest arrival at each offset; NaN where cake finds
     none."""
-    degrees = np.degrees(OFFSETS / radius)
-    out = np.full((len(OFFSETS), 2), np.nan)
+    degrees = np.degrees(offsets / radius)
+    out = np.full((len(offsets), 2), np.nan)
     for ray in cake_model.arrivals(distances=degrees.tolist(), phases=[phase],
                                    zstart=float(z_deep), zstop=float(z_shallow)):
         k = int(np.argmin(np.abs(degrees - float(ray.x))))

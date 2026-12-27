@@ -14,7 +14,7 @@ LayTracer with exact solutions and with other codes.
 | Script | Page | Run time |
 |---|---|---|
 | `direct_waves.py` | Direct waves in layered models | 5 to 20 minutes |
-| `head_waves.py` | Head waves and first arrivals | 1 to 2 minutes |
+| `head_waves.py` | Head waves and first arrivals | 1 to 3 minutes |
 | `gradient_first_arrivals.py` | First arrivals in layers with velocity gradients | 2 to 5 minutes |
 | `turning_rays.py` | Turning rays and later arrivals | 10 to 20 minutes |
 | `gradient_interactions.py` | Reflections, conversions and head waves in layers with velocity gradients | 10 to 20 minutes |

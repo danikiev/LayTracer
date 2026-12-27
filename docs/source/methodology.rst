@@ -200,7 +200,8 @@ not trace it.  Nor does it trace a wave along the top of the model, which is
 not an interface.
 
 :ref:`sphx_glr_examples_05_head_waves_first_arrivals.py` shows converted head
-waves.
+waves, and :ref:`comparison-head-waves` compares all eight combinations with
+exact times and two other codes.
 
 .. _head-wave-amplitude:
 

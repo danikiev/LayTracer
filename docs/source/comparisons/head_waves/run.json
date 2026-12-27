@@ -1,6 +1,6 @@
 {
-  "date": "2026-12-26",
-  "laytracer_commit": "9552677",
+  "date": "2026-12-27",
+  "laytracer_commit": "b6424ff",
   "laytracer_modified": false,
   "python": "3.12.16",
   "platform": "Windows-11-10.0.26300-SP0",
@@ -16,6 +16,7 @@
     "fteikpy": "2.4.0",
     "pykonal": "0.4.1",
     "scikit-fmm": "2025.6.23",
+    "pyrocko": "2026.6.2",
     "matplotlib": "3.11.2",
     "cmcrameri": "2.0.2"
   }

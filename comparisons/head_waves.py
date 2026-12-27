@@ -11,6 +11,16 @@ wave at 3780 points of a vertical section:
 - with three grid eikonal solvers, fteikpy, PyKonal and scikit-fmm, at several
   grid spacings.
 
+A second, three-layer model has head waves that change between P and SV at the
+interface. The script computes their eight combinations of P and SV:
+
+- exactly, from the closed form in mpmath;
+- with LayTracer, with the wave as an itinerary;
+- with Pyrocko cake, on spheres of several radii R, for the six waves that have a
+  phase name;
+- with PyKonal, at several grid spacings, in three marches: to the interface, along it
+  and away from it.
+
 Run it from the repository root, in the environment of ``environment.yml``::
 
     python comparisons/head_waves.py
@@ -35,7 +45,9 @@ common.one_thread()
 
 import argparse  # noqa: E402
 import json  # noqa: E402
+import tempfile  # noqa: E402
 import time  # noqa: E402
+from pathlib import Path  # noqa: E402
 
 import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np  # noqa: E402
@@ -48,6 +60,7 @@ from matplotlib.ticker import FormatStrFormatter, NullFormatter  # noqa: E402
 from matplotlib.patches import Patch  # noqa: E402
 
 import check_pages  # noqa: E402
+import direct_waves as dw  # noqa: E402
 import laytracer as lt  # noqa: E402
 
 PAGE = "head_waves"
@@ -92,8 +105,26 @@ SOLVER_STYLE = {"fteikpy": ("C0", "o"), "PyKonal": ("C1", "s"), "scikit-fmm": ("
 BRANCH_NAMES = ["Direct wave"] + [f"Head wave along {d:.0f} m" for d in DEPTHS[1:]]
 BRANCH_COLORS = ["C0", "C1", "C2", "C3"]
 PACKAGES = ("numpy", "scipy", "pandas", "mpmath", "fteikpy", "pykonal",
-            "scikit-fmm", "matplotlib", "cmcrameri")
-SOLVER_PACKAGES = ("fteikpy", "pykonal", "scikit-fmm")
+            "scikit-fmm", "pyrocko", "matplotlib", "cmcrameri")
+SOLVER_PACKAGES = ("fteikpy", "pykonal", "scikit-fmm", "pyrocko")
+
+# Converted head waves along the top of the deepest layer. Its S velocity is larger than the
+# P velocities above it, so the head wave exists for every combination of P and SV.
+CONVERTED_MODEL = pd.DataFrame({"Depth": [0.0, 800.0, 2000.0], "Vp": [2000.0, 3000.0, 5500.0],
+                                "Vs": [800.0, 1500.0, 3200.0], "Rho": [2100.0, 2300.0, 2650.0]})
+CONVERTED_INTERFACE = 2000.0
+CONVERTED_SOURCE = 1200.0                      # depth of the source (m)
+CONVERTED_X = np.arange(100.0, 12000.1, 100.0)  # offsets of the receivers at the surface (m)
+# Phases of the leg to the interface, along it and away from it
+CONVERTED_WAVES = {"-".join(wave): wave for wave in
+                   [(down, along, up) for along in ("P", "SV") for down in ("P", "SV")
+                    for up in ("P", "SV")]}
+CAKE_RADII_M = (1e9, 3e9, 1e10, 3e10, 1e11, 3e11, 1e12)
+CAKE_RADIUS_M = 3e11       # radius of Table 3: the smallest largest error
+STAGE_SPACINGS = (20.0, 10.0, 5.0, 2.5)  # grid spacings of PyKonal in stages (m)
+STAGE_START_CELLS = 5      # radius around the source with exact starting times, in cells
+STAGE_DEPTH_CELLS = 40     # depth of the grid below the interface; 20 or 80 give the same times
+CONVERTED_FORMAT = "{:.1e}"  # errors of Table 3
 
 
 def velocity_frame() -> pd.DataFrame:
@@ -290,6 +321,156 @@ def sweep_check(h=12.5):
 
 
 # --------------------------------------------------------------------------
+# Converted head waves
+# --------------------------------------------------------------------------
+
+def converted_velocities(phase):
+    return CONVERTED_MODEL["Vp" if phase == "P" else "Vs"].to_numpy()
+
+
+def converted_reference() -> dict:
+    """Critical distance and exact times at the receivers of each wave, NaN closer than it."""
+    depths = CONVERTED_MODEL["Depth"].to_numpy()
+    out = {}
+    for name, (down, along, up) in CONVERTED_WAVES.items():
+        legs = (common.legs_between(depths, converted_velocities(down), CONVERTED_SOURCE,
+                                    CONVERTED_INTERFACE)
+                + common.legs_between(depths, converted_velocities(up), 0.0, CONVERTED_INTERFACE))
+        v_along = float(converted_velocities(along)[-1])
+        out[name] = {
+            "critical": sum(h * v / np.sqrt(v_along ** 2 - v ** 2) for h, v in legs),
+            "time": np.array([common.reference_head_wave(legs, v_along, x)
+                              for x in CONVERTED_X])}
+    return out
+
+
+def converted_receivers():
+    zeros = np.zeros_like(CONVERTED_X)
+    return np.column_stack([CONVERTED_X, zeros, zeros])
+
+
+def converted_itinerary(wave) -> dict:
+    down, along, up = wave
+    return {"source_phase": down, "interactions": [[CONVERTED_INTERFACE, "head", up, along]]}
+
+
+def laytracer_converted() -> dict:
+    """Times of LayTracer at the receivers of each wave."""
+    out = {}
+    for name, wave in CONVERTED_WAVES.items():
+        spec = converted_itinerary(wave)
+        itinerary = lt.RayItinerary(spec["source_phase"],
+                                    [lt.Interaction(*step) for step in spec["interactions"]])
+        out[name] = lt.trace_rays([0.0, 0.0, CONVERTED_SOURCE], converted_receivers(),
+                                  CONVERTED_MODEL, itinerary=itinerary,
+                                  requested={"travel_times"}, verbose=False).travel_times
+    return out
+
+
+def cake_head_wave(wave):
+    """Phase name of cake and the depths where it starts and stops; None without a name.
+
+    In cake, the wave along the interface has the phase that meets it. The waves P-SV-SV and
+    SV-P-P are therefore traced from the receiver to the source, and P-SV-P and SV-P-SV have
+    no phase name.
+    """
+    down, along, up = wave
+    if along == down:
+        first, last, ends = down, up, (CONVERTED_SOURCE, 0.0)
+    elif along == up:
+        first, last, ends = up, down, (0.0, CONVERTED_SOURCE)
+    else:
+        return None
+    return (f"{first[0]}v_{CONVERTED_INTERFACE / 1000:g}{last[0].lower()}", *ends)
+
+
+def cake_converted(radius, folder) -> dict:
+    """Times of cake at the receivers of each wave with a phase name."""
+    path = dw.write_nd(CONVERTED_MODEL, Path(folder) / "converted.nd")
+    cake, cake_model = dw.load_cake(path, radius)
+    out = {}
+    for name, wave in CONVERTED_WAVES.items():
+        named = cake_head_wave(wave)
+        if named is not None:
+            phase, z_start, z_stop = named
+            out[name] = dw.cake_pair(cake_model, cake.PhaseDef(phase), radius, z_start, z_stop,
+                                     CONVERTED_X)[:, 0]
+    return out
+
+
+def pykonal_march(velocity, h, starts):
+    """Fast marching from the nodes (ix, iz) with given times; velocities at the nodes."""
+    import pykonal
+
+    solver = pykonal.EikonalSolver(coord_sys="cartesian")
+    solver.velocity.min_coords = (0.0, 0.0, 0.0)
+    solver.velocity.node_intervals = (h, h, 1.0)
+    solver.velocity.npts = (*velocity.shape, 1)
+    solver.velocity.values = velocity[:, :, None]
+    for ix, iz, start_time in starts:
+        solver.traveltime.values[ix, iz, 0] = start_time
+        solver.unknown[ix, iz, 0] = False
+        solver.trial.push(ix, iz, 0)
+    solver.solve()
+    return np.asarray(solver.traveltime.values[:, :, 0])
+
+
+def pykonal_converted(wave, h):
+    """Times of a wave at the receivers from three marches of PyKonal, each with the
+    velocities of one phase: from the source to the interface, in the layer below it, and
+    from the interface to the surface. The first march starts from exact times near the
+    source, and each other one from the times of the march before it at the interface."""
+    down, along, up = wave
+    x = np.arange(-PAD, CONVERTED_X[-1] + PAD + h / 2, h)
+    z = np.arange(0.0, CONVERTED_INTERFACE + h / 2, h)
+    split = CONVERTED_MODEL["Depth"][1]
+
+    def above(phase):
+        v = converted_velocities(phase)
+        return np.tile(np.where(z < split, v[0], v[1]), (len(x), 1))
+
+    distance = np.hypot(x[:, None], z - CONVERTED_SOURCE)
+    near = np.argwhere(distance <= STAGE_START_CELLS * h)
+    v_source = converted_velocities(down)[1]
+    times = pykonal_march(above(down), h, [(i, k, distance[i, k] / v_source)
+                                           for i, k in near])[:, -1]
+    below = np.full((len(x), STAGE_DEPTH_CELLS + 1), converted_velocities(along)[-1])
+    times = pykonal_march(below, h, [(i, 0, t) for i, t in enumerate(times)])[:, 0]
+    times = pykonal_march(above(up), h, [(i, len(z) - 1, t) for i, t in enumerate(times)])[:, 0]
+    return times[np.rint((CONVERTED_X + PAD) / h).astype(int)]
+
+
+def converted_error(times, exact) -> float:
+    """Largest error beyond the critical distance."""
+    return check_pages.statistic("largest_error", times, exact, np.isfinite(exact))
+
+
+def run_converted_solvers(reference) -> pd.DataFrame:
+    """cake and PyKonal at all settings: the largest error of each wave beyond its critical
+    distance and the number of receivers with a time. PyKonal has one at every receiver: closer
+    than the critical distance, it is the time of a reflection."""
+    rows = []
+    with tempfile.TemporaryDirectory() as folder:
+        for radius in CAKE_RADII_M:
+            for name, times in cake_converted(radius, folder).items():
+                rows.append({"solver": "cake", "setting": radius, "wave": name,
+                             "receivers": int(np.isfinite(times).sum()),
+                             "largest": converted_error(times, reference[name]["time"])})
+    tasks = [(name, h) for h in STAGE_SPACINGS[::-1] for name in CONVERTED_WAVES]
+    done = Parallel(n_jobs=-1)(delayed(pykonal_converted)(CONVERTED_WAVES[name], h)
+                               for name, h in tasks)
+    for (name, h), times in zip(tasks, done):
+        rows.append({"solver": "PyKonal", "setting": h, "wave": name,
+                     "receivers": int(np.isfinite(times).sum()),
+                     "largest": converted_error(times, reference[name]["time"])})
+    summary = pd.DataFrame(rows)
+    for (solver, setting), part in summary.groupby(["solver", "setting"]):
+        print(f"{solver:10s} {setting:g} m, {len(part)} converted head waves: largest error "
+              f"{part.largest.max():.2e} s", flush=True)
+    return summary
+
+
+# --------------------------------------------------------------------------
 # Figures
 # --------------------------------------------------------------------------
 
@@ -389,13 +570,75 @@ def figure_convergence(summary, laytracer_largest, path):
     plt.close(fig)
 
 
+def figure_converted(reference, laytracer, summary, path):
+    """Figure 4: the times of the converted head waves, and the errors of cake and PyKonal."""
+    fig, axes = plt.subplots(1, 3, figsize=(10, 3.8), width_ratios=(1.25, 1, 1))
+    fig.subplots_adjust(wspace=0.38)
+    axes[2].sharey(axes[1])
+    handles = []
+    # one column of the legend for each pair of legs, one row for each phase along the interface
+    for i, (down, up) in enumerate([("P", "P"), ("P", "SV"), ("SV", "P"), ("SV", "SV")]):
+        for along, line in (("P", "-"), ("SV", "--")):
+            name = f"{down}-{along}-{up}"
+            style = {"color": f"C{i}", "linestyle": line, "marker": "o", "markersize": 5,
+                     "markerfacecolor": f"C{i}" if along == "P" else "white"}
+            handles.append(Line2D([], [], label=name, **style))
+            beyond, critical = np.isfinite(laytracer[name]), reference[name]["critical"]
+            x, times = CONVERTED_X[beyond], laytracer[name][beyond]
+            start = times[0] - (x[0] - critical) / converted_velocities(along)[-1]
+            axes[0].plot(np.append(critical, x) / 1000, np.append(start, times), markevery=[0],
+                         **style)
+            for ax, solver in zip(axes[1:], ("cake", "PyKonal")):
+                part = summary[(summary.solver == solver) & (summary.wave == name)]
+                ax.loglog(part.setting, part.largest, **style)
+    axes[0].set(xlim=(0.0, CONVERTED_X[-1] / 1000), ylim=(0.0, None), xlabel="Offset (km)",
+                ylabel="Travel time (s)")
+    axes[0].set_title("(a) Head waves along 2000 m", loc="left")
+    axes[1].set(xlabel="Radius R of the sphere (m)", ylabel="Largest error (s)")
+    axes[1].set_title("(b) cake", loc="left")
+    axes[2].set_xlabel("Grid spacing h (m)")
+    axes[2].set_title("(c) PyKonal in three marches", loc="left")
+    axes[2].set_xticks(STAGE_SPACINGS)
+    axes[2].xaxis.set_major_formatter(FormatStrFormatter("%g"))
+    axes[2].xaxis.set_minor_formatter(NullFormatter())
+    for ax in axes:
+        ax.grid(alpha=0.3)
+    fig.legend(handles=handles, loc="lower center", ncol=4, bbox_to_anchor=(0.5, -0.18),
+               frameon=False)
+    fig.savefig(path)
+    plt.close(fig)
+
+
 # --------------------------------------------------------------------------
 # Tables
 # --------------------------------------------------------------------------
 
+def write_converted_table(out, reference, laytracer, summary):
+    """Table 3."""
+    best = {solver: summary[(summary.solver == solver) & (summary.setting == setting)]
+            .set_index("wave") for solver, setting in (("cake", CAKE_RADIUS_M),
+                                                       ("PyKonal", min(STAGE_SPACINGS)))}
+    rows = []
+    for name in CONVERTED_WAVES:
+        exact, in_cake = reference[name]["time"], name in best["cake"].index
+        rows.append({
+            "Wave": name,
+            "Critical distance (m)": f"{reference[name]['critical']:.1f}",
+            "Receivers beyond it": f"{np.isfinite(exact).sum()}",
+            "Receivers, LayTracer": f"{np.isfinite(laytracer[name]).sum()}",
+            "Receivers, cake": f"{best['cake'].receivers[name]}" if in_cake else "no phase name",
+            "Largest error, LayTracer (s)":
+                CONVERTED_FORMAT.format(converted_error(laytracer[name], exact)),
+            "Largest error, cake (s)":
+                CONVERTED_FORMAT.format(best["cake"].largest[name]) if in_cake else "",
+            "Largest error, PyKonal (s)":
+                CONVERTED_FORMAT.format(best["PyKonal"].largest[name])})
+    pd.DataFrame(rows).to_csv(out / "converted.csv", index=False)
+
+
 def write_tables(out, summary, laytracer_rows, info, rerun=None):
-    """Tables 1 to 3 and run.json. ``info`` describes the full run. A LayTracer-only
-    rerun, described by ``rerun``, keeps Table 2 and adds a row to Table 3."""
+    """Tables 1, 2 and 4 and run.json. ``info`` describes the full run. A LayTracer-only
+    rerun, described by ``rerun``, keeps Table 2 and adds a row to Table 4."""
     pd.DataFrame(laytracer_rows).to_csv(out / "laytracer.csv", index=False)
     if rerun is None:
         write_solver_table(out, summary)
@@ -417,8 +660,8 @@ def write_tables(out, summary, laytracer_rows, info, rerun=None):
                      f"{rerun['laytracer_commit']}"
                      + (" (modified)" if rerun["laytracer_modified"] else "")
                      + (f", with {', '.join(changed)}" if changed else "")
-                     + ": Table 1 and the LayTracer results of Figures 1 to 3 were computed "
-                       "again; the other results are from the run above"))
+                     + ": Table 1 and the LayTracer results of Figures 1 to 4 and of Table 3 "
+                       "were computed again; the other results are from the run above"))
     rows += [("Python", info["python"]), ("Platform", info["platform"]),
              ("Processor", info["processor"])]
     rows += list(versions.items())
@@ -455,8 +698,9 @@ def write_solver_table(out, summary):
 # Stored results: the sample of the check and the solver results
 # --------------------------------------------------------------------------
 
-def write_sample(out, points, exact, branch, outputs, info):
-    """check.npz: the LayTracer calls of Table 1, their outputs, and the exact reference."""
+def write_sample(out, points, exact, branch, outputs, converted, converted_times, info):
+    """check.npz: the LayTracer calls of Tables 1 and 3, their outputs, and the exact
+    reference."""
     arrays = {"receivers": laytracer_receivers(points), **reference_arrays(exact, branch)}
     rounding = 1e-12 * float(np.nanmax(exact))
     model = velocity_frame()
@@ -479,14 +723,32 @@ def write_sample(out, points, exact, branch, outputs, info):
                                "call": name, "output": output, "reference": ref, "mask": mask,
                                "format": fmt, "value": value, "printed": fmt.format(value),
                                "floor": rounding if kind == "largest_error" else None})
+    arrays["converted_receivers"] = converted_receivers()
+    for name, wave in CONVERTED_WAVES.items():
+        reference, times = converted[name]["time"], converted_times[name]
+        floor = 1e-12 * float(np.nanmax(reference))
+        arrays.update({f"{name}_time": reference, f"{name}_mask": np.isfinite(reference),
+                       f"{name}__travel_times": times})
+        calls.append({"name": name, "function": "trace_rays", "model": "converted",
+                      "source": [0.0, 0.0, CONVERTED_SOURCE], "receivers": "converted_receivers",
+                      "kwargs": {"itinerary": converted_itinerary(wave),
+                                 "requested": ["travel_times"], "verbose": False},
+                      "outputs": {"travel_times": {"rtol": 1e-12, "atol": floor}}})
+        value = converted_error(times, reference)
+        statistics.append({"label": f"Table 3, {name}, Largest error, LayTracer (s)",
+                           "kind": "largest_error", "call": name, "output": "travel_times",
+                           "reference": f"{name}_time", "mask": f"{name}_mask",
+                           "format": CONVERTED_FORMAT, "value": value,
+                           "printed": CONVERTED_FORMAT.format(value), "floor": floor})
     check_pages.save_sample(
         out / check_pages.SAMPLE_FILE, calls=calls, statistics=statistics, arrays=arrays,
-        models={"model": {column: model[column].tolist() for column in model.columns}},
+        models={key: {column: frame[column].tolist() for column in frame.columns}
+                for key, frame in (("model", model), ("converted", CONVERTED_MODEL))},
         info={key: info[key] for key in ("date", "laytracer_commit", "laytracer_modified",
                                          "command")})
 
 
-def write_stored(out, summary, maps, info):
+def write_stored(out, summary, maps, converted_summary, info):
     """stored.npz: the solver errors of a full run, for a LayTracer-only rerun. Their run
     times are not stored: a rerun keeps Table 2."""
     keys = [list(key) for key in maps]
@@ -496,21 +758,26 @@ def write_stored(out, summary, maps, info):
              "versions": {name: info["versions"].get(name) for name in SOLVER_PACKAGES}}
     np.savez_compressed(out / STORED_FILE, info=np.array(json.dumps(about)),
                         summary=np.array(records), map_keys=np.array(json.dumps(keys)),
+                        converted=np.array(common.records_json(converted_summary)),
                         **{f"map_{i}": maps[tuple(key)] for i, key in enumerate(keys)})
 
 
-def load_stored(out, points):
+def load_stored(out, points, converted):
     """The exact reference, the solver errors and the run information of the last full run."""
     with np.load(out / check_pages.SAMPLE_FILE, allow_pickle=False) as data:
         if not np.array_equal(data["receivers"], laytracer_receivers(points)):
             raise SystemExit("The points of the page changed: run the full script.")
+        if not all(np.array_equal(data[f"{name}_time"], values["time"], equal_nan=True)
+                   for name, values in converted.items()):
+            raise SystemExit("The converted head waves changed: run the full script.")
         exact, branch = data["exact_time"], data["exact_branch"]
     with np.load(out / STORED_FILE, allow_pickle=False) as data:
         summary = pd.DataFrame(json.loads(str(data["summary"])))
         keys = json.loads(str(data["map_keys"]))
         maps = {tuple(key): data[f"map_{i}"] for i, key in enumerate(keys)}
+        converted_summary = pd.DataFrame(json.loads(str(data["converted"])))
     full_run = json.loads((out / "run.json").read_text(encoding="utf-8"))
-    return exact, branch, summary, maps, full_run
+    return exact, branch, summary, maps, converted_summary, full_run
 
 
 def main():
@@ -523,9 +790,11 @@ def main():
     common.configure_matplotlib()
     out = common.output_dir(PAGE)
     points = section_points()
+    converted = converted_reference()
 
     if args.laytracer_only:
-        exact, branch, summary, maps, full_run = load_stored(out, points)
+        exact, branch, summary, maps, converted_summary, full_run = load_stored(out, points,
+                                                                                converted)
         print(f"Stored results of the full run of {full_run['date']}", flush=True)
     else:
         exact, branch = exact_first_arrivals(points)
@@ -533,23 +802,27 @@ def main():
 
     laytracer_rows, laytracer_largest, outputs = laytracer_results(points, exact, branch)
     print(laytracer_rows, flush=True)
+    converted_times = laytracer_converted()
 
     if not args.laytracer_only:
         summary, maps = run_solvers(points, exact)
+        converted_summary = run_converted_solvers(converted)
     bmap = branch_map()
     figure_first_arrivals(bmap, out / "first_arrivals.png")
     figure_error_maps(maps, bmap, out / "error_maps.png")
     figure_convergence(summary, laytracer_largest, out / "convergence.png")
+    figure_converted(converted, converted_times, converted_summary, out / "converted.png")
+    write_converted_table(out, converted, converted_times, converted_summary)
 
     if args.laytracer_only:
         rerun = common.run_information([p for p in PACKAGES if p not in SOLVER_PACKAGES])
         write_tables(out, summary, laytracer_rows, full_run, rerun)
-        write_sample(out, points, exact, branch, outputs, rerun)
+        write_sample(out, points, exact, branch, outputs, converted, converted_times, rerun)
     else:
         info = common.run_information(PACKAGES, points=len(points), sweep_change=sweep_check())
-        write_stored(out, summary, maps, info)
+        write_stored(out, summary, maps, converted_summary, info)
         write_tables(out, summary, laytracer_rows, info)
-        write_sample(out, points, exact, branch, outputs, info)
+        write_sample(out, points, exact, branch, outputs, converted, converted_times, info)
     print(f"Results in {out}")
 
 

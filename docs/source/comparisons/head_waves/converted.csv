@@ -1,0 +1,9 @@
+Wave,Critical distance (m),Receivers beyond it,"Receivers, LayTracer","Receivers, cake","Largest error, LayTracer (s)","Largest error, cake (s)","Largest error, PyKonal (s)"
+P-P-P,1613.9,104,104,104,4.4e-16,1.1e-08,4.4e-04
+P-P-SV,978.4,111,111,111,8.9e-16,1.8e-08,9.6e-04
+SV-P-P,1320.0,107,107,107,4.4e-16,2.9e-08,3.5e-04
+SV-P-SV,684.6,114,114,no phase name,8.9e-16,,8.7e-04
+P-SV-P,6028.7,60,60,no phase name,4.4e-16,,4.5e-04
+P-SV-SV,2998.6,91,91,91,4.4e-16,4.0e-08,8.8e-04
+SV-SV-P,4297.9,78,78,78,8.9e-16,1.9e-08,6.9e-04
+SV-SV-SV,1267.9,108,108,108,4.4e-16,3.0e-08,1.1e-03
