@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - example 02 is split into 02 Direct waves and 03 Reflected waves, which reproduce Figures 3, 4, 8, 9, 10, 15c and 16b of Fang & Chen (2019) with the models, source depths, axes and labels of the paper; the examples on wave types and models come first, so examples 03 to 07 become 04, 10, 11, 12 and 05, and examples 02, 03 and 05 to 09 start with a ray explorer (#28, #29, #31, #32, #41)
+- the gallery example 11, Homogeneous equivalence before, is now called Equivalent models: next to a homogeneous medium in identical layers, it compares reflections with direct waves in the unfolded model, waves with their reverse, other scales and units, and different models with the same travel times (#42)
 - an itinerary, or a ``reflection`` or ``refraction`` list, with an S leg in a fluid layer raises a ``ValueError`` that names the leg instead of giving NaN; with ``dip``, the pair keeps its NaN, and its diagnostics name the leg (#41)
 - the documentation requires sphinx-design 0.8.0 or later: the cards of the start page use its ``card-header`` directive in place of the ``^^^`` separator, which 0.8.0 deprecates
 

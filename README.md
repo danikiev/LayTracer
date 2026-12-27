@@ -738,7 +738,7 @@ Test modules:
 - `test_sensitivity.py` — analytic traveltime and ray-parameter derivatives
 - `test_approximation.py` — traveltime approximation from exact anchors
 - `test_generalized.py` — generalized layered-media validation cases
-- `test_homogeneous_equivalence.py` — homogeneous-medium equivalence checks
+- `test_equivalent_models.py` — equivalent models: a homogeneous medium in identical layers, unfolded reflections, other scales and units, exchanged layers, a hidden layer and the rms velocity
 - `test_gradient_layers.py` — layers with a velocity gradient against closed forms: arcs, rays without a solution, outputs and sensitivities
 - `test_turning_rays.py` — rays of the direct wave that turn in gradient layers: branches, triplications, all rays of a pair, KMAH indices, edges and sensitivities
 - `test_interface_waves.py` — waves along interfaces, first arrivals and low-velocity channels in gradient models
@@ -778,7 +778,7 @@ LayTracer/
 │   ├── 08_dipping_layers.py
 │   ├── 09_fluid_layers.py
 │   ├── 10_amplitude_analysis.py
-│   ├── 11_homogeneous_equivalence.py
+│   ├── 11_equivalent_models.py
 │   ├── 12_visualizing_sensitivities.py
 │   └── README.txt
 ├── comparisons/             # Scripts of the comparison pages, run by hand
@@ -795,7 +795,7 @@ LayTracer/
 │   ├── test_sensitivity.py
 │   ├── test_approximation.py
 │   ├── test_generalized.py
-│   ├── test_homogeneous_equivalence.py
+│   ├── test_equivalent_models.py
 │   ├── test_gradient_layers.py
 │   ├── test_turning_rays.py
 │   ├── test_interface_waves.py
