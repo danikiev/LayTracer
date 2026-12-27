@@ -713,7 +713,9 @@ Special cases:
   cone.  An endpoint on the interface takes the velocity on a side where the
   wave exists: the side of the other endpoint, if possible.  Two endpoints on
   the interface take the side that does not carry the wave.  For an S wave
-  along the boundary of a fluid, they take the solid side.
+  along the boundary of a fluid, they take the solid side.  For a converted
+  head wave (see :ref:`converted-head-waves`), a side where the phase of the
+  leg is slower than the phase along the interface takes precedence.
 - **Receiver on the interface of the last interaction:** the wave at the
   receiver is the outgoing one, with its velocity and cosine.  The spreading,
   the coefficient product and the derivatives belong to the same wave.

@@ -2163,7 +2163,9 @@ def trace_rays(
     :math:`\kappa_{\mathrm{in}}`. An endpoint on its interface takes the
     velocity on a side where the wave exists: the side of the other endpoint,
     if possible, or, for two endpoints on it, the side that does not carry
-    the wave (the solid side for an S wave along the boundary of a fluid). A
+    the wave (the solid side for an S wave along the boundary of a fluid).
+    For a converted head wave, a side where the phase of the leg is slower
+    than the phase along the interface takes precedence. A
     receiver on the interface of the last interaction meets
     the outgoing wave there. The three outputs are NaN for coincident
     endpoints.
