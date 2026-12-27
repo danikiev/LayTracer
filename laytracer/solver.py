@@ -317,7 +317,8 @@ def initial_q(
     """
     m0 = float(np.sum(lmd * h))  # near-field slope
 
-    is_max = np.isclose(lmd, 1.0, atol=1e-12)
+    # The limit of np.isclose(lmd, 1.0, atol=1e-12), without its slower checks
+    is_max = np.abs(lmd - 1.0) <= 1e-12 + 1e-5
     m_inf = float(np.sum(h[is_max])) if np.any(is_max) else 0.0
 
     not_max = ~is_max
@@ -892,7 +893,7 @@ def solve(
         curvatures=need_wavefront_curvatures,
         directions=need_endpoint_directions,
     )
-    if any(
+    if not np.all(v) and any(
         np.any((np.asarray(seg["v"]) == 0.0) & (np.asarray(seg.get("g", 0.0)) == 0.0))
         for seg in segments
     ):
@@ -905,7 +906,7 @@ def solve(
             need_coefficients=need_coefficients,
         )
 
-    has_gradient = any(np.any(np.asarray(seg.get("g", 0.0)) != 0.0) for seg in segments)
+    has_gradient = any("g" in seg and np.any(seg["g"]) for seg in segments)
     if not has_gradient and "g" in segments[-1]:
         # A converted wave at a receiver on the last interaction can have one.
         outgoing = _outgoing_wave(segments, interactions)
