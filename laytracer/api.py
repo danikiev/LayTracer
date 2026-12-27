@@ -1874,8 +1874,8 @@ def _check_head_waves(
             if any(interface_glide(ma, phase, row, above) is None for above in sides):
                 raise ValueError(
                     f"A wave along the interface at depth {_user_depth(ma, depth)} would run "
-                    "where the velocity increases away from the interface. Rays that turn "
-                    "there arrive earlier at every offset."
+                    "where the velocity increases away from the interface. A path a little "
+                    "farther from the interface is always faster."
                 )
 
 
@@ -2112,8 +2112,9 @@ def trace_rays(
     ``Interaction(depth, "head", phase)`` and ``first_arrival=True`` trace
     these waves as head waves. ``Interaction(depth, "head", phase)`` raises
     a ``ValueError`` where the velocity on the side with :math:`v_i`
-    increases away from the interface: rays that turn there arrive earlier
-    at every offset. LayTracer traces rays with at most one turning point.
+    increases away from the interface: a path a little farther from the
+    interface is always faster. LayTracer traces rays with at most one
+    turning point.
     For a pair in a low-velocity channel, where one ray parameter turns a
     ray both above and below the endpoints, ``channel`` in the diagnostics
     is True. The rays with more turning points are later arrivals, never the

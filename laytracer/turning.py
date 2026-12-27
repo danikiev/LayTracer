@@ -902,7 +902,7 @@ def interface_glide(ma: ModelArrays, phase: str, row: int, above: bool) -> tuple
     largest velocity at the interface.  Without a velocity jump (relative
     tolerance 1e-12), it runs in the layer beyond the interface.  Returns
     ``(layer, v_i)``, or *None* if the velocity on that side increases away
-    from the interface: rays that turn there arrive earlier at every offset.
+    from the interface: a path a little farther from it is always faster.
     Layers without thickness, from a repeated depth, are passed over.
     """
     velocity, gradient = _velocity_line(ma, phase)

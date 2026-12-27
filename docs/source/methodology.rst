@@ -65,7 +65,9 @@ branch discovery or automatic phase search.
 The path must exist.  If the endpoints cannot be connected in the prescribed
 order, LayTracer raises a ``ValueError``, for example for a receiver below the
 reflector of a wave that comes from above, or for an S leg in a fluid (see
-:ref:`fluid-layers`).
+:ref:`fluid-layers`).  With ``dip``, the outputs of such a pair are NaN instead
+(see :ref:`dipping-layers`).  They are also NaN where the path exists but no ray
+follows it, for example for a head wave short of its critical distance.
 
 ----
 
@@ -113,9 +115,9 @@ the interface.  The sensitivities use the leg derivatives of
    \frac{\partial T}{\partial v_n} = -\frac{L}{v_n^2}, \qquad
    \frac{\partial p}{\partial v_n} = -\frac{1}{v_n^2}.
 
-The ray parameter does not depend on the geometry.  Therefore
-:math:`\partial X/\partial p` is infinite, and all other ray-parameter
-derivatives are zero.
+In layers of constant velocity, the ray parameter does not depend on the
+geometry.  Therefore :math:`\partial X/\partial p` is infinite, and all other
+ray-parameter derivatives are zero.
 
 With ``first_arrival=True``, :func:`~laytracer.trace_rays` traces the direct
 wave, evaluates every head wave that exists, and returns the earliest.  In a
@@ -356,7 +358,10 @@ minimising :math:`|X(q_i + \Delta q) - X_R|` is selected.  With
 :math:`Q/A`, where :math:`Q = -\tfrac{1}{2}\bigl(B + \sqrt{B^2 - 4AC}\bigr)`.
 Near convergence and in the far field :math:`4|AC| \ll B^2`; the textbook form
 :math:`(-B \pm \sqrt{B^2 - 4AC})/(2A)` then cancels to a zero step, whereas
-:math:`C/Q` approaches the Newton step :math:`-C/B`.  The iteration is
+:math:`C/Q` approaches the Newton step :math:`-C/B`.  LayTracer takes this
+Newton step if :math:`A = 0` or if the quadratic has no real root with
+:math:`q_i + \Delta q > 0`, and halves :math:`q_i` if the step does not keep
+:math:`q` positive.  The iteration is
 usually rapid, but convergence is not inferred from a fixed iteration count;
 the independently recomputed endpoint residual below is the acceptance test.
 
@@ -532,17 +537,18 @@ The approximator does not accept a model with velocity gradients.
 Second-order endpoint prediction is available with ``predict(order=2)``.  Let
 :math:`R` be the anchor's horizontal offset, :math:`p` its physical ray
 parameter, :math:`X_p=\partial X/\partial p`, and :math:`p'` the directional
-change in ray parameter obtained from the endpoint derivatives.  If
-:math:`\delta\mathbf{r}_\perp` is the component of the relative horizontal
-endpoint displacement perpendicular to the anchor azimuth, the directional
-curvature is
+change in ray parameter obtained from the endpoint derivatives.  Let
+:math:`\delta\mathbf{x}` be the horizontal part of the relative endpoint
+displacement :math:`(\mathbf{r}-\mathbf{r}_a) - (\mathbf{s}-\mathbf{s}_a)`,
+and :math:`\delta\mathbf{x}_\perp` its component perpendicular to the anchor
+azimuth.  The directional curvature is
 
 .. math::
    T'' = X_p(p')^2
-   + \frac{p}{R}\|\delta\mathbf{r}_\perp\|^2.
+   + \frac{p}{R}\|\delta\mathbf{x}_\perp\|^2.
 
 The zero-offset limit replaces the second term by
-:math:`\|\delta\mathbf{r}\|^2/X_p`.  LayTracer adds :math:`T''/2` to the
+:math:`\|\delta\mathbf{x}\|^2/X_p`.  LayTracer adds :math:`T''/2` to the
 linear prediction.  Direct endpoints in the same physical layer use the exact
 homogeneous straight-path traveltime instead, including the horizontal limit.
 Coincident endpoints have no derivatives, so an anchor pair of this kind
@@ -626,17 +632,26 @@ Geometrical spreading
 =====================
 
 In a 1-D layered medium with cylindrical symmetry (3-D point source),
-the classical geometrical spreading factor :math:`L` relates the solid angle
-of the ray tube at the source to its cross-sectional area at the receiver
-(:cite:t:`Cerveny2001`, :cite:t:`AkiRichards2002`):
+the classical geometrical spreading factor :math:`\mathcal{L}` relates the
+solid angle of the ray tube at the source to its cross-sectional area at the
+receiver (:cite:t:`Cerveny2001`, :cite:t:`AkiRichards2002`):
 
 .. math::
-    L = \sqrt{\frac{X \cdot \cos\theta_s \cdot \cos\theta_r}{p}
+    \mathcal{L} = \sqrt{\frac{X \cdot \cos\theta_s \cdot \cos\theta_r}{p}
                             \left| \frac{\partial X}{\partial p} \right|}
 
 where :math:`\theta_s, \theta_r` are the ray angles at source and
 receiver. 
-Equation above defines the **relative geometrical spreading** (see :cite:t:`Cerveny2001`, Eq. 4.10.22), which measures the ray-tube geometrical divergence strictly from the ray curvature, without the source-point velocity multiplier :math:`1/v_r`. 
+Equation above defines the **relative geometrical spreading** (see
+:cite:t:`Cerveny2001`, Eq. 4.10.22).  A narrow ray tube with the solid angle
+:math:`\mathrm{d}\Omega` at the source has the cross-sectional area
+:math:`\mathrm{d}A` at the receiver, with
+
+.. math::
+   \sqrt{\frac{\mathrm{d}A}{\mathrm{d}\Omega}} = \frac{\mathcal{L}}{v_s},
+
+where :math:`v_s` is the velocity at the source.  In a homogeneous medium,
+:math:`\mathcal{L}` is the distance times the velocity.
 
 The derivative :math:`\partial X / \partial p` is computed
 analytically via the chain rule:
@@ -721,7 +736,7 @@ Special cases:
   the coefficient product and the derivatives belong to the same wave.
 - **Coincident endpoints:** the three outputs are NaN.
 
-For every ray except a head wave, each leg adds
+For every ray except a head wave and a horizontal ray, each leg adds
 :math:`h_k v_k/c_k^3 > 0` to :math:`X_p`.  :math:`X_p` is therefore
 positive, :math:`\kappa_{\mathrm{in}}` is positive and finite, and no
 caustic occurs.  As for the spreading, :math:`X_p` and the cosines are
@@ -744,6 +759,12 @@ LayTracer computes interface coefficients using the full angle-dependent P-SV Zo
 The formulations of this section hold for a solid on both sides of the
 interface.  :ref:`fluid-layers` gives the coefficients where one side or both
 are a fluid.
+
+The signs refer to these positive displacements: along the ray for P waves,
+with a horizontal part that points forward for SV waves, and in one direction
+for all SH waves.  At vertical incidence on a medium with a higher impedance,
+:math:`R_{PP}` is therefore positive, and :math:`R_{SS}` and
+:math:`R_{SHSH}` are negative.
 
 Angle-dependent P-SV formulation (welded solid-solid interface)
 ---------------------------------------------------------------
@@ -1195,7 +1216,7 @@ the diagnostics report ``method="arc"``.  With :math:`\Delta z = z_2 - z_1`,
    p = \frac{X}{r\,W}, \qquad
    T = \frac{r}{\sqrt{v_1 v_2}}\,\frac{\operatorname{asinh} s}{s}, \quad
    s = \frac{|g|\,r}{2\sqrt{v_1 v_2}}, \qquad
-   L = r\,W.
+   \mathcal{L} = r\,W.
 
 The cosines of the ray at the endpoints, with a sign that is positive
 downward, are
@@ -1210,8 +1231,8 @@ point is outside the layer, there is no ray.  For an arc that turns,
 :math:`X_p = r W/(c_1 c_2)` is negative, because a larger :math:`p` turns
 the arc earlier and gives a smaller offset.  The spreading uses
 :math:`|X_p|`.  In a linear velocity, the wavefronts from a point are
-spheres, so both principal curvatures equal :math:`p\,v_e/X` at each
-endpoint.
+spheres, so both principal curvatures equal
+:math:`p\,v_e/X = v_e/(r\,W)` at each endpoint.
 
 .. _turning-rays:
 
@@ -1381,9 +1402,10 @@ covers all cases:
   :math:`v_i`.  If the velocity has no jump, it runs in the layer beyond
   the interface.
 - **Condition**: the velocity on that side does not increase away from the
-  interface.  Where it increases, a ray that turns in that layer arrives
-  earlier at every offset.  The wave along the interface is then the
-  tangent to the branch of that layer at its start, and it is never first.
+  interface.  Where it increases, a path a little farther from the interface
+  is faster at every offset beyond :math:`X_{\mathrm{crit}}`.  The wave along
+  the interface is then the tangent to the branch of that layer at its start,
+  and it is never first.
 - **Legs**: on each leg from an endpoint to the interface, the velocity
   stays below :math:`v_i`.  It can reach :math:`v_i` only at the interface.
 - **Time**: with the legs of `Legs without a turning point`_ at
@@ -1759,7 +1781,10 @@ an interface.  ``dtravel_time_ddip`` and ``dtravel_time_dazimuth`` hold
 these derivatives in s per degree, and ``dray_parameter_ddip`` and
 ``dray_parameter_dazimuth`` the same forms for :math:`p`.  A dip of zero
 gives them too, with :math:`T_\varphi = 0`, so that an inversion for the dip
-can start from horizontal layers.
+can start from horizontal layers.  There, an inversion for both angles needs
+other unknowns, such as :math:`\delta\cos\varphi` and
+:math:`\delta\sin\varphi`, whose derivatives are :math:`T_\delta` for the
+azimuths 0 and 90 degrees.
 
 Restrictions
 ------------

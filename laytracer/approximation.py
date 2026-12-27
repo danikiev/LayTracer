@@ -480,15 +480,17 @@ def _quadratic_endpoint_time_correction(
 ) -> float:
     r"""Return the fixed-topology second-order endpoint correction.
 
-    For horizontal anchor offset :math:`R`, ray parameter :math:`p`, and
-    :math:`X_p=\partial X/\partial p`, the directional curvature is
+    For horizontal anchor offset :math:`R`, ray parameter :math:`p`,
+    :math:`X_p=\partial X/\partial p`, and the horizontal displacement
+    :math:`\delta x` of the receiver relative to the source, the directional
+    curvature is
 
     .. math::
 
-       T'' = X_p (p')^2 + p\|\delta r_\perp\|^2/R.
+       T'' = X_p (p')^2 + p\|\delta x_\perp\|^2/R.
 
     The zero-offset limit replaces the second term by
-    :math:`\|\delta r\|^2/X_p`.  A horizontal ray has an infinite
+    :math:`\|\delta x\|^2/X_p`.  A horizontal ray has an infinite
     :math:`X_p` and :math:`p'=0`, so its first term is zero.
     """
     x_p = float(sensitivity.doffset_dray_parameter)
