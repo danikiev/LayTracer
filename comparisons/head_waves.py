@@ -85,7 +85,7 @@ FTEIKPY_SWEEPS = 2
 SKFMM_START_CELLS = 5      # radius of the starting circle of scikit-fmm, in cells
 TOLERANCES = (1e-4, 1e-9)  # offset tolerances of LayTracer (m): the default and a tight one
 BRANCH_STEP = 50.0         # cell size of the map of the first branch (m)
-TIMING_REPEATS = 3
+TIMING_REPEATS = 50
 
 LAYTRACER_KWARGS = {"first_arrival": True, "requested": {"travel_times", "branches"},
                     "verbose": False}
@@ -199,7 +199,7 @@ def laytracer_results(points, exact, branch):
     """LayTracer at each tolerance: the rows of Table 1, the largest error at the
     default tolerance, and the outputs of the first of the timed runs."""
     reference = reference_arrays(exact, branch)
-    laytracer_first_arrivals(points[:10])  # warm-up
+    laytracer_first_arrivals(points)  # warm-up
     rows, outputs = [], {}
     for tol in TOLERANCES:
         runs = [laytracer_first_arrivals(points, tol) for _ in range(TIMING_REPEATS)]
@@ -209,7 +209,7 @@ def laytracer_results(points, exact, branch):
             value = check_pages.statistic(kind, outputs[tol][output], reference[ref],
                                           reference[mask] if mask else None)
             row[label] = fmt.format(value)
-        row["Run time (s)"] = f"{np.median([r[2] for r in runs]):.2f}"
+        row["Run time (ms)"] = f"{1e3 * np.median([r[2] for r in runs]):.1f}"
         rows.append(row)
     largest = float(np.max(np.abs(outputs[TOLERANCES[0]]["travel_times"] - exact)))
     return rows, largest, outputs

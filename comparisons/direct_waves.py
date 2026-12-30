@@ -72,7 +72,7 @@ N_DEPTHS = 8                # endpoint depths in each model
 # Wave: velocity column, phase of LayTracer, phase of cake and TauPy from the deeper endpoint
 WAVES = {"P": ("Vp", "P", "p"), "S": ("Vs", "SV", "s")}
 TOLERANCES = (1e-4, 1e-9)   # offset tolerances of LayTracer (m): the default and a tight one
-TIMING_REPEATS = 5
+TIMING_REPEATS = 50
 EARTH_RADIUS_M = 6_371_000.0
 FLAT_BOTTOM_M = 40_000.0    # bottom of the deepest layer in the model files of cake and TauPy
 CAKE_RADII_M = (5e9, 1e10, 2e10, 3e10, 5e10, 8e10)
