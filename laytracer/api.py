@@ -20,6 +20,7 @@ import pandas as pd
 import psutil
 from joblib import Parallel, delayed, parallel_config
 
+from .batch import can_trace, trace_tile
 from .model import (
     LayerDip,
     ModelArrays,
@@ -87,6 +88,11 @@ DEFAULT_REQUESTED = ("travel_times", "rays", "ray_parameters")
 _TASKS_PER_WORKER = 16
 _MAX_RAYS_PER_TASK = 65_536
 _MAX_BYTES_PER_TASK = 16 * 2**20
+
+# Default numbers of rays up to which a call runs without workers: for calls
+# that the batch solver can trace, and for the others.
+_SEQUENTIAL_LIMIT_BATCH = 1_000_000
+_SEQUENTIAL_LIMIT = 10_000
 
 # Per-ray result tuple layout shared by _trace_one and _trace_one_many. Head-wave
 # and first-arrival tuples append the branch, and the direct wave of a phase with
@@ -498,7 +504,9 @@ def _trace_pair(trace, nan_if_unreachable: bool, **kw):
 def _trace_batch(tile, src_tile, rcv_tile, kw):
     """Worker function: trace every source-receiver pair of one tile.
 
-    Results are written straight into NumPy columns per phase, so a task
+    The batch solver traces all pairs that it can (see
+    :func:`~laytracer.batch.trace_tile`), and a loop traces the others one by
+    one. Results are written straight into NumPy columns per phase, so a task
     returns (and pickles to) about 8 bytes per ray and requested float
     output, plus any requested ray paths, diagnostics or sensitivities,
     instead of one Python tuple per ray. Returns ``(tile, columns)``.
@@ -514,29 +522,36 @@ def _trace_batch(tile, src_tile, rcv_tile, kw):
     kw.pop("need_turning_layers", None)
     kw.pop("need_kmah_indices", None)
 
-    k = 0
-    for src in src_tile:
-        for rcv in rcv_tile:
-            if first_arrival:
-                per_phase = {
-                    phase: _trace_first_arrival(src=src, rcv=rcv, source_phase=phase, **kw)
-                    for phase in source_phases
-                }
-            elif return_dict:
-                per_phase = _trace_pair(
-                    _trace_one_many, nan_if_unreachable,
-                    src=src, rcv=rcv, source_phases=source_phases, **kw
+    solved = {phase: np.zeros(n, dtype=bool) for phase in source_phases}
+    batch_phases = [phase for phase in source_phases if can_trace(phase, kw)]
+    if batch_phases:
+        groups = _interaction_groups(src_tile[:, 2], rcv_tile[:, 2], kw)
+        solved.update(
+            trace_tile(src_tile, rcv_tile, batch_phases, groups, kw, columns, first_arrival)
+        )
+
+    for k in np.flatnonzero(~np.all(list(solved.values()), axis=0)).tolist():
+        src, rcv = src_tile[k // len(rcv_tile)], rcv_tile[k % len(rcv_tile)]
+        if first_arrival:
+            per_phase = {
+                phase: _trace_first_arrival(src=src, rcv=rcv, source_phase=phase, **kw)
+                for phase in source_phases
+            }
+        elif return_dict:
+            per_phase = _trace_pair(
+                _trace_one_many, nan_if_unreachable,
+                src=src, rcv=rcv, source_phases=source_phases, **kw
+            )
+        else:
+            per_phase = {
+                source_phases[0]: _trace_pair(
+                    _trace_one, nan_if_unreachable,
+                    src=src, rcv=rcv, source_phase=source_phases[0], **kw
                 )
-            else:
-                per_phase = {
-                    source_phases[0]: _trace_pair(
-                        _trace_one, nan_if_unreachable,
-                        src=src, rcv=rcv, source_phase=source_phases[0], **kw
-                    )
-                }
-            for phase, values in per_phase.items():
+            }
+        for phase, values in per_phase.items():
+            if not solved[phase][k]:
                 _store_ray(columns[phase], k, values)
-            k += 1
     return tile, columns
 
 
@@ -698,6 +713,44 @@ def _listed_interactions(
             interactions.append(Interaction(target, "reflect", outgoing_phase))
         start = target
     return tuple(interactions)
+
+
+def _interaction_groups(
+    source_depths: np.ndarray,
+    receiver_depths: np.ndarray,
+    kw: dict,
+) -> list[tuple[np.ndarray, tuple[Interaction, ...]]]:
+    """Group the pairs of a tile whose paths have the same interactions.
+
+    Returns the pairs of each group and their interactions. Which points of
+    the ``reflection`` and ``refraction`` lists a path meets depends only on
+    the side of each point on which its two endpoints lie.
+    """
+    n_rcv = len(receiver_depths)
+    pairs = np.arange(len(source_depths) * n_rcv)
+    refl_list, refr_list = kw["refl_list"], kw["refr_list"]
+    if not (refl_list or refr_list):
+        return [(pairs, kw["ordered_interactions"] or ())]
+
+    points = np.sort([depth for depth, _ in refr_list])
+
+    def _by_side(depths):
+        """Indices of the endpoints that have the same points above, on and below them."""
+        above = np.searchsorted(points, depths - 1e-9, side="left")
+        not_below = np.searchsorted(points, depths + 1e-9, side="right")
+        side = above * (len(points) + 1) + not_below
+        return [np.flatnonzero(side == value) for value in np.unique(side)]
+
+    groups: dict[tuple[Interaction, ...], list[np.ndarray]] = {}
+    for i in _by_side(source_depths):
+        for j in _by_side(receiver_depths):
+            interactions = _listed_interactions(
+                float(source_depths[i[0]]), float(receiver_depths[j[0]]), refl_list, refr_list
+            )
+            groups.setdefault(interactions, []).append(
+                pairs.reshape(-1, n_rcv)[np.ix_(i, j)].ravel()
+            )
+    return [(np.concatenate(parts), interactions) for interactions, parts in groups.items()]
 
 
 def _user_depth(ma: ModelArrays, depth: float) -> str:
@@ -1810,15 +1863,29 @@ def _unpack_results(
     )
 
 
-def _unpack_multi_results(
-    results: list[dict[str, tuple]],
-    requested: frozenset[str],
-    source_phases: tuple[str, ...],
-) -> dict[str, TraceResult]:
-    """Unpack per-ray multi-phase dictionaries into per-phase TraceResult objects."""
+def _column_results(columns: dict[str, dict]) -> dict[str, TraceResult]:
+    """Return the TraceResult of each phase from its result columns."""
     return {
-        phase: _unpack_results([ray_result[phase] for ray_result in results], requested, phase)
-        for phase in source_phases
+        phase: TraceResult(
+            travel_times=arr["tt"],
+            rays=arr["rays"],
+            ray_parameters=arr["p"],
+            tstar=arr["tstar"],
+            spreading=arr["spread"],
+            trans_product=arr["trans"],
+            source_phase=phase,
+            complex_coefficient_product=arr["complex"],
+            diagnostics=arr["diagnostics"],
+            sensitivities=arr["sensitivities"],
+            branches=arr["branch"],
+            doffset_dray_parameter=arr["dxdp"],
+            endpoint_cosines=arr["cosines"],
+            wavefront_curvatures=arr["curvatures"],
+            endpoint_directions=arr["directions"],
+            turning_layers=arr["turning"],
+            kmah_indices=arr["kmah"],
+        )
+        for phase, arr in columns.items()
     }
 
 
@@ -1947,7 +2014,7 @@ def trace_rays(
     transcoef_method: str = "standard",
     n_jobs: int = -1,
     backend: str = "loky",
-    sequential_limit: int = 10_000,
+    sequential_limit: int | None = None,
     rays_per_chunk: int | None = None,
     tol: float = 1e-4,
     max_iter: int = 10,
@@ -2002,9 +2069,10 @@ def trace_rays(
         Number of parallel jobs (``-1`` = all physical cores).
     backend : str
         Joblib parallel backend (default ``'loky'``).
-    sequential_limit : int
-        If the total number of rays is below this threshold, run
-        sequentially to avoid parallel overhead.
+    sequential_limit : int or None
+        Number of rays up to which the call runs in this process, without
+        parallel workers. *None*, the default, means 1,000,000 rays if the
+        batch solver can trace the call, and 10,000 rays if not (see Notes).
     rays_per_chunk : int or None
         Maximum number of rays per task above ``sequential_limit``. It
         bounds the memory a task holds while it runs, not the size of the
@@ -2201,16 +2269,28 @@ def trace_rays(
     for a dip of zero; the interfaces then turn about the vertical through
     the origin of the dip.
 
+    A batch solver traces many rays in one calculation (see
+    :ref:`batch-solver`). It can trace a call unless the call requests
+    ``diagnostics`` or ``sensitivities``, has an itinerary with a head wave,
+    or uses a velocity with a gradient. A few rays of such a call, for
+    example vertical ones, are traced one by one, like all rays of the other
+    calls. For the travel times of direct waves in 10 layers, the batch
+    solver needs about 0.5 microseconds per ray and the other way about 150.
+    The fixed cost of a call is about 0.3 ms, so one call with all sources
+    and receivers is much faster than one call for each pair. The results of
+    the two ways agree within rounding, but not always to the last digit.
+
     Above ``sequential_limit`` the source-receiver matrix is split into
-    tiles of at most ``rays_per_chunk`` rays. Each task writes its rays into
-    NumPy columns, and the columns are copied into the preallocated output
-    as soon as the task finishes. Memory use is therefore the output itself
-    plus a few tiles per worker, independent of the number of rays. In a model
-    with velocity gradients, each process also keeps up to about 256 MB for the
-    turning rays of the pairs of depths that it has met. With the
-    ``loky`` backend each worker gets one BLAS/OpenMP thread, because tracing
-    makes no BLAS calls and OpenBLAS on Windows commits a buffer for every
-    thread when NumPy is imported.
+    tiles of at most ``rays_per_chunk`` rays. This division does not change
+    the results. Each task writes its rays into NumPy columns, and the
+    columns are copied into the preallocated output as soon as the task
+    finishes. Memory use is therefore the output itself plus a few tiles per
+    worker, independent of the number of rays. In a model with velocity
+    gradients, each process also keeps up to about 256 MB for the turning
+    rays of the pairs of depths that it has met. With the ``loky`` backend
+    each worker gets one BLAS/OpenMP thread, because tracing makes no BLAS
+    calls and OpenBLAS on Windows commits a buffer for every thread when
+    NumPy is imported.
 
     The output size per ray is measured on a probe of up to 64 rays: exactly
     for array outputs and approximately for ray paths, diagnostics and
@@ -2271,7 +2351,8 @@ def trace_rays(
     refl_list = _normalize_interaction_phases(reflection)
     refr_list = _normalize_interaction_phases(refraction)
 
-    model_depths = ModelArrays.from_dataframe(velocity_df).depths
+    ma = ModelArrays.from_dataframe(velocity_df)
+    model_depths = ma.depths
     tol_depth = 1e-6
 
     def _validate_depths(interactions, name):
@@ -2344,11 +2425,11 @@ def trace_rays(
         raise ValueError("A refraction depth can be given only once.")
 
     user_inputs = (sources, receivers, velocity_df)
-    cos_dip = 1.0
     if dip is not None and dip.angle != 0.0:
         # Trace in the frame of the layers; _finish returns the results to the user.
         cos_dip = math.cos(math.radians(dip.angle))
-        velocity_df = _layer_frame_model(velocity_df, cos_dip)
+        model = ModelArrays.from_dataframe(_layer_frame_model(velocity_df, cos_dip))
+        ma = replace(model, dip_cosine=cos_dip)
         sources = _to_layer_frame(dip, sources)
         receivers = _to_layer_frame(dip, receivers)
         refl_list = [(z * cos_dip, phase) for z, phase in refl_list]
@@ -2359,10 +2440,11 @@ def trace_rays(
                 for interaction in ordered_interactions
             )
 
-    def _finish(traced):
+    def _finish(columns):
+        results = _column_results(columns)
+        traced = results if return_dict else results[source_phases[0]]
         return traced if dip is None else _in_user_frame(traced, dip, *user_inputs)
 
-    ma = replace(ModelArrays.from_dataframe(velocity_df), dip_cosine=cos_dip)
     _check_head_waves(
         ma, source_phases, ordered_interactions, sources[:, 2], receivers[:, 2]
     )
@@ -2396,97 +2478,11 @@ def trace_rays(
         nan_if_unreachable=dip is not None,
     )
 
+    if sequential_limit is None:
+        batch = all(can_trace(phase, common_kw) for phase in source_phases)
+        sequential_limit = _SEQUENTIAL_LIMIT_BATCH if batch else _SEQUENTIAL_LIMIT
     if n_rays <= sequential_limit:
-        if first_arrival:
-            pair_kw = {
-                key: value for key, value in common_kw.items()
-                if key not in (
-                    "source_phases", "return_dict", "need_branches", "need_turning_layers",
-                    "need_kmah_indices", "first_arrival", "nan_if_unreachable",
-                )
-            }
-            results = [
-                {
-                    phase: _trace_first_arrival(
-                        src=sources[i], rcv=receivers[j], source_phase=phase, **pair_kw
-                    )
-                    for phase in source_phases
-                }
-                for i in range(n_src)
-                for j in range(n_rcv)
-            ]
-            if return_dict:
-                return _finish(_unpack_multi_results(results, requested_set, source_phases))
-            return _finish(_unpack_results(
-                [result[source_phases[0]] for result in results],
-                requested_set,
-                source_phases[0],
-            ))
-
-        if return_dict:
-            results = [
-                _trace_pair(
-                    _trace_one_many,
-                    dip is not None,
-                    src=sources[i],
-                    rcv=receivers[j],
-                    ma=ma,
-                    source_phases=source_phases,
-                    refl_list=refl_list,
-                    refr_list=refr_list,
-                    ordered_interactions=ordered_interactions,
-                    need_rays=need_rays,
-                    need_ray_parameters=need_ray_parameters,
-                    need_tstar=need_tstar,
-                    need_spreading=need_spreading,
-                    need_trans_product=need_trans_product,
-                    need_complex_coefficient_product=need_complex_coefficient_product,
-                    need_diagnostics=need_diagnostics,
-                    need_sensitivities=need_sensitivities,
-                    transcoef_method=transcoef_method,
-                    tol=tol,
-                    max_iter=max_iter,
-                    need_doffset_dray_parameter=need_doffset_dray_parameter,
-                    need_endpoint_cosines=need_endpoint_cosines,
-                    need_wavefront_curvatures=need_wavefront_curvatures,
-                    need_endpoint_directions=need_endpoint_directions,
-                )
-                for i in range(n_src)
-                for j in range(n_rcv)
-            ]
-            return _finish(_unpack_multi_results(results, requested_set, source_phases))
-
-        results = [
-            _trace_pair(
-                _trace_one,
-                dip is not None,
-                src=sources[i],
-                rcv=receivers[j],
-                ma=ma,
-                source_phase=source_phases[0],
-                refl_list=refl_list,
-                refr_list=refr_list,
-                ordered_interactions=ordered_interactions,
-                need_rays=need_rays,
-                need_ray_parameters=need_ray_parameters,
-                need_tstar=need_tstar,
-                need_spreading=need_spreading,
-                need_trans_product=need_trans_product,
-                need_complex_coefficient_product=need_complex_coefficient_product,
-                need_diagnostics=need_diagnostics,
-                need_sensitivities=need_sensitivities,
-                transcoef_method=transcoef_method,
-                tol=tol,
-                max_iter=max_iter,
-                need_doffset_dray_parameter=need_doffset_dray_parameter,
-                need_endpoint_cosines=need_endpoint_cosines,
-                need_wavefront_curvatures=need_wavefront_curvatures,
-                need_endpoint_directions=need_endpoint_directions,
-            )
-            for i in range(n_src)
-            for j in range(n_rcv)
-        ]
-        return _finish(_unpack_results(results, requested_set, source_phases[0]))
+        return _finish(_trace_batch(None, sources, receivers, common_kw)[1])
 
     if n_jobs == 0:
         raise ValueError("n_jobs must not be 0.")
@@ -2577,29 +2573,7 @@ def trace_rays(
     if verbose:
         print(f"All tasks complete. Total time: {_format_seconds(time.time() - total_start)}")
 
-    results = {
-        phase: TraceResult(
-            travel_times=arr["tt"],
-            rays=arr["rays"],
-            ray_parameters=arr["p"],
-            tstar=arr["tstar"],
-            spreading=arr["spread"],
-            trans_product=arr["trans"],
-            source_phase=phase,
-            complex_coefficient_product=arr["complex"],
-            diagnostics=arr["diagnostics"],
-            sensitivities=arr["sensitivities"],
-            branches=arr["branch"],
-            doffset_dray_parameter=arr["dxdp"],
-            endpoint_cosines=arr["cosines"],
-            wavefront_curvatures=arr["curvatures"],
-            endpoint_directions=arr["directions"],
-            turning_layers=arr["turning"],
-            kmah_indices=arr["kmah"],
-        )
-        for phase, arr in out.items()
-    }
-    return _finish(results if return_dict else results[source_phases[0]])
+    return _finish(out)
 
 
 def trace_all_direct_rays(

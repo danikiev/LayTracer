@@ -40,6 +40,7 @@ Documentation: [https://danikiev.github.io/LayTracer](https://danikiev.github.io
 | **Relative amplitude attributes** | Geometrical spreading, attenuation, and angle-dependent P-SV/SH coefficient products; these are not complete synthetic amplitudes |
 | **Wavefront at the endpoints** | Opt-in ∂*X*/∂*p*, ray direction cosines, and principal curvatures of the wavefront at the source and at the receiver |
 | **Brewster angles** | Automatic detection of Brewster-like zeros in R/T coefficient curves |
+| **Batch solver** | Many source–receiver pairs in one NumPy calculation: a million direct travel times in 10 layers in about half a second, in one process |
 | **Parallel execution** | Multi-ray tracing with `joblib` / `loky` backend for large surveys |
 | **Visualisation** | 2-D ray path plots (matplotlib), interactive 3-D viewer (Plotly), and an interactive HTML ray explorer for a line of receivers |
 | **Documentation** | Comprehensive [Sphinx docs](https://danikiev.github.io/LayTracer/) with extensive theory, gallery examples, comparisons with exact solutions and other codes, and API reference |
@@ -611,7 +612,7 @@ The first three functions also take the keyword arguments `q` and `vmax`, with w
 Full documentation is built with [Sphinx](https://www.sphinx-doc.org) and includes:
 
 - **Getting Started** — installation and environment setup
-- **Methodology** — complete mathematical derivations (dimensionless parameter, Newton iteration, travel time, head waves and first arrivals, *t\**, geometrical spreading, wavefront curvatures, Zoeppritz coefficients, critical & Brewster angles, fluid layers, gradient layers and turning rays, 3-D extension)
+- **Methodology** — complete mathematical derivations (dimensionless parameter, Newton iteration, batch solver, travel time, head waves and first arrivals, *t\**, geometrical spreading, wavefront curvatures, Zoeppritz coefficients, critical & Brewster angles, fluid layers, gradient layers and turning rays, 3-D extension)
 - **Examples Gallery** — runnable scripts for each wave type, with interactive ray explorers, rendered with [Sphinx-Gallery](https://sphinx-gallery.github.io)
 - **Comparisons** — LayTracer against exact solutions and other codes, such as grid eikonal solvers
 - **API Reference** — auto-generated from docstrings with [numpydoc](https://numpydoc.readthedocs.io)
@@ -731,6 +732,7 @@ Test modules:
 - `test_solver.py` — Newton convergence, Snell's law, travel time accuracy
 - `test_amplitude.py` — Zoeppritz coefficients, energy-flux normalization, Brewster detection
 - `test_api.py` — multi-ray tracing interface
+- `test_batch.py` — batch solver against the code for one ray, and the same bits for every division of a call
 - `test_model.py` — velocity model input and discretized gradient layers
 - `test_head_waves.py` — head waves and first arrivals against closed-form solutions
 - `test_converted_head_waves.py` — head waves that change between P and SV against closed-form solutions
@@ -760,6 +762,7 @@ LayTracer/
 │   ├── __init__.py          # Public API exports
 │   ├── model.py             # LayerStack, ModelArrays, LayerDip, build_layer_stack
 │   ├── solver.py            # Core ray tracing solver (q-parameter + Newton)
+│   ├── batch.py             # Batch solver: many source-receiver pairs in one calculation
 │   ├── turning.py           # Direct rays that turn in gradient layers, waves along interfaces
 │   ├── sensitivity.py       # Sparse fixed-topology analytic sensitivities
 │   ├── approximation.py     # Traveltime approximation from exact anchors
@@ -788,6 +791,7 @@ LayTracer/
 │   ├── test_solver.py
 │   ├── test_amplitude.py
 │   ├── test_api.py
+│   ├── test_batch.py
 │   ├── test_model.py
 │   ├── test_head_waves.py
 │   ├── test_converted_head_waves.py

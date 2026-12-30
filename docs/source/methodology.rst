@@ -392,6 +392,60 @@ successful trace.
 
 ----
 
+.. _batch-solver:
+
+Batch solver
+============
+
+One ray needs only a few arithmetic operations per layer.  If each ray is
+computed alone, the fixed cost of the NumPy calls takes nearly all of the
+time.  :func:`~laytracer.trace_rays` shares this cost: it solves the offset
+equation for many source--receiver pairs in one calculation.
+
+The pairs whose paths have the same interactions have offset equations of the
+same form.  With one row :math:`k` for each layer and wave type (P or S), and
+one column :math:`j` for each pair, they are
+
+.. math::
+   X_j(q_j) = \sum_k \frac{\lambda_{kj}\,h_{kj}\,q_j}
+                          {\sqrt{1 + (1-\lambda_{kj}^2)\,q_j^2}},
+   \qquad
+   \lambda_{kj} = \frac{v_k}{v_{\max,j}},
+
+where :math:`v_{\max,j}` is the largest velocity on the path of the pair.  The
+thickness :math:`h_{kj}` is the sum over the legs that cross the layer with
+this wave type, and zero if there is none.  Each column starts from the
+initial estimate above and takes the steps of the quadratic Newton iteration,
+always with the root :math:`C/Q`, until it meets the offset tolerance.  The
+times and the other outputs are then sums over the rows, with the equations of
+the sections below.
+
+For first arrivals, the time of a head wave is :math:`X/v_n` plus one term for
+the source and one for the receiver (see `Head waves and first arrivals`_).
+The batch solver computes these terms once for each endpoint and interface,
+and keeps the earliest wave of each pair.
+
+The result of a pair does not depend on the pairs that are solved with it, not
+even in the last digit.  A column that meets the tolerance keeps its
+:math:`q_j` while the others iterate, and the sums always add the rows in the
+same order.  A call therefore gives the same numbers for every size of the
+tiles and every number of workers.
+
+The batch solver covers layers of constant velocity, also fluid and dipping
+ones.  LayTracer traces ray by ray
+
+- calls that request ``diagnostics`` or ``sensitivities``;
+- itineraries with a head wave;
+- paths with a velocity gradient;
+- special pairs of the other calls: vertical rays, both endpoints at one point,
+  pairs without a path, pairs that need the bracketed root of the last section,
+  and head waves from an endpoint on their interface.
+
+Both ways use the same equations.  Their results agree within rounding, with
+relative differences below about :math:`10^{-12}`.
+
+----
+
 Travel time
 ===========
 

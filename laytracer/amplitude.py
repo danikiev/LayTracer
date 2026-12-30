@@ -159,6 +159,14 @@ def sh_rt_coefficients(
     else:
         eta1 = _cosine_from_q(vs1, q, vmax) / vs1
         eta2 = _cosine_from_q(vs2, q, vmax) / vs2
+    return _sh_rt_welded(eta1, eta2, vs1, rho1, vs2, rho2)
+
+
+def _sh_rt_welded(eta1, eta2, vs1, rho1, vs2, rho2) -> dict:
+    """SH coefficients between two solids with the vertical slownesses *eta1* and *eta2*.
+
+    All arguments can be arrays, with one entry for each ray and interface.
+    """
     zeta1 = rho1 * vs1 * vs1 * eta1
     zeta2 = rho2 * vs2 * vs2 * eta2
     denom = zeta1 + zeta2
@@ -314,7 +322,14 @@ def psv_rt_coefficients(
 
     if vs1 == 0.0 or vs2 == 0.0:
         return _psv_rt_at_fluid(p, eta, vp1, vs1, rho1, vp2, vs2, rho2)
+    return _psv_rt_welded(p, eta, vp1, vs1, rho1, vp2, vs2, rho2)
 
+
+def _psv_rt_welded(p, eta, vp1, vs1, rho1, vp2, vs2, rho2) -> dict:
+    """P-SV coefficients between two solids; *eta* returns the vertical slowness of a velocity.
+
+    All other arguments can be arrays, with one entry for each ray and interface.
+    """
     eta_a1, eta_a2, eta_b1, eta_b2 = eta(vp1), eta(vp2), eta(vs1), eta(vs2)
 
     a = rho2 * (1.0 - 2.0 * vs2 * vs2 * p * p) - rho1 * (1.0 - 2.0 * vs1 * vs1 * p * p)
@@ -573,6 +588,6 @@ def normalize_rt_coefficient(
     factor = np.ones_like(R_bar, dtype=complex)
     mask = np.abs(denom) >= 1e-30
     factor[mask] = csqrt(
-        (v_out * rho_out * P_out[mask]) / denom[mask]
+        (v_out * rho_out * P_out)[mask] / denom[mask]
     )
     return R_bar * factor

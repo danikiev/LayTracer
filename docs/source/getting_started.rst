@@ -273,6 +273,11 @@ The implementation is separated into focused modules with clear responsibilities
     * Implements the core two-point ray tracing algorithm (dimensionless-parameter Newton solver).
     * Computes per-ray kinematics such as travel time and ray geometry.
 
+* ``laytracer.batch``
+
+    * Runs the same solver for many source-receiver pairs in one NumPy calculation, with one column per pair.
+    * Marks the pairs that it has traced, so that the code for one ray traces the others.
+
 * ``laytracer.turning``
 
     * Finds the direct rays that turn in a layer with a velocity gradient, and the waves along interfaces in models with gradients.
@@ -365,7 +370,7 @@ LayTracer follows several engineering principles:
 
 * **Separation of concerns**: numerical solvers, physical coefficients, API orchestration, and plotting are isolated.
 * **Composability**: low-level building blocks can be used independently in custom workflows.
-* **Performance-aware implementation**: vectorized NumPy operations and optional parallel execution for survey-scale runs.
+* **Performance-aware implementation**: NumPy calculations over layers and source-receiver pairs, and optional parallel execution for survey-scale runs.
 * **Reproducibility**: environment-driven dependency management and deterministic, test-backed numerical and anchor-selection behavior.
 * **Extensibility**: new physical attributes or workflow wrappers can be added without rewriting the solver core.
 

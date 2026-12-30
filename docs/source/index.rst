@@ -44,7 +44,7 @@ Overview
 * Opt-in numerical diagnostics and sparse fixed-topology sensitivities
 * Travel time, attenuation, and relative spreading/coefficient attributes
 * Ray direction cosines and wavefront curvatures at the source and at the receiver
-* Efficient parallel computations via `Joblib <https://joblib.readthedocs.io/>`_
+* Many rays in one NumPy calculation, and parallel computations via `Joblib <https://joblib.readthedocs.io/>`_
 * Standalone `Matplotlib <https://matplotlib.org/>`_ / `Plotly <https://plotly.com/>`_ visualisation and an interactive ray explorer
 * Comprehensive `Sphinx <https://www.sphinx-doc.org/>`_ documentation with extensive theory available at `danikiev.github.io/LayTracer <https://danikiev.github.io/LayTracer>`_
 

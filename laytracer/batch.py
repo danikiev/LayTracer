@@ -1,0 +1,700 @@
+r"""
+Batch solver: many source-receiver pairs in one calculation.
+
+:func:`~laytracer.solve` traces one ray.  Its arrays hold the layers of this
+ray only, so the fixed cost of each NumPy call dominates its run time.  The
+functions here run the same iteration and the same output formulas for many
+rays at once, with arrays of one row per layer and one column per ray.
+
+They trace direct waves, reflections, transmissions and conversions in layers
+of constant velocity, and the head waves of first arrivals.  A ray that they
+do not solve, for example a vertical one, stays for the code that traces one
+ray.  The result of a ray never depends on the other rays in the arrays.
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+from itertools import product
+
+import numpy as np
+
+from .amplitude import (
+    _cosine_from_q,
+    _psv_rt_welded,
+    _sh_rt_welded,
+    normalize_rt_coefficient,
+    psv_rt_coefficients,
+    sh_rt_coefficients,
+)
+from .model import ModelArrays, velocity_key
+from .solver import _FLOAT_EPS, _psv_key_phase
+
+# A leg part of this thickness (m) or less does not count, as for one ray.
+_THIN = 1e-9
+
+# Numbers in one work array (rows times rays), so that the arrays of a
+# calculation stay in the cache of the processor.
+_BLOCK = 20_000
+
+
+def can_trace(source_phase: str, kw: dict) -> bool:
+    """Return whether the batch solver has the waves and the outputs of a call.
+
+    *kw* has the arguments of the functions that trace one ray.  The batch
+    solver has no diagnostics, sensitivities and head-wave itineraries, and
+    no gradients of the velocities that the outputs depend on.  It leaves a
+    model without valid densities to the checks of the coefficients.
+    """
+    interactions = kw["ordered_interactions"] or ()
+    phases = {source_phase, *(item.outgoing_phase for item in interactions)}
+    phases.update(phase for _, phase in kw["refl_list"] + kw["refr_list"])
+    ma, valid_density = kw["ma"], True
+    if kw["need_trans_product"] or kw["need_complex_coefficient_product"]:
+        valid_density = ma.rho is not None and np.all(np.isfinite(ma.rho) & (ma.rho > 0.0))
+        if source_phase != "SH":
+            phases.update(("P", "SV"))  # their coefficients depend on both velocities
+    return bool(
+        valid_density
+        and not kw["need_diagnostics"]
+        and not kw["need_sensitivities"]
+        and all(item.kind != "head" for item in interactions)
+        and all(ma.gradient(phase) is None for phase in phases)
+    )
+
+
+def trace_tile(
+    src: np.ndarray,
+    rcv: np.ndarray,
+    source_phases: list[str],
+    groups: list[tuple[np.ndarray, tuple]],
+    kw: dict,
+    columns: dict[str, dict],
+    first_arrival: bool = False,
+) -> dict[str, np.ndarray]:
+    """Trace the pairs of one tile, as far as the batch solver can.
+
+    Parameters
+    ----------
+    src, rcv : numpy.ndarray
+        Coordinates of the sources and receivers, shapes ``(n_src, 3)`` and
+        ``(n_rcv, 3)``.  Pair ``k`` has source ``k // n_rcv`` and receiver
+        ``k % n_rcv``.
+    source_phases : list of str
+        Canonical phases at the source.
+    groups : list of tuple
+        Pairs whose paths have the same interactions, and these interactions.
+    kw : dict
+        Arguments of the functions that trace one ray.
+    columns : dict of dict
+        Result columns of the tile for each phase, which receive the values
+        of the pairs.
+    first_arrival : bool
+        Replace the direct wave of a pair by its earliest head wave where
+        that arrives before it.
+
+    Returns
+    -------
+    dict of numpy.ndarray of bool
+        The pairs that are traced for each phase.  The others have no such
+        path, or are special cases of the functions that trace one ray.
+    """
+    layers = _thick_layers(kw["ma"], kw["need_tstar"])
+    solved = {}
+    for source_phase in source_phases:
+        out, done = columns[source_phase], np.zeros(len(src) * len(rcv), dtype=bool)
+        for pairs, interactions in groups:
+            phases = [source_phase, *(item.outgoing_phase for item in interactions)]
+            n_rows = len(layers.tops) * len({velocity_key(phase) for phase in phases})
+            size = max(1, _BLOCK // n_rows)
+            for k in range(0, len(pairs), size):
+                block = pairs[k:k + size]
+                _trace_block(block, src, rcv, phases, interactions, layers, kw, out, done)
+        if first_arrival:
+            _trace_first_arrivals(src, rcv, velocity_key(source_phase), layers, out, done)
+        solved[source_phase] = done
+    return solved
+
+
+# =======================================================================
+#  Model and geometry
+# =======================================================================
+
+@dataclass(frozen=True)
+class _Layers:
+    """The layers of a model that have a thickness.
+
+    Attributes
+    ----------
+    rows : numpy.ndarray of int
+        Row of each layer in the model, shape ``(L,)``.
+    tops, bottoms : numpy.ndarray
+        Depths of its boundaries (m), shape ``(L,)``.  The first layer has no
+        top and the last one no bottom, so these are infinite.
+    v, quality : dict of numpy.ndarray
+        Velocities (m/s) and quality factors under the keys ``"Vp"`` and
+        ``"Vs"``, shape ``(L,)``; infinite where they are not positive.
+    unusable : dict of numpy.ndarray of bool
+        Under the same keys, the layers without a positive velocity, or
+        without a quality factor that the outputs need.
+    material : numpy.ndarray
+        P velocity, S velocity and density, shape ``(3, L)``.
+    """
+
+    rows: np.ndarray
+    tops: np.ndarray
+    bottoms: np.ndarray
+    v: dict[str, np.ndarray]
+    quality: dict[str, np.ndarray]
+    unusable: dict[str, np.ndarray]
+    material: np.ndarray
+
+
+def _thick_layers(ma: ModelArrays, need_tstar: bool) -> _Layers:
+    """Return the layers of *ma* that have a thickness."""
+    keep = np.ones(len(ma.depths), dtype=bool)
+    keep[1:-1] = np.diff(ma.depths[1:]) > _THIN
+    tops = ma.depths[keep]
+    bottoms = np.append(tops[1:], np.inf)
+    tops[0] = -np.inf
+
+    def positive(values):
+        """The values, infinite where they are missing, or not finite and positive."""
+        if values is None:
+            return np.full(len(tops), np.inf)
+        values = values[keep]
+        return np.where(np.isfinite(values) & (values > 0.0), values, np.inf)
+
+    v = {"Vp": positive(ma.vp), "Vs": positive(ma.vs)}
+    quality = {"Vp": positive(ma.qp), "Vs": positive(ma.qs)}
+    unusable = {key: np.isinf(v[key]) | (need_tstar & np.isinf(quality[key])) for key in v}
+    material = np.array([ma.vp[keep], ma.vs[keep], positive(ma.rho)])
+    return _Layers(np.flatnonzero(keep), tops, bottoms, v, quality, unusable, material)
+
+
+def _layers_between(layers: _Layers, depths: list[np.ndarray]) -> slice:
+    """Return the layers from the shallowest to the deepest of the *depths*."""
+    interfaces, z = layers.tops[1:], np.concatenate(depths)
+    first = np.searchsorted(interfaces, z.min(), side="right")
+    last = np.searchsorted(interfaces, z.max(), side="left")
+    return slice(int(first), int(last) + 1)
+
+
+def _thickness(tops: np.ndarray, bottoms: np.ndarray, z_a, z_b) -> np.ndarray:
+    """Thickness of each layer between two depths of each ray, shape ``(L, n)``."""
+    h = (
+        np.minimum(np.maximum(z_a, z_b), bottoms[:, None])
+        - np.maximum(np.minimum(z_a, z_b), tops[:, None])
+    )
+    return np.where(h > _THIN, h, 0.0)
+
+
+def _end_velocities(h: np.ndarray, v: np.ndarray, at_top) -> np.ndarray:
+    """Velocity in the uppermost layer of each leg (*at_top*), or in the lowermost one."""
+    crossed = h > 0.0
+    return v[np.where(at_top, crossed.argmax(axis=0), len(v) - 1 - crossed[::-1].argmax(axis=0))]
+
+
+def _sum(terms: np.ndarray) -> np.ndarray:
+    """Sum over the layers, always one row after the other.
+
+    NumPy uses this order for two or more columns.  It adds a single column
+    in another order, so the last digit of a sum would depend on the number
+    of rays in the array.
+    """
+    if terms.shape[1] > 1:
+        return np.add.reduce(terms, axis=0)
+    return np.add.accumulate(terms, axis=0)[-1]
+
+
+# =======================================================================
+#  Rays without a head wave
+# =======================================================================
+
+def _solve_offsets(
+    h: np.ndarray, v: np.ndarray, X: np.ndarray, tol: float, max_iter: int,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    r"""Solve :math:`X(q) = X_R` for many rays with the iteration of :func:`~laytracer.solve`.
+
+    Parameters
+    ----------
+    h : numpy.ndarray
+        Thickness that each ray crosses with each velocity (m), shape
+        ``(N, n)``; 0 where a ray does not have the velocity.
+    v : numpy.ndarray
+        Velocities (m/s), shape ``(N,)``.
+    X : numpy.ndarray
+        Epicentral distances :math:`X_R` (m), shape ``(n,)``.
+    tol, max_iter
+        As in :func:`~laytracer.solve`.
+
+    Returns
+    -------
+    q, vmax : numpy.ndarray
+        Dimensionless ray parameter and largest velocity of each ray (m/s).
+    lmd, root : numpy.ndarray
+        :math:`\lambda_k` and :math:`[1 + (1 - \lambda_k^2)\,q^2]^{-1/2}`,
+        shape ``(N, n)``.
+    converged : numpy.ndarray of bool
+        The rays that meet the tolerance.  A ray keeps the first *q* that
+        does, while the others iterate.
+    """
+    v_ray = np.where(h > 0.0, v[:, None], 0.0)
+    vmax = v_ray.max(axis=0)
+    lmd = v_ray / vmax
+    s = 1.0 - lmd * lmd
+    lh = lmd * h
+
+    # The initial estimate of initial_q(), with its limit for the fastest layers
+    fastest = np.abs(lmd - 1.0) <= 1e-12 + 1e-5
+    m0 = _sum(lh)
+    m_inf = _sum(np.where(fastest, h, 0.0))
+    b_inf = _sum(np.where(fastest, 0.0, lh / np.sqrt(np.where(fastest, 1.0, s))))
+    q = np.where(X * (m0 - m_inf) > m0 * b_inf, (X - b_inf) / m_inf, X / m0)
+    q = np.maximum(q, 1e-10)
+
+    def terms(q):
+        w = 1.0 / (1.0 + s * (q * q))
+        root = np.sqrt(w)
+        slope = lh * root
+        return w, root, slope, q * _sum(slope) - X
+
+    w, root, slope, C = terms(q)
+    converged = np.zeros(X.shape, dtype=bool)
+    for _ in range(max_iter):
+        # The smaller root of the quadratic equation of newton_step(), or its linear step
+        slope = slope * w
+        B = _sum(slope)
+        A = -1.5 * q * _sum(s * slope * w)
+        disc = B * B - 4.0 * A * C
+        q_new = q - 2.0 * C / (B + np.sqrt(np.where(disc < 0.0, B * B, disc)))
+        q = np.where(converged, q, np.where(q_new > 0.0, q_new, 0.5 * q))
+        w, root, slope, C = terms(q)
+        converged |= np.abs(C) < tol
+        if converged.all():
+            break
+    return q, vmax, lmd, root, converged
+
+
+def _trace_block(
+    pairs: np.ndarray,
+    src: np.ndarray,
+    rcv: np.ndarray,
+    phases: list[str],
+    interactions: tuple,
+    layers: _Layers,
+    kw: dict,
+    columns: dict,
+    solved: np.ndarray,
+) -> None:
+    """Trace *pairs* whose paths have the same *interactions*, and mark them in *solved*.
+
+    *phases* has the phase of each leg.  The outputs follow from *q* with the
+    formulas of :func:`~laytracer.solve`.
+    """
+    i, j = np.divmod(pairs, len(rcv))
+    start, end = src[i], rcv[j]
+    X = np.sqrt((end[:, 0] - start[:, 0]) ** 2 + (end[:, 1] - start[:, 1]) ** 2)
+    depths = [start[:, 2], *(np.full(len(pairs), item.depth) for item in interactions), end[:, 2]]
+    # The first leg goes down or up, and only a reflection changes the direction.
+    down = [depths[1] > depths[0]]
+    for item in interactions:
+        down.append(~down[-1] if item.kind == "reflect" else down[-1])
+
+    rows = _layers_between(layers, depths)
+    tops, bottoms = layers.tops[rows], layers.bottoms[rows]
+    keys = [velocity_key(phase) for phase in phases]
+    legs = [_thickness(tops, bottoms, z_a, z_b) for z_a, z_b in zip(depths, depths[1:])]
+    exists = X >= 1e-10
+    for h, key, z_a, z_b, going_down in zip(legs, keys, depths, depths[1:], down):
+        exists &= h.any(axis=0) & ((z_b > z_a) == going_down)
+        exists &= ~h[layers.unusable[key][rows]].any(axis=0)
+
+    # Legs with the same velocities share their rows of the offset equation.
+    families = list(dict.fromkeys(keys))
+    if exists.all():
+        h = np.concatenate([
+            sum(leg for leg, key in zip(legs, keys) if key == family) for family in families
+        ])
+        v = np.concatenate([layers.v[family][rows] for family in families])
+        q, vmax, lmd, root, exists = _solve_offsets(h, v, X, kw["tol"], kw["max_iter"])
+    if not exists.all():
+        if not interactions:
+            _trace_horizontal(pairs[~exists], src, rcv, phases[0], kw["ma"], columns, solved)
+        if exists.any():
+            # Once more without the pairs that stay for the code that traces one ray
+            _trace_block(
+                pairs[exists], src, rcv, phases, interactions, layers, kw, columns, solved
+            )
+        return
+
+    root_q = np.sqrt(1.0 + q * q)
+    p = q / (vmax * root_q)
+    dt = h * root_q * root / v[:, None]
+    values = {"tt": _sum(dt), "p": p}
+    if columns["tstar"] is not None:
+        quality = np.concatenate([layers.quality[family][rows] for family in families])
+        values["tstar"] = _sum(dt / quality[:, None])
+    if any(columns[name] is not None for name in ("spread", "dxdp", "cosines", "curvatures")):
+        dXdp = vmax * (root_q * root_q * root_q) * _sum(lmd * h * (root * root * root))
+        v_ends = np.array([
+            _end_velocities(legs[0], layers.v[keys[0]][rows], down[0]),
+            _end_velocities(legs[-1], layers.v[keys[-1]][rows], ~down[-1]),
+        ])
+        cosines = np.sqrt(1.0 + (1.0 - (v_ends / vmax) ** 2) * (q * q)) / root_q
+        values["dxdp"] = dXdp
+        values["spread"] = np.where(
+            p > 1e-15,
+            np.sqrt(X * dXdp * cosines[0] * cosines[1] / np.maximum(p, 1e-15)),
+            dXdp,
+        )
+        values["cosines"] = cosines.T
+        values["curvatures"] = np.array([v_ends / (cosines**2 * dXdp), p * v_ends / X]).T
+    if columns["directions"] is not None:
+        values["directions"] = np.where([down[0], down[-1]], 1.0, -1.0).T
+    if columns["trans"] is not None or columns["complex"] is not None:
+        coefficients = _coefficient_product(
+            legs, phases, down, interactions, rows.start, layers.tops, layers.material,
+            p, q, vmax, kw["transcoef_method"],
+        )
+        values["complex"], values["trans"] = coefficients, np.abs(coefficients)
+    _store(columns, pairs, values)
+    if columns["rays"] is not None:
+        slopes = dict(zip(families, np.split(q * lmd * root, len(families))))
+        _store_paths(pairs, start, end, X, [
+            _leg_points(tops, bottoms, h, h * slopes[key], z_a, z_b, going_down)
+            for h, key, z_a, z_b, going_down in zip(legs, keys, depths, depths[1:], down)
+        ], columns["rays"])
+    solved[pairs] = True
+
+
+def _trace_horizontal(
+    pairs: np.ndarray, src: np.ndarray, rcv: np.ndarray, phase: str, ma: ModelArrays,
+    columns: dict, solved: np.ndarray,
+) -> None:
+    """Trace the direct waves of the *pairs* with both endpoints at one depth."""
+    i, j = np.divmod(pairs, len(rcv))
+    level = np.abs(src[i, 2] - rcv[j, 2]) <= _THIN
+    if not level.any():
+        return
+    X = np.sqrt((rcv[j, 0] - src[i, 0]) ** 2 + (rcv[j, 1] - src[i, 1]) ** 2)
+    layer = np.searchsorted(ma.depths, np.minimum(src[i, 2], rcv[j, 2]), side="right") - 1
+    layer = np.maximum(layer, 0)
+    v = (ma.vp if phase == "P" else ma.vs)[layer]
+    level &= (X >= 1e-10) & (v > 0.0)
+    values = {}
+    if columns["tstar"] is not None:
+        quality = ma.qp if phase == "P" else ma.qs
+        quality = np.zeros(len(pairs)) if quality is None else quality[layer]
+        level &= np.isfinite(quality) & (quality > 0.0)
+        values["tstar"] = X[level] / (v[level] * quality[level])
+    pairs, i, j, X, v = pairs[level], i[level], j[level], X[level], v[level]
+    _store(columns, pairs, {
+        **values, "tt": X / v, "p": 1.0 / v, "spread": X * v, "trans": 1.0, "complex": 1.0,
+        "dxdp": np.inf, "cosines": 0.0, "curvatures": 1.0 / X[:, None, None], "directions": 0.0,
+    })
+    if columns["rays"] is not None:
+        for pair, one, other in zip(pairs, i, j):
+            columns["rays"][pair] = np.array([src[one], rcv[other]])
+    solved[pairs] = True
+
+
+# =======================================================================
+#  Head waves of first arrivals
+# =======================================================================
+
+def _earliest_head_waves(
+    tops: np.ndarray, bottoms: np.ndarray, v: np.ndarray, z_s: np.ndarray, z_r: np.ndarray,
+    X: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
+    r"""Earliest head wave of each pair along an interface below both endpoints.
+
+    The closed forms of ``_head_wave_times`` in :mod:`laytracer.solver` split
+    into one part of the source and one of the receiver:
+
+    .. math::
+
+       T = \frac{X}{v_n} + \tau_n(z_s) + \tau_n(z_r), \qquad
+       X_{\mathrm{crit}} = \xi_n(z_s) + \xi_n(z_r).
+
+    Parameters
+    ----------
+    tops, bottoms, v : numpy.ndarray
+        Depths of the boundaries of the layers (m) and velocities (m/s),
+        shape ``(L,)``.
+    z_s, z_r : numpy.ndarray
+        Depths of the sources and receivers (m).
+    X : numpy.ndarray
+        Epicentral distances (m), shape ``(n_src, n_rcv)``.
+
+    Returns
+    -------
+    time : numpy.ndarray
+        Time of the wave (s), infinite where no head wave exists, with the
+        shape of *X*.
+    layer : numpy.ndarray of int
+        Index of the layer that carries it.
+    """
+    earliest, layer = np.full(X.shape, np.inf), np.zeros(X.shape, dtype=np.int64)
+    z, n_src = np.concatenate([z_s, z_r]), len(z_s)
+    v_n = v[1:, None]
+    h = bottoms[:-1, None] - np.maximum(z, tops[:-1, None])
+    h = np.where(h > _THIN, h, 0.0)
+    # The endpoint is above the interface, and the wave is faster than all layers of the leg.
+    fastest = np.maximum.accumulate(np.where(h > 0.0, v[:-1, None], 0.0), axis=0)
+    possible = (z <= tops[1:, None] + _THIN) & (fastest < v_n) & (v_n < np.inf)
+    interfaces = np.flatnonzero(
+        possible[:, :n_src].any(axis=1) & possible[:, n_src:].any(axis=1)
+    )
+    reached = X + 64.0 * _FLOAT_EPS * np.maximum(X, 1.0)
+
+    size = max(1, _BLOCK // max(h.size, X.size, 1))
+    for k in range(0, len(interfaces), size):
+        m = interfaces[k:k + size]
+        n_rows = m[-1] + 1
+        v_k, v_c = v[:n_rows, None], v[m + 1]
+        on_leg = (np.arange(n_rows)[:, None] <= m) & (v_k < v_c)
+        root = np.sqrt(np.where(on_leg, (v_c - v_k) * (v_c + v_k), 1.0))
+        x, t = (
+            _sum((h[:n_rows, None] * factor[:, :, None]).reshape(n_rows, -1)).reshape(len(m), -1)
+            for factor in (
+                np.where(on_leg, v_k / root, 0.0), np.where(on_leg, root / (v_k * v_c), 0.0)
+            )
+        )
+        exists = (
+            possible[m, :n_src, None] & possible[m, None, n_src:]
+            & (x[:, :n_src, None] + x[:, None, n_src:] <= reached)
+        )
+        time = X / v_c[:, None, None] + (t[:, :n_src, None] + t[:, None, n_src:])
+        time = np.where(exists, time, np.inf)
+        first = time.argmin(axis=0)
+        time = np.take_along_axis(time, first[None], axis=0)[0]
+        layer = np.where(time < earliest, m[first] + 1, layer)
+        earliest = np.minimum(time, earliest)
+    return earliest, layer
+
+
+def _trace_first_arrivals(
+    src: np.ndarray, rcv: np.ndarray, key: str, layers: _Layers, columns: dict,
+    solved: np.ndarray,
+) -> None:
+    """Replace the direct wave of the *solved* pairs by a head wave that arrives before it."""
+    v = layers.v[key]
+    # Parts of the tile with up to _BLOCK pairs, and up to _BLOCK numbers for their endpoints
+    size = max(1, _BLOCK // len(v))
+    n_src = max(1, min(len(src), size, max(math.isqrt(_BLOCK), _BLOCK // max(1, len(rcv)))))
+    n_rcv = min(size, _BLOCK // n_src)
+    for i, j in product(range(0, len(src), n_src), range(0, len(rcv), n_rcv)):
+        a, b = src[i:i + n_src], rcv[j:j + n_rcv]
+        X = np.sqrt((b[:, 0] - a[:, None, 0]) ** 2 + (b[:, 1] - a[:, None, 1]) ** 2)
+        time, layer = _earliest_head_waves(layers.tops, layers.bottoms, v, a[:, 2], b[:, 2], X)
+        # Endpoints below the interface: the same in the model turned upside down
+        time_above, layer_above = _earliest_head_waves(
+            -layers.bottoms[::-1], -layers.tops[::-1], v[::-1], -a[:, 2], -b[:, 2], X
+        )
+        down = time <= time_above
+        layer = np.where(down, layer, len(v) - 1 - layer_above)
+        time = np.minimum(time, time_above)
+        pairs = np.arange(i, i + len(a))[:, None] * len(rcv) + np.arange(j, j + len(b))
+        earlier = solved[pairs] & (time < columns["tt"][pairs])
+        pairs, X, time, layer, down = (x[earlier] for x in (pairs, X, time, layer, down))
+        for k in range(0, len(pairs), size):
+            part = slice(k, k + size)
+            _trace_head_waves(
+                pairs[part], src, rcv, X[part], time[part], layer[part], down[part], key, layers,
+                columns, solved,
+            )
+
+
+def _trace_head_waves(
+    pairs: np.ndarray, src: np.ndarray, rcv: np.ndarray, X: np.ndarray, time: np.ndarray,
+    layer: np.ndarray, down: np.ndarray, key: str, layers: _Layers, columns: dict,
+    solved: np.ndarray,
+) -> None:
+    """Write the head waves of *pairs*, with the formulas of ``_solve_head_wave``.
+
+    Each wave runs in its *layer*, below the interface if *down* and above it
+    otherwise.  An endpoint on the interface stays for the code that traces
+    one ray, unless the outputs do not depend on it.
+    """
+    v_n = layers.v[key][layer]
+    values = {
+        "tt": time, "branch": layers.rows[layer] + ~down, "p": 1.0 / v_n, "dxdp": np.inf,
+        "spread": np.nan, "trans": np.nan, "complex": complex(np.nan, 0.0),
+    }
+    if any(columns[name] is not None
+           for name in ("tstar", "cosines", "curvatures", "directions", "rays")):
+        start, end = src[pairs // len(rcv)], rcv[pairs % len(rcv)]
+        z = np.where(down, layers.tops[layer], layers.bottoms[layer])
+        rows = _layers_between(layers, [start[:, 2], z, end[:, 2]])
+        tops, bottoms = layers.tops[rows], layers.bottoms[rows]
+        legs = [_thickness(tops, bottoms, z, point[:, 2]) for point in (start, end)]
+        h = legs[0] + legs[1]
+        keep = ~(h[layers.unusable[key][rows]].any(axis=0) | layers.unusable[key][layer])
+        keep &= legs[0].any(axis=0) & legs[1].any(axis=0)
+        if not keep.all():
+            solved[pairs[~keep]] = False
+            if keep.any():
+                _trace_head_waves(
+                    pairs[keep], src, rcv, X[keep], time[keep], layer[keep], down[keep], key,
+                    layers, columns, solved,
+                )
+            return
+        v = layers.v[key][rows, None]
+        crossed = h > 0.0
+        root = np.sqrt(np.where(crossed, (v_n - v) * (v_n + v), 1.0))
+        slope = np.where(crossed, v / root, 0.0)
+        glide = np.maximum(X - _sum(h * slope), 0.0)
+        quality = layers.quality[key]
+        v_ends = np.array([_end_velocities(leg, layers.v[key][rows], down) for leg in legs])
+        values["tstar"] = (
+            _sum(np.where(crossed, h * v_n / (v * root * quality[rows, None]), 0.0))
+            + glide / (v_n * quality[layer])
+        )
+        values["cosines"] = (np.sqrt((v_n - v_ends) * (v_n + v_ends)) / v_n).T
+        values["curvatures"] = np.array([np.zeros(v_ends.shape), v_ends / (v_n * X)]).T
+        values["directions"] = np.where([down, ~down], 1.0, -1.0).T
+        if columns["rays"] is not None:
+            _store_paths(pairs, start, end, X, [
+                _leg_points(tops, bottoms, legs[0], legs[0] * slope, start[:, 2], z, down),
+                [glide[None], z[None], np.ones((1, len(pairs)), dtype=bool)],
+                _leg_points(tops, bottoms, legs[1], legs[1] * slope, z, end[:, 2], ~down),
+            ], columns["rays"])
+    _store(columns, pairs, values)
+
+
+# =======================================================================
+#  Coefficients
+# =======================================================================
+
+def _coefficient_product(
+    legs: list[np.ndarray], phases: list[str], down: list[np.ndarray], interactions: tuple,
+    first_layer: int, tops: np.ndarray, material: np.ndarray,
+    p: np.ndarray, q: np.ndarray, vmax: np.ndarray, method: str,
+) -> np.ndarray:
+    """Complex product of the interface coefficients along each ray.
+
+    *legs* has the thicknesses of each leg in the layers from *first_layer*
+    on, and *down* the rays that go down in it.  The products are not in
+    place: NumPy rounds a complex product in place in another way if the
+    array has only one number.
+    """
+    total = np.ones(len(p), dtype=complex)
+    for leg, (h, phase, going_down) in enumerate(zip(legs, phases, down)):
+        crossed = h > 0.0
+        # One entry for each interface that a ray crosses, ray by ray
+        ray, upper = np.nonzero((crossed[:-1] & crossed[1:]).T)
+        if len(ray):
+            upper = upper + first_layer
+            incident = np.where(going_down[ray], upper, upper + 1)
+            values = _coefficients(
+                "T", phase, phase, incident, 2 * upper + 1 - incident, material,
+                p[ray], q[ray], vmax[ray], method,
+            )
+            starts = np.flatnonzero(np.diff(ray, prepend=-1))
+            total[ray[starts]] = total[ray[starts]] * np.multiply.reduceat(values, starts)
+        if leg < len(interactions):
+            item = interactions[leg]
+            below = int(np.argmin(np.abs(tops - item.depth)))
+            incident = np.where(going_down, below - 1, below)
+            total = total * _coefficients(
+                "R" if item.kind == "reflect" else "T", phase, item.outgoing_phase,
+                incident, 2 * below - 1 - incident, material, p, q, vmax, method,
+            )
+    return total
+
+
+def _coefficients(
+    kind: str, incoming: str, outgoing: str, a: np.ndarray, b: np.ndarray, material: np.ndarray,
+    p: np.ndarray, q: np.ndarray, vmax: np.ndarray, method: str,
+) -> np.ndarray:
+    """Reflection (*kind* ``"R"``) or transmission (``"T"``) coefficient of each entry.
+
+    The wave of an entry goes from layer *a* to its neighbour *b*.  All
+    boundaries of two solids are in one calculation, and each boundary of a
+    fluid has its own.
+    """
+    if incoming == "SH":
+        key = f"{kind}shsh"
+    else:
+        key = f"{kind}{_psv_key_phase(incoming)}{_psv_key_phase(outgoing)}"
+    values = np.empty(len(p), dtype=complex)
+    solids = (material[1, a] > 0.0) & (material[1, b] > 0.0)
+    if solids.any():
+        (vp1, vs1, rho1), (vp2, vs2, rho2) = material[:, a[solids]], material[:, b[solids]]
+
+        def eta(v):
+            return _cosine_from_q(v, q[solids], vmax[solids]) / v
+
+        if incoming == "SH":
+            values[solids] = _sh_rt_welded(eta(vs1), eta(vs2), vs1, rho1, vs2, rho2)[key]
+        else:
+            values[solids] = _psv_rt_welded(p[solids], eta, vp1, vs1, rho1, vp2, vs2, rho2)[key]
+    for one, other in {*zip(a[~solids].tolist(), b[~solids].tolist())}:
+        entry = (a == one) & (b == other)
+        coefficients = sh_rt_coefficients if incoming == "SH" else psv_rt_coefficients
+        first = 1 if incoming == "SH" else 0
+        values[entry] = coefficients(
+            p[entry], *material[first:, one], *material[first:, other],
+            q=q[entry], vmax=vmax[entry],
+        )[key]
+    if method == "normalized":
+        beyond = a if kind == "R" else b
+        values = normalize_rt_coefficient(
+            values, p, material[0 if incoming == "P" else 1, a], material[2, a],
+            material[0 if outgoing == "P" else 1, beyond], material[2, beyond], q=q, vmax=vmax,
+        )
+    return values
+
+
+# =======================================================================
+#  Result columns
+# =======================================================================
+
+def _store(columns: dict, pairs: np.ndarray, values: dict) -> None:
+    """Write the requested *values* of the *pairs* into their columns."""
+    for name, value in values.items():
+        if columns[name] is not None:
+            columns[name][pairs] = value
+
+
+def _leg_points(
+    tops: np.ndarray, bottoms: np.ndarray, h: np.ndarray, dx: np.ndarray, z_a, z_b, down,
+) -> list[np.ndarray]:
+    """Points where each ray leaves the layers of a leg from *z_a* to *z_b*.
+
+    Returns one row per layer, in the order of the ray: the offset *dx* in
+    the layer, the depth of the point, and whether the ray crosses the layer.
+    """
+    z = np.where(
+        down,
+        np.minimum(bottoms[:, None], np.maximum(z_a, z_b)),
+        np.maximum(tops[:, None], np.minimum(z_a, z_b)),
+    )
+    return [np.where(down, rows, rows[::-1]) for rows in (dx, z, h > 0.0)]
+
+
+def _store_paths(
+    pairs: np.ndarray, start: np.ndarray, end: np.ndarray, X: np.ndarray,
+    parts: list[list[np.ndarray]], column: list,
+) -> None:
+    """Write the ray paths from *start* to *end*, each with the shape ``(M, 3)``.
+
+    *parts* has the rows of :func:`_leg_points` for each part of the paths.
+    """
+    first = np.zeros((1, len(pairs)))
+    dx, z, crossed = (np.concatenate(rows) for rows in zip(
+        [first, start[:, 2][None], first == 0.0], *parts
+    ))
+    on_ray = crossed.T
+    x = np.cumsum(dx, axis=0).T[on_ray]
+    counts = on_ray.sum(axis=1)
+    direction = (end[:, :2] - start[:, :2]) / X[:, None]
+    points = np.column_stack([
+        start[:, :2].repeat(counts, axis=0) + x[:, None] * direction.repeat(counts, axis=0),
+        z.T[on_ray],
+    ])
+    stops = np.cumsum(counts).tolist()
+    for pair, a, b in zip(pairs.tolist(), [0, *stops], stops):
+        column[pair] = points[a:b].copy()
