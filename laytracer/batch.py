@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from itertools import product
+from itertools import product, repeat
 
 import numpy as np
 
@@ -29,7 +29,8 @@ from .amplitude import (
     sh_rt_coefficients,
 )
 from .model import ModelArrays, velocity_key
-from .solver import _FLOAT_EPS, _psv_key_phase
+from .sensitivity import RaySensitivity, _horizontal_path_sensitivity
+from .solver import _FLOAT_EPS, SolveDiagnostics, _psv_key_phase
 
 # A leg part of this thickness (m) or less does not count, as for one ray.
 _THIN = 1e-9
@@ -43,9 +44,9 @@ def can_trace(source_phase: str, kw: dict) -> bool:
     """Return whether the batch solver has the waves and the outputs of a call.
 
     *kw* has the arguments of the functions that trace one ray.  The batch
-    solver has no diagnostics, sensitivities and head-wave itineraries, and
-    no gradients of the velocities that the outputs depend on.  It leaves a
-    model without valid densities to the checks of the coefficients.
+    solver has no head-wave itineraries, and no gradients of the velocities
+    that the outputs depend on.  It leaves a model without valid densities to
+    the checks of the coefficients.
     """
     interactions = kw["ordered_interactions"] or ()
     phases = {source_phase, *(item.outgoing_phase for item in interactions)}
@@ -57,8 +58,6 @@ def can_trace(source_phase: str, kw: dict) -> bool:
             phases.update(("P", "SV"))  # their coefficients depend on both velocities
     return bool(
         valid_density
-        and not kw["need_diagnostics"]
-        and not kw["need_sensitivities"]
         and all(item.kind != "head" for item in interactions)
         and all(ma.gradient(phase) is None for phase in phases)
     )
@@ -129,6 +128,8 @@ class _Layers:
     ----------
     rows : numpy.ndarray of int
         Row of each layer in the model, shape ``(L,)``.
+    depths : numpy.ndarray
+        ``Depth`` value of its row (m), shape ``(L,)``.
     tops, bottoms : numpy.ndarray
         Depths of its boundaries (m), shape ``(L,)``.  The first layer has no
         top and the last one no bottom, so these are infinite.
@@ -143,6 +144,7 @@ class _Layers:
     """
 
     rows: np.ndarray
+    depths: np.ndarray
     tops: np.ndarray
     bottoms: np.ndarray
     v: dict[str, np.ndarray]
@@ -155,9 +157,8 @@ def _thick_layers(ma: ModelArrays, need_tstar: bool) -> _Layers:
     """Return the layers of *ma* that have a thickness."""
     keep = np.ones(len(ma.depths), dtype=bool)
     keep[1:-1] = np.diff(ma.depths[1:]) > _THIN
-    tops = ma.depths[keep]
-    bottoms = np.append(tops[1:], np.inf)
-    tops[0] = -np.inf
+    depths = ma.depths[keep]
+    tops, bottoms = np.append(-np.inf, depths[1:]), np.append(depths[1:], np.inf)
 
     def positive(values):
         """The values, infinite where they are missing, or not finite and positive."""
@@ -170,7 +171,9 @@ def _thick_layers(ma: ModelArrays, need_tstar: bool) -> _Layers:
     quality = {"Vp": positive(ma.qp), "Vs": positive(ma.qs)}
     unusable = {key: np.isinf(v[key]) | (need_tstar & np.isinf(quality[key])) for key in v}
     material = np.array([ma.vp[keep], ma.vs[keep], positive(ma.rho)])
-    return _Layers(np.flatnonzero(keep), tops, bottoms, v, quality, unusable, material)
+    return _Layers(
+        np.flatnonzero(keep), depths, tops, bottoms, v, quality, unusable, material
+    )
 
 
 def _layers_between(layers: _Layers, depths: list[np.ndarray]) -> slice:
@@ -190,10 +193,10 @@ def _thickness(tops: np.ndarray, bottoms: np.ndarray, z_a, z_b) -> np.ndarray:
     return np.where(h > _THIN, h, 0.0)
 
 
-def _end_velocities(h: np.ndarray, v: np.ndarray, at_top) -> np.ndarray:
-    """Velocity in the uppermost layer of each leg (*at_top*), or in the lowermost one."""
+def _end_layers(h: np.ndarray, at_top) -> np.ndarray:
+    """Uppermost layer of each leg (*at_top*), or its lowermost one."""
     crossed = h > 0.0
-    return v[np.where(at_top, crossed.argmax(axis=0), len(v) - 1 - crossed[::-1].argmax(axis=0))]
+    return np.where(at_top, crossed.argmax(axis=0), len(h) - 1 - crossed[::-1].argmax(axis=0))
 
 
 def _sum(terms: np.ndarray) -> np.ndarray:
@@ -214,7 +217,7 @@ def _sum(terms: np.ndarray) -> np.ndarray:
 
 def _solve_offsets(
     h: np.ndarray, v: np.ndarray, X: np.ndarray, tol: float, max_iter: int,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+) -> tuple[np.ndarray, ...]:
     r"""Solve :math:`X(q) = X_R` for many rays with the iteration of :func:`~laytracer.solve`.
 
     Parameters
@@ -239,6 +242,9 @@ def _solve_offsets(
     converged : numpy.ndarray of bool
         The rays that meet the tolerance.  A ray keeps the first *q* that
         does, while the others iterate.
+    iterations, q_initial, residual : numpy.ndarray
+        Number of iterations of each ray, its initial *q* and its final
+        :math:`X(q) - X_R` (m).
     """
     v_ray = np.where(h > 0.0, v[:, None], 0.0)
     vmax = v_ray.max(axis=0)
@@ -252,7 +258,7 @@ def _solve_offsets(
     m_inf = _sum(np.where(fastest, h, 0.0))
     b_inf = _sum(np.where(fastest, 0.0, lh / np.sqrt(np.where(fastest, 1.0, s))))
     q = np.where(X * (m0 - m_inf) > m0 * b_inf, (X - b_inf) / m_inf, X / m0)
-    q = np.maximum(q, 1e-10)
+    q = q_initial = np.maximum(q, 1e-10)
 
     def terms(q):
         w = 1.0 / (1.0 + s * (q * q))
@@ -262,7 +268,9 @@ def _solve_offsets(
 
     w, root, slope, C = terms(q)
     converged = np.zeros(X.shape, dtype=bool)
+    iterations = np.zeros(X.shape, dtype=np.int64)
     for _ in range(max_iter):
+        iterations += ~converged
         # The smaller root of the quadratic equation of newton_step(), or its linear step
         slope = slope * w
         B = _sum(slope)
@@ -274,7 +282,7 @@ def _solve_offsets(
         converged |= np.abs(C) < tol
         if converged.all():
             break
-    return q, vmax, lmd, root, converged
+    return q, vmax, lmd, root, converged, iterations, q_initial, C
 
 
 def _trace_block(
@@ -318,7 +326,9 @@ def _trace_block(
             sum(leg for leg, key in zip(legs, keys) if key == family) for family in families
         ])
         v = np.concatenate([layers.v[family][rows] for family in families])
-        q, vmax, lmd, root, exists = _solve_offsets(h, v, X, kw["tol"], kw["max_iter"])
+        q, vmax, lmd, root, exists, iterations, q_initial, residual = _solve_offsets(
+            h, v, X, kw["tol"], kw["max_iter"]
+        )
     if not exists.all():
         if not interactions:
             _trace_horizontal(pairs[~exists], src, rcv, phases[0], kw["ma"], columns, solved)
@@ -336,11 +346,14 @@ def _trace_block(
     if columns["tstar"] is not None:
         quality = np.concatenate([layers.quality[family][rows] for family in families])
         values["tstar"] = _sum(dt / quality[:, None])
-    if any(columns[name] is not None for name in ("spread", "dxdp", "cosines", "curvatures")):
-        dXdp = vmax * (root_q * root_q * root_q) * _sum(lmd * h * (root * root * root))
+    if any(columns[name] is not None for name in (
+        "spread", "dxdp", "cosines", "curvatures", "diagnostics", "sensitivities"
+    )):
+        dXdq = _sum(lmd * h * (root * root * root))
+        dXdp = vmax * (root_q * root_q * root_q) * dXdq
         v_ends = np.array([
-            _end_velocities(legs[0], layers.v[keys[0]][rows], down[0]),
-            _end_velocities(legs[-1], layers.v[keys[-1]][rows], ~down[-1]),
+            layers.v[keys[0]][rows][_end_layers(legs[0], down[0])],
+            layers.v[keys[-1]][rows][_end_layers(legs[-1], ~down[-1])],
         ])
         cosines = np.sqrt(1.0 + (1.0 - (v_ends / vmax) ** 2) * (q * q)) / root_q
         values["dxdp"] = dXdp
@@ -360,6 +373,19 @@ def _trace_block(
         )
         values["complex"], values["trans"] = coefficients, np.abs(coefficients)
     _store(columns, pairs, values)
+    if columns["diagnostics"] is not None:
+        if not interactions:  # a ray within one layer needs no iteration
+            iterations[np.count_nonzero(h, axis=0) == 1] = 0
+        _store_diagnostics(
+            columns["diagnostics"], pairs, "q_newton",
+            q_initial / (vmax * np.sqrt(1.0 + q_initial * q_initial)), p, iterations, q_initial,
+            q, residual, q * dXdq / X, 1.0 / (root_q * (root_q + q)),
+        )
+    if columns["sensitivities"] is not None:
+        _store_sensitivities(
+            columns["sensitivities"], pairs, start, end, X, depths, legs, keys, down, layers,
+            rows, root_q * root, q * lmd * root, p, dXdp,
+        )
     if columns["rays"] is not None:
         slopes = dict(zip(families, np.split(q * lmd * root, len(families))))
         _store_paths(pairs, start, end, X, [
@@ -397,6 +423,13 @@ def _trace_horizontal(
     if columns["rays"] is not None:
         for pair, one, other in zip(pairs, i, j):
             columns["rays"][pair] = np.array([src[one], rcv[other]])
+    if columns["diagnostics"] is not None:
+        _store_diagnostics(columns["diagnostics"], pairs, "q_newton", 1.0 / v, 1.0 / v)
+    if columns["sensitivities"] is not None:
+        for pair, one, other in zip(pairs, i, j):
+            columns["sensitivities"][pair] = _horizontal_path_sensitivity(
+                ma, src[one], rcv[other], phase
+            )
     solved[pairs] = True
 
 
@@ -523,11 +556,14 @@ def _trace_head_waves(
         "tt": time, "branch": layers.rows[layer] + ~down, "p": 1.0 / v_n, "dxdp": np.inf,
         "spread": np.nan, "trans": np.nan, "complex": complex(np.nan, 0.0),
     }
-    if any(columns[name] is not None
-           for name in ("tstar", "cosines", "curvatures", "directions", "rays")):
+    if any(columns[name] is not None for name in (
+        "tstar", "cosines", "curvatures", "directions", "rays", "sensitivities"
+    )):
         start, end = src[pairs // len(rcv)], rcv[pairs % len(rcv)]
         z = np.where(down, layers.tops[layer], layers.bottoms[layer])
-        rows = _layers_between(layers, [start[:, 2], z, end[:, 2]])
+        rows = _layers_between(
+            layers, [start[:, 2], layers.tops[layer], layers.bottoms[layer], end[:, 2]]
+        )
         tops, bottoms = layers.tops[rows], layers.bottoms[rows]
         legs = [_thickness(tops, bottoms, z, point[:, 2]) for point in (start, end)]
         h = legs[0] + legs[1]
@@ -547,7 +583,7 @@ def _trace_head_waves(
         slope = np.where(crossed, v / root, 0.0)
         glide = np.maximum(X - _sum(h * slope), 0.0)
         quality = layers.quality[key]
-        v_ends = np.array([_end_velocities(leg, layers.v[key][rows], down) for leg in legs])
+        v_ends = np.array([layers.v[key][rows][_end_layers(leg, down)] for leg in legs])
         values["tstar"] = (
             _sum(np.where(crossed, h * v_n / (v * root * quality[rows, None]), 0.0))
             + glide / (v_n * quality[layer])
@@ -555,12 +591,20 @@ def _trace_head_waves(
         values["cosines"] = (np.sqrt((v_n - v_ends) * (v_n + v_ends)) / v_n).T
         values["curvatures"] = np.array([np.zeros(v_ends.shape), v_ends / (v_n * X)]).T
         values["directions"] = np.where([down, ~down], 1.0, -1.0).T
+        if columns["sensitivities"] is not None:
+            _store_sensitivities(
+                columns["sensitivities"], pairs, start, end, X, [start[:, 2], z, end[:, 2]],
+                legs, [key, key], [down, ~down], layers, rows, v_n / root, slope, 1.0 / v_n,
+                np.full(len(pairs), np.inf), (layer, glide),
+            )
         if columns["rays"] is not None:
             _store_paths(pairs, start, end, X, [
                 _leg_points(tops, bottoms, legs[0], legs[0] * slope, start[:, 2], z, down),
                 [glide[None], z[None], np.ones((1, len(pairs)), dtype=bool)],
                 _leg_points(tops, bottoms, legs[1], legs[1] * slope, z, end[:, 2], ~down),
             ], columns["rays"])
+    if columns["diagnostics"] is not None:
+        _store_diagnostics(columns["diagnostics"], pairs, "head_wave", 1.0 / v_n, 1.0 / v_n)
     _store(columns, pairs, values)
 
 
@@ -646,6 +690,129 @@ def _coefficients(
             material[0 if outgoing == "P" else 1, beyond], material[2, beyond], q=q, vmax=vmax,
         )
     return values
+
+
+# =======================================================================
+#  Diagnostics and sensitivities
+# =======================================================================
+
+def _store_diagnostics(
+    column: list, pairs: np.ndarray, method: str, p_initial: np.ndarray, p: np.ndarray,
+    iterations=0, q_initial=np.inf, q=np.inf, residual=0.0, conditioning=0.0, margin=0.0,
+) -> None:
+    """Write one record per pair; the defaults are those of a ray without iterations."""
+    values = np.broadcast_arrays(
+        pairs, iterations, q_initial, q, p_initial, p, residual, np.abs(residual), conditioning,
+        margin,
+    )
+    for pair, *numbers in zip(*(value.tolist() for value in values)):
+        column[pair] = SolveDiagnostics(True, method, *numbers)
+
+
+def _store_sensitivities(
+    column: list, pairs: np.ndarray, start: np.ndarray, end: np.ndarray, X: np.ndarray,
+    depths: list, legs: list, keys: list, down: list, layers: _Layers, rows: slice,
+    secant: np.ndarray, tangent: np.ndarray, p: np.ndarray, dXdp: np.ndarray,
+    glide: tuple | None = None,
+) -> None:
+    """Write one record per pair, with the formulas of ``compute_ray_sensitivity``.
+
+    *depths*, *legs*, *keys* and *down* are those of the legs in
+    :func:`_trace_block`.  *secant* and *tangent* belong to the angle between
+    the ray and the vertical, with one row for each layer of *rows* and each
+    of the different *keys*.  A head wave gives in *glide* the layer that
+    carries it and the length of its path there.  Its *p* depends only on the
+    velocity of this layer, so its *dXdp* is infinite.
+
+    The arrays of the records are views of arrays with the values of all pairs.
+    """
+    n = len(pairs)
+    everyone = np.arange(n)
+    families = list(dict.fromkeys(keys))
+    v = np.array([layers.v[key][rows] for key in families])[:, :, None]
+    secant, tangent = (x.reshape(len(families), -1, n) for x in (secant, tangent))
+    # Derivatives with respect to the thickness of a layer, and to its velocity for each
+    # metre of thickness
+    dtime_dh, dp_dh = 1.0 / (v * secant), -tangent / dXdp
+    dtime_dv, dp_dv = -secant / (v * v), -p * (secant * secant * secant) / dXdp
+
+    # Thickness of the legs in each layer, their moment about the depth of the layer, and
+    # the numbers of legs that an interface at its top and at its bottom changes
+    h, moment, at_top, at_bottom = np.zeros((4, *secant.shape))
+    for leg, key, z_a, z_b in zip(legs, keys, depths, depths[1:]):
+        k = families.index(key)
+        upper = np.maximum(np.minimum(z_a, z_b), layers.tops[rows, None])
+        lower = np.minimum(np.maximum(z_a, z_b), layers.bottoms[rows, None])
+        h[k] += leg
+        moment[k] += leg * (0.5 * (upper + lower) - layers.depths[rows, None])
+        at_top[k] += leg > 0.0
+        at_bottom[k] += leg > 0.0
+    # The ends of the path move with the source and the receiver, not with an interface.
+    source = families.index(keys[0]), _end_layers(legs[0], down[0]), everyone
+    receiver = families.index(keys[-1]), _end_layers(legs[-1], ~down[-1]), everyone
+    at_top[source] -= down[0]
+    at_bottom[source] -= ~down[0]
+    at_top[receiver] -= ~down[-1]
+    at_bottom[receiver] -= down[-1]
+
+    crossed = h > 0.0
+    velocities = np.array([h * dtime_dv, h * dp_dv, moment * dtime_dv, moment * dp_dv])
+    # A deeper interface makes the legs above it longer and those below it shorter.
+    layer_rows = layers.rows[rows]
+    interface_rows = np.arange(layer_rows[0], layer_rows[-1] + 2)
+    moved = np.zeros((len(interface_rows), n), dtype=bool)
+    interfaces = np.zeros((2, *moved.shape))
+    tops = layer_rows - layer_rows[0]
+    for row, number, sign in ((tops, at_top, -1.0), (tops + 1, at_bottom, 1.0)):
+        moved[row] |= number.any(axis=0)
+        interfaces[:, row] += sign * np.sum([number * dtime_dh, number * dp_dh], axis=1)
+
+    if glide is not None:
+        layer, length = glide
+        lever = depths[1] - layers.depths[layer]
+        crossed[0, layer - rows.start, everyone] = True
+        velocities[:, 0, layer - rows.start, everyone] = -p * p * np.array(
+            [length, np.ones(n), lever * length, lever]
+        )
+        # The row of the interface is that of this layer, also where the model repeats a depth.
+        neighbour = layers.rows[np.where(down[0], layer - 1, layer + 1)]
+        old = neighbour + down[0] - layer_rows[0]
+        new = layers.rows[layer] + ~down[0] - layer_rows[0]
+        moved[old, everyone] = False
+        moved[new, everyone] = True
+        interfaces[:, new, everyone] = interfaces[:, old, everyone]
+
+    # A deeper endpoint makes its leg shorter if the ray is below it.
+    ux, uy = (end[:, :2] - start[:, :2]).T / X
+    signs = np.where([down[0], ~down[-1]], -1.0, 1.0)
+    time_s, time_r = signs * np.array([dtime_dh[source], dtime_dh[receiver]])
+    p_s, p_r = signs * np.array([dp_dh[source], dp_dh[receiver]])
+    endpoints = np.array([
+        [-p * ux, -p * uy, time_s], [p * ux, p * uy, time_r],
+        [-ux / dXdp, -uy / dXdp, p_s], [ux / dXdp, uy / dXdp, p_r],
+    ])
+
+    parts = {
+        key: _by_ray(crossed[k], layer_rows, velocities[:, k]) for k, key in enumerate(families)
+    }
+    nothing = repeat((np.empty(0, dtype=np.int64), *np.empty((4, 0))))
+    for pair, vp, vs, interface, gradients, *scalars in zip(
+        pairs.tolist(), parts.get("Vp", nothing), parts.get("Vs", nothing),
+        _by_ray(moved, interface_rows, interfaces), np.moveaxis(endpoints, -1, 0).copy(),
+        p.tolist(), dXdp.tolist(),
+    ):
+        column[pair] = RaySensitivity(  # in the order of its fields
+            *vp[:3], *vs[:3], *interface, *gradients, *scalars, True, None, *vp[3:], *vs[3:]
+        )
+
+
+def _by_ray(chosen: np.ndarray, rows: np.ndarray, values: np.ndarray):
+    """Yield for each ray the *rows* that are *chosen* for it, and its *values* there."""
+    ray, entry = np.nonzero(chosen.T)
+    rows, values = rows[entry], values[:, entry, ray]
+    stops = np.cumsum(np.count_nonzero(chosen, axis=0)).tolist()
+    for a, b in zip([0, *stops], stops):
+        yield rows[a:b], *values[:, a:b]
 
 
 # =======================================================================

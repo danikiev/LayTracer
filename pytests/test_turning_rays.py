@@ -532,7 +532,8 @@ def test_all_rays_without_gradients():
     single = _trace([0.0, 0.0, 10.0], [1800.0, 0.0, 0.0], model)
     assert len(result.travel_times) == 1
     for name in ("travel_times", "ray_parameters", "spreading", "complex_coefficient_product"):
-        np.testing.assert_array_equal(getattr(result, name), getattr(single, name))
+        # The batch solver traces the single ray.
+        np.testing.assert_allclose(getattr(result, name), getattr(single, name), rtol=1e-12)
     assert result.kmah_indices[0] == 0 and result.turning_layers[0] == -1
     assert result.diagnostics[0].branch_edge_distance == np.inf
 

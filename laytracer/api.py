@@ -34,7 +34,7 @@ from .model import (
 from .sensitivity import (
     RaySensitivity,
     _empty_sensitivity,
-    _sensitivity_with_dip,
+    _sensitivities_with_dip,
     compute_head_wave_sensitivity,
     compute_ray_sensitivity,
     compute_turning_ray_sensitivity,
@@ -418,6 +418,8 @@ def _scatter_tile(out: dict, columns: dict, tile: tuple, n_rcv: int) -> None:
 def _deep_sizeof(obj) -> int:
     """Approximate in-memory bytes of a result object and the objects it owns."""
     size = sys.getsizeof(obj)
+    if isinstance(obj, np.ndarray) and obj.base is not None:
+        return size + obj.nbytes  # getsizeof() leaves out the values of a view
     if isinstance(obj, dict):
         return size + sum(_deep_sizeof(value) for value in obj.values())
     if isinstance(obj, (list, tuple)):
@@ -1982,10 +1984,9 @@ def _in_user_frame(
 
     *sources*, *receivers* and *velocity_df* are the inputs of the user.
     The sensitivity records get the derivatives with respect to the angles
-    of *dip*, also for a dip of zero (see :func:`_sensitivity_with_dip`).
+    of *dip*, also for a dip of zero (see :func:`_sensitivities_with_dip`).
     """
     model = None
-    n_rcv = len(receivers)
     for result in traced.values() if isinstance(traced, dict) else (traced,):
         result.dip = dip
         if dip.angle != 0.0 and result.rays is not None:
@@ -1994,12 +1995,9 @@ def _in_user_frame(
             ]
         if result.sensitivities is not None:
             model = model or ModelArrays.from_dataframe(velocity_df)
-            result.sensitivities = [
-                None if record is None else _sensitivity_with_dip(
-                    record, dip, sources[k // n_rcv], receivers[k % n_rcv], model
-                )
-                for k, record in enumerate(result.sensitivities)
-            ]
+            result.sensitivities = _sensitivities_with_dip(
+                result.sensitivities, dip, sources, receivers, model
+            )
     return traced
 
 
@@ -2072,7 +2070,9 @@ def trace_rays(
     sequential_limit : int or None
         Number of rays up to which the call runs in this process, without
         parallel workers. *None*, the default, means 1,000,000 rays if the
-        batch solver can trace the call, and 10,000 rays if not (see Notes).
+        batch solver can trace the call, and 10,000 rays if not. A call of
+        the batch solver with ``diagnostics`` or ``sensitivities`` then never
+        uses workers (see Notes).
     rays_per_chunk : int or None
         Maximum number of rays per task above ``sequential_limit``. It
         bounds the memory a task holds while it runs, not the size of the
@@ -2270,15 +2270,22 @@ def trace_rays(
     the origin of the dip.
 
     A batch solver traces many rays in one calculation (see
-    :ref:`batch-solver`). It can trace a call unless the call requests
-    ``diagnostics`` or ``sensitivities``, has an itinerary with a head wave,
-    or uses a velocity with a gradient. A few rays of such a call, for
-    example vertical ones, are traced one by one, like all rays of the other
-    calls. For the travel times of direct waves in 10 layers, the batch
-    solver needs about 0.5 microseconds per ray and the other way about 150.
-    The fixed cost of a call is about 0.3 ms, so one call with all sources
-    and receivers is much faster than one call for each pair. The results of
-    the two ways agree within rounding, but not always to the last digit.
+    :ref:`batch-solver`). It can trace a call unless the call has an
+    itinerary with a head wave, or uses a velocity with a gradient. A few
+    rays of such a call, for example vertical ones, are traced one by one,
+    like all rays of the other calls. For the travel times of direct waves in
+    10 layers, the batch solver needs about 0.5 microseconds per ray and the
+    other way about 150; with ``sensitivities``, they need about 7 and 350.
+    The fixed cost of a call is about 0.3 ms, or 0.6 ms with
+    ``sensitivities``, so one call with all sources and receivers is much
+    faster than one call for each pair. The results of the two ways agree
+    within rounding, but not always to the last digit.
+
+    ``diagnostics`` and ``sensitivities`` are lists with one Python object
+    per ray. A worker needs longer to return these objects than the batch
+    solver to calculate them. With ``sequential_limit=None``, such a call of
+    the batch solver therefore uses no workers. Above 10,000 rays, this
+    process traces the tiles described below one after the other.
 
     Above ``sequential_limit`` the source-receiver matrix is split into
     tiles of at most ``rays_per_chunk`` rays. This division does not change
@@ -2481,6 +2488,9 @@ def trace_rays(
     if sequential_limit is None:
         batch = all(can_trace(phase, common_kw) for phase in source_phases)
         sequential_limit = _SEQUENTIAL_LIMIT_BATCH if batch else _SEQUENTIAL_LIMIT
+        if batch and (need_diagnostics or need_sensitivities):
+            # A worker needs longer to return a record than this process to calculate it.
+            n_jobs, sequential_limit = 1, _SEQUENTIAL_LIMIT
     if n_rays <= sequential_limit:
         return _finish(_trace_batch(None, sources, receivers, common_kw)[1])
 

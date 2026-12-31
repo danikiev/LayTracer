@@ -828,6 +828,13 @@ def test_warns_when_output_exceeds_available_memory(monkeypatch):
         )
 
 
+def test_size_of_a_view_includes_its_values():
+    """The arrays of the records of the batch solver are views."""
+    values = np.arange(1000.0)
+    assert laytracer.api._deep_sizeof(values[:500]) >= 4000
+    assert laytracer.api._deep_sizeof(values) >= 8000
+
+
 def test_verbose_reports_task_plan_and_progress(capsys):
     """Verbose tracing prints the task plan and reaches 100 percent."""
     df = _simple_model()

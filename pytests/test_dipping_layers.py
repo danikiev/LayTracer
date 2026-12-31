@@ -527,7 +527,7 @@ def _assert_derivatives(model, dip, source, receiver, plan=(), phase="P"):
             minus = _one_ray(*change(-step), plan, phase)
             differences[:, j] = [(plus[i] - minus[i]) / (2.0 * step) for i in range(2)]
         for kind, values, expected in zip(("time", "parameter"), differences, analytic):
-            scale = max(float(np.max(np.abs(expected))), 1e-15)
+            scale = float(np.max(np.abs(expected), initial=1e-15))
             np.testing.assert_allclose(
                 values, expected, rtol=1e-6, atol=1e-7 * scale,
                 err_msg=f"{family} derivatives of the {kind}",
@@ -598,6 +598,36 @@ def test_sensitivities_in_gradient_layers_below_a_first_depth_that_is_not_zero()
     record = _assert_derivatives(model, dip, [0.0, 0.0, 10.0], [600.0, -400.0, 1300.0])
     assert 0 in record.vp_layer_indices.tolist()
     assert record.interface_indices.tolist() == [1, 2]
+
+
+def test_sensitivities_of_many_pairs_are_those_of_single_calls():
+    """One receiver lies below the reflector, so three of the records are not valid."""
+    model = _layers([0.0, 400.0, 900.0], [2000.0, 3000.0, 3600.0])
+    dip = laytracer.LayerDip(15.0, -60.0, (0.0, 100.0))
+    sources = np.array([[0.0, 0.0, 20.0], [300.0, -200.0, 90.0], [-100.0, 50.0, 0.0]])
+    receivers = np.array([[-500.0, 700.0, 0.0], [100.0, 0.0, 800.0], [600.0, 400.0, 30.0],
+                          [900.0, -500.0, 0.0]])
+    result = laytracer.trace_rays(
+        sources, receivers, model, dip=dip, verbose=False, n_jobs=1, tol=1e-12,
+        itinerary=laytracer.RayItinerary("P", [laytracer.Interaction(400.0, "reflect", "SV")]),
+        requested=["travel_times", "sensitivities"],
+    )
+    assert [record.valid for record in result.sensitivities] == 3 * [True, False, True, True]
+    for k, record in enumerate(result.sensitivities):
+        _, _, single = _one_ray(model, dip, sources[k // 4], receivers[k % 4],
+                                plan=[(1, "reflect", "SV")])
+        for name, value in vars(single).items():
+            if isinstance(value, (float, np.ndarray)):
+                np.testing.assert_allclose(getattr(record, name), value, rtol=1e-11, err_msg=name)
+            else:
+                assert getattr(record, name) == value
+
+
+def test_sensitivities_in_one_gradient_layer_without_interfaces():
+    model = pd.DataFrame({"Depth": [-50.0], "Vp": [2000.0], "Vs": [1100.0], "dVp_dz": [0.5]})
+    dip = laytracer.LayerDip(20.0, 30.0, (50.0, -40.0))
+    record = _assert_derivatives(model, dip, [0.0, 0.0, 800.0], [900.0, -300.0, 10.0])
+    assert record.interface_indices.size == 0
 
 
 @pytest.mark.parametrize("plan", [[(1, "reflect", "P")], [(1, "head", "P")]])

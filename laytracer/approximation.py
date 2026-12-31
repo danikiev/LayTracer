@@ -580,7 +580,7 @@ class TravelTimeApproximator:
         itinerary: RayItinerary | None = None,
         n_jobs: int = -1,
         backend: str = "loky",
-        sequential_limit: int = 5000,
+        sequential_limit: int | None = None,
         rays_per_chunk: int | None = None,
         tol: float = 1e-6,
         max_iter: int = 20,

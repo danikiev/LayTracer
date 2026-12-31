@@ -7,7 +7,7 @@ They do not select ray branches or differentiate changes in path topology.
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field, fields
 from typing import Sequence
 
 import numpy as np
@@ -186,19 +186,19 @@ def _layer_index(depth: float, boundaries: np.ndarray) -> int:
     return max(int(np.searchsorted(boundaries, depth, side="right")) - 1, 0)
 
 
-def _sensitivity_with_dip(
-    record: RaySensitivity,
+def _sensitivities_with_dip(
+    records: list[RaySensitivity | None],
     dip,
-    source: np.ndarray,
-    receiver: np.ndarray,
+    sources: np.ndarray,
+    receivers: np.ndarray,
     model: ModelArrays,
-) -> RaySensitivity:
-    r"""Return the record of a ray in dipping layers in the frame of the user.
+) -> list[RaySensitivity | None]:
+    r"""Return the records of the rays in dipping layers in the frame of the user.
 
-    *record* is that of the endpoints and the model in the frame of the
-    layers of *dip*, a :class:`~laytracer.LayerDip`; for a dip of zero, it
-    is already that of the frame of the user.  *source* and *receiver* are
-    the endpoints and *model* the model of the user.  With the rotation
+    *records* are those of the endpoints and the model in the frame of the
+    layers of *dip*, a :class:`~laytracer.LayerDip`; for a dip of zero, they
+    are already those of the frame of the user.  *sources* and *receivers*
+    are the endpoints and *model* the model of the user.  With the rotation
     :math:`R`, :math:`\zeta_k = D_k\cos\delta` and
     :math:`g'_k = g_k/\cos\delta`, the chain rule gives
 
@@ -224,29 +224,16 @@ def _sensitivity_with_dip(
     derivatives of :math:`R`.  The term with :math:`D_0` moves the velocity
     line of the first layer, whose top is not an interface.  The same forms
     give the derivatives of :math:`p`.  The angle derivatives are returned
-    per degree.  An invalid record is returned unchanged.
+    per degree.  Invalid records are returned unchanged.
     """
-    if not record.valid:
-        return record
+    records = list(records)
+    pairs = [k for k, record in enumerate(records) if record is not None and record.valid]
+    if not pairs:
+        return records
     dip_angle, azimuth = math.radians(dip.angle), math.radians(dip.azimuth)
     cos_dip, sin_dip = math.cos(dip_angle), math.sin(dip_angle)
     cos_azimuth, sin_azimuth = math.cos(azimuth), math.sin(azimuth)
     rotation = dip.rotation()
-    if dip.angle != 0.0:
-        record = replace(
-            record,
-            dtravel_time_dsource=rotation.T @ record.dtravel_time_dsource,
-            dtravel_time_dreceiver=rotation.T @ record.dtravel_time_dreceiver,
-            dray_parameter_dsource=rotation.T @ record.dray_parameter_dsource,
-            dray_parameter_dreceiver=rotation.T @ record.dray_parameter_dreceiver,
-            dtravel_time_dinterface_depths=record.dtravel_time_dinterface_depths * cos_dip,
-            dray_parameter_dinterface_depths=record.dray_parameter_dinterface_depths * cos_dip,
-            dtravel_time_dvp_gradient=record.dtravel_time_dvp_gradient / cos_dip,
-            dray_parameter_dvp_gradient=record.dray_parameter_dvp_gradient / cos_dip,
-            dtravel_time_dvs_gradient=record.dtravel_time_dvs_gradient / cos_dip,
-            dray_parameter_dvs_gradient=record.dray_parameter_dvs_gradient / cos_dip,
-        )
-
     rotation_ddip = np.array([
         [-sin_dip * cos_azimuth, -sin_dip * sin_azimuth, cos_dip],
         [0.0, 0.0, 0.0],
@@ -258,50 +245,58 @@ def _sensitivity_with_dip(
         [sin_dip * sin_azimuth, -sin_dip * cos_azimuth, 0.0],
     ])
     origin = np.array([dip.origin[0], dip.origin[1], 0.0])
-    arms = [
-        [rotation.T @ change @ (np.asarray(point, dtype=np.float64) - origin)
-         for point in (source, receiver)]
-        for change in (rotation_ddip, rotation_dazimuth)
-    ]
     per_degree = math.pi / 180.0
 
-    def _angle_derivatives(prefix: str) -> tuple[float, float]:
-        d_source = getattr(record, f"{prefix}_dsource")
-        d_receiver = getattr(record, f"{prefix}_dreceiver")
-        model_term = -float(np.dot(
-            model.depths[record.interface_indices],
-            getattr(record, f"{prefix}_dinterface_depths"),
-        ))
-        for name, indices, gradients in (
-            ("vp", record.vp_layer_indices, model.gp),
-            ("vs", record.vs_layer_indices, model.gs),
-        ):
-            if gradients is None or indices.size == 0:
-                continue
-            layer_gradients = gradients[indices]
-            model_term += float(np.dot(
-                layer_gradients, getattr(record, f"{prefix}_d{name}_gradient")
-            ))
-            first = indices == 0
-            model_term += float(model.depths[0]) * float(np.dot(
-                layer_gradients[first], getattr(record, f"{prefix}_d{name}")[first]
-            ))
-        d_dip = (
-            float(d_source @ arms[0][0] + d_receiver @ arms[0][1])
-            + math.tan(dip_angle) * model_term
+    # The values of all valid records, by the names of the fields
+    n = len(pairs)
+    columns = {
+        name: [getattr(records[k], name) for k in pairs]
+        for name in (item.name for item in fields(RaySensitivity))
+    }
+    # For the arrays of each kind: the layer or interface of each value, its ray, and
+    # where the values of each ray start and stop
+    kinds = {}
+    for name in ("interface", "vp_layer", "vs_layer"):
+        indices = columns[f"{name}_indices"]
+        sizes = [index.size for index in indices]
+        kinds[name] = (
+            np.concatenate(indices), np.repeat(np.arange(n), sizes),
+            np.cumsum([0, *sizes]).tolist(),
         )
-        d_azimuth = float(d_source @ arms[1][0] + d_receiver @ arms[1][1])
-        return d_dip * per_degree, d_azimuth * per_degree
 
-    time_ddip, time_dazimuth = _angle_derivatives("dtravel_time")
-    parameter_ddip, parameter_dazimuth = _angle_derivatives("dray_parameter")
-    return replace(
-        record,
-        dtravel_time_ddip=time_ddip,
-        dtravel_time_dazimuth=time_dazimuth,
-        dray_parameter_ddip=parameter_ddip,
-        dray_parameter_dazimuth=parameter_dazimuth,
-    )
+    def scaled(name, kind, factor):
+        """Multiply a field with arrays of the *kind*, and return the values of all rays."""
+        values = np.concatenate(columns[name]) * factor
+        stops = kinds[kind][2]
+        columns[name] = [values[a:b] for a, b in zip(stops, stops[1:])]
+        return values
+
+    i, j = np.divmod(pairs, len(receivers))
+    for quantity in ("dtravel_time", "dray_parameter"):
+        rows, ray, _ = kinds["interface"]
+        values = scaled(f"{quantity}_dinterface_depths", "interface", cos_dip)
+        model_term = -np.bincount(ray, model.depths[rows] * values, n)
+        for name, gradients in (("vp", model.gp), ("vs", model.gs)):
+            values = scaled(f"{quantity}_d{name}_gradient", f"{name}_layer", 1.0 / cos_dip)
+            if gradients is not None:
+                layer, ray, _ = kinds[f"{name}_layer"]
+                top = np.where(layer == 0, model.depths[0], 0.0)
+                values = values + top * np.concatenate(columns[f"{quantity}_d{name}"])
+                model_term = model_term + np.bincount(ray, gradients[layer] * values, n)
+        d_dip, d_azimuth = math.tan(dip_angle) * model_term, np.zeros(n)
+        for end, points in (("source", sources[i]), ("receiver", receivers[j])):
+            values = np.array(columns[f"{quantity}_d{end}"])
+            if dip.angle != 0.0:
+                values = columns[f"{quantity}_d{end}"] = values @ rotation
+            arms = points - origin
+            d_dip += np.sum(values * (arms @ rotation_ddip.T @ rotation), axis=1)
+            d_azimuth += np.sum(values * (arms @ rotation_dazimuth.T @ rotation), axis=1)
+        columns[f"{quantity}_ddip"] = (d_dip * per_degree).tolist()
+        columns[f"{quantity}_dazimuth"] = (d_azimuth * per_degree).tolist()
+
+    for k, values in zip(pairs, zip(*columns.values())):
+        records[k] = RaySensitivity(*values)
+    return records
 
 
 def compile_path_legs(

@@ -425,6 +425,16 @@ the source and one for the receiver (see `Head waves and first arrivals`_).
 The batch solver computes these terms once for each endpoint and interface,
 and keeps the earliest wave of each pair.
 
+The derivatives of `Fixed-topology analytic sensitivities`_ need no further
+solution.  They are products of :math:`h_{kj}` with functions of :math:`v_k`,
+:math:`p_j`, :math:`\partial X/\partial p` and the cosine of the ray in the
+layer.  A deeper interface makes a leg longer above it and shorter below it, so
+each leg adds the difference of two rows to the derivatives with respect to its
+depth.  For the diagnostics, the solver keeps the initial estimate, the number
+of iterations and the final residual of each column.  Each ray then gets its
+own records with these values, and the creation of the records takes most of
+the time.
+
 The result of a pair does not depend on the pairs that are solved with it, not
 even in the last digit.  A column that meets the tolerance keeps its
 :math:`q_j` while the others iterate, and the sums always add the rows in the
@@ -434,7 +444,6 @@ tiles and every number of workers.
 The batch solver covers layers of constant velocity, also fluid and dipping
 ones.  LayTracer traces ray by ray
 
-- calls that request ``diagnostics`` or ``sensitivities``;
 - itineraries with a head wave;
 - paths with a velocity gradient;
 - special pairs of the other calls: vertical rays, both endpoints at one point,
@@ -442,7 +451,8 @@ ones.  LayTracer traces ray by ray
   and head waves from an endpoint on their interface.
 
 Both ways use the same equations.  Their results agree within rounding, with
-relative differences below about :math:`10^{-12}`.
+relative differences below about :math:`10^{-12}`, or :math:`10^{-11}` for the
+derivative of :math:`p` with respect to the dip, where large terms cancel.
 
 ----
 
