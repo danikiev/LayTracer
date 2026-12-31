@@ -578,97 +578,58 @@ linearization holds only for small perturbations, can be identified with the
 
 ----
 
-Topology-safe traveltime approximation
-======================================
+.. _nearby-endpoints:
 
-The endpoint derivatives can replace repeated exact tracing in a dense local
-source-receiver table.  For an exact anchor ray joining
-:math:`\mathbf{s}_a` and :math:`\mathbf{r}_a`, LayTracer evaluates
+Traveltimes at nearby endpoints
+===============================
+
+The endpoint derivatives of one ray also predict the traveltime of the same
+arrival between nearby endpoints.  For a ray from :math:`\mathbf{s}_0` to
+:math:`\mathbf{r}_0` with the traveltime :math:`T_0`, the first-order
+expansion is
 
 .. math::
-   T(\mathbf{s},\mathbf{r}) \approx T_a
-   + \nabla_{\mathbf{s}}T_a\mathbin{\cdot}
-     (\mathbf{s}-\mathbf{s}_a)
-   + \nabla_{\mathbf{r}}T_a\mathbin{\cdot}
-     (\mathbf{r}-\mathbf{r}_a).
+   T(\mathbf{s},\mathbf{r}) \approx T_0
+   + \nabla_{\mathbf{s}}T_0\mathbin{\cdot}
+     (\mathbf{s}-\mathbf{s}_0)
+   + \nabla_{\mathbf{r}}T_0\mathbin{\cdot}
+     (\mathbf{r}-\mathbf{r}_0).
 
-This is the default first-order interpolation of one selected arrival, not a
-new ray solve.  The velocity model and any explicit
-:class:`~laytracer.RayItinerary` are fixed for the lifetime of a
-:class:`~laytracer.TravelTimeApproximator`. Changing either requires refitting.
-The approximator does not accept a model with velocity gradients.
+:func:`~laytracer.linearized_ray_change` evaluates these terms, together with
+those of the velocities and the interface depths.
 
-Second-order endpoint prediction is available with ``predict(order=2)``.  Let
-:math:`R` be the anchor's horizontal offset, :math:`p` its physical ray
-parameter, :math:`X_p=\partial X/\partial p`, and :math:`p'` the directional
-change in ray parameter obtained from the endpoint derivatives.  Let
+The second order needs no other ray.  Let :math:`R` be the horizontal offset
+of the ray, :math:`p` its physical ray parameter,
+:math:`X_p=\partial X/\partial p`, and :math:`p'` the directional change in
+ray parameter obtained from the endpoint derivatives.  Let
 :math:`\delta\mathbf{x}` be the horizontal part of the relative endpoint
-displacement :math:`(\mathbf{r}-\mathbf{r}_a) - (\mathbf{s}-\mathbf{s}_a)`,
-and :math:`\delta\mathbf{x}_\perp` its component perpendicular to the anchor
-azimuth.  The directional curvature is
+displacement :math:`(\mathbf{r}-\mathbf{r}_0) - (\mathbf{s}-\mathbf{s}_0)`,
+and :math:`\delta\mathbf{x}_\perp` its component perpendicular to the azimuth
+of the ray.  The directional curvature is
 
 .. math::
    T'' = X_p(p')^2
-   + \frac{p}{R}\|\delta\mathbf{x}_\perp\|^2.
+   + \frac{p}{R}\|\delta\mathbf{x}_\perp\|^2,
 
-The zero-offset limit replaces the second term by
-:math:`\|\delta\mathbf{x}\|^2/X_p`.  LayTracer adds :math:`T''/2` to the
-linear prediction.  Direct endpoints in the same physical layer use the exact
-homogeneous straight-path traveltime instead, including the horizontal limit.
-Coincident endpoints have no derivatives, so an anchor pair of this kind
-predicts nothing.  Second order remains a local, fixed-topology
-approximation; it does not make extrapolation across a layer boundary or ray
-branch valid.
+and :math:`T''/2` is added to the linear prediction.  At zero offset,
+:math:`T''=\|\delta\mathbf{x}\|^2/X_p`.  If the endpoints move horizontally
+along the azimuth of the ray and change the offset by :math:`\Delta X`, then
+:math:`p'=\Delta X/X_p` and :math:`T''=(\Delta X)^2/X_p`.  The traveltime curve
+:math:`T(X)` thus has the slope :math:`p` and the curvature :math:`1/X_p`.
 
-Anchor coverage
----------------
+This form of :math:`T''` needs a finite :math:`X_p`.  It holds for endpoints in
+layers of constant velocity.  In a layer with a velocity gradient, it holds
+only for horizontal displacements, because a vertical one adds a term with the
+gradient.  In parallel dipping layers, :math:`R` and
+:math:`\delta\mathbf{x}` are those of the frame of the layers.
 
-:func:`~laytracer.select_anchors` uses deterministic farthest-point coverage
-of an arbitrary three-dimensional point cloud.  It starts from the
-lexicographically smallest point in each group and adds the farthest point
-until every target lies within the requested Euclidean distance of an anchor.
-During approximator fitting, source and receiver anchors are initially
-selected independently within their physical endpoint layers.  The sets are
-then refined until every reachable fitting pair has a topology-compatible
-anchor pair inside both distance limits.  A limit of ``None`` keeps every
-supplied endpoint of that type as an exact anchor.
-
-The final Cartesian product of source and receiver anchors is traced once with
-sensitivities and diagnostics.  When one endpoint type is retained exactly,
-coverage is refined independently for each exact endpoint and topology; this
-avoids repeatedly scanning the full anchor-pair product.  For each prediction,
-candidate anchor pairs are ranked using the source and receiver distances
-normalized by their respective limits.  The nearest compatible valid
-sensitivity supplies the first- or second-order prediction above.
-
-Topology and validity
----------------------
-
-Compatibility is defined by the ordered physical path legs.  Each leg records
-its model-layer index, phase, and vertical direction.  Consequently, the
-approximator does not use an anchor that would move an endpoint across an
-interface, reverse the vertical direction of a direct ray, change a prescribed
-itinerary, or switch phase sequence.
-
-Unsupported predictions are not silently retraced.  They are returned as
-``NaN`` with a validity mask and one of four reason codes:
-
-- ``unreachable_topology``: the requested fixed itinerary cannot connect the endpoints;
-- ``no_topology_match``: no fitted anchor ray represents the requested branch;
-- ``outside_anchor_distance``: compatible anchors exist but are beyond a distance limit;
-- ``invalid_anchor_sensitivity``: compatible nearby anchor rays have unusable derivatives.
-
-Anchor distance controls locality but is not an intrinsic error estimate.
-Approximation error depends on model contrasts, geometry, and distance from
-the anchor, and can be largest near rapidly varying configurations such as
-very short source-receiver offsets.  The second-order mode reduces this local
-curvature error but does not provide an error bound. Applications should select
-distance limits using representative validation retraces. LayTracer
-deliberately does not perform those retraces, adapt anchors to an error
-tolerance, or fall back to exact tracing automatically. The visual
-accuracy--cost experiments in
-:ref:`sphx_glr_examples_12_visualizing_sensitivities.py` illustrate this
-validation workflow.
+Both orders are local and describe one ray topology.  They do not hold beyond
+an interface or for another branch.  Their errors are largest where the ray
+changes quickly, for example at short offsets or where it passes a thin part
+of a layer at a large angle.  For the exact traveltimes of many pairs, call
+:func:`~laytracer.trace_rays` with all sources and receivers (see
+:ref:`batch-solver`).  :ref:`sphx_glr_examples_12_visualizing_sensitivities.py`
+compares both orders with exact traveltimes.
 
 ----
 
@@ -1605,9 +1566,6 @@ Restrictions
   a ray with more than one turning point (see `Channels`_).
 - A wave along an interface where the velocity on the side with
   :math:`v_i` increases away from the interface raises a ``ValueError``.
-- :meth:`~laytracer.TravelTimeApproximator.fit` raises a ``ValueError`` for
-  a model with gradients, because which ray arrives first depends on the
-  offset, not only on the layers of the endpoints.
 
 :ref:`sphx_glr_examples_06_gradient_layers.py` compares a layer with a
 gradient and the same layer split into thin layers of constant velocity.
@@ -1859,8 +1817,7 @@ Restrictions
 - As for horizontal layers, the model continues above the ground.  Where an
   interface crops out between the endpoints, a path can leave the ground;
   LayTracer does not check this.
-- :func:`~laytracer.trace_all_direct_rays` and
-  :class:`~laytracer.TravelTimeApproximator` do not take ``dip``.
+- :func:`~laytracer.trace_all_direct_rays` does not take ``dip``.
 - :func:`~laytracer.plot.ray_explorer` draws results with a dip only when
   the source and the receivers lie in the vertical plane along the dip
   direction.  Only there does each ray stay in the drawn section.

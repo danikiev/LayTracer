@@ -331,3 +331,113 @@ def test_first_row_of_the_model_is_no_interface():
     ).sensitivities[0]
     assert record.interface_indices.size == 0
     assert record.dtravel_time_dvp[0] == pytest.approx(-np.hypot(600.0, 700.0) / 2000.0**2)
+
+
+def test_linearized_ray_change_matches_manual_sparse_products():
+    """The public helper applies all sparse derivative families correctly."""
+    model = pd.DataFrame({
+        "Depth": [0.0, 700.0, 1400.0],
+        "Vp": [2600.0, 3400.0, 4300.0],
+        "Vs": [1450.0, 1950.0, 2500.0],
+    })
+    source = np.array([0.0, 0.0, 100.0])
+    receiver = np.array([1800.0, 0.0, 100.0])
+    itinerary = laytracer.RayItinerary(
+        "P", [laytracer.Interaction(1400.0, "reflect", "SV")]
+    )
+    traced = laytracer.trace_rays(
+        source,
+        receiver,
+        model,
+        itinerary=itinerary,
+        requested={"travel_times", "sensitivities"},
+        n_jobs=1,
+        verbose=False,
+    )
+    sensitivity = traced.sensitivities[0]
+    delta_vp = np.array([10.0, -20.0, 0.0])
+    delta_vs = np.array([-5.0, 15.0, 0.0])
+    delta_depth = np.array([0.0, 3.0, -4.0])
+    delta_source = np.array([2.0, 0.0, -1.0])
+    delta_receiver = np.array([-3.0, 0.0, 2.0])
+
+    predicted = laytracer.linearized_ray_change(
+        sensitivity,
+        delta_vp=delta_vp,
+        delta_vs=delta_vs,
+        delta_interface_depths=delta_depth,
+        delta_source=delta_source,
+        delta_receiver=delta_receiver,
+    )
+    expected_time = (
+        np.dot(sensitivity.dtravel_time_dvp, delta_vp[sensitivity.vp_layer_indices])
+        + np.dot(sensitivity.dtravel_time_dvs, delta_vs[sensitivity.vs_layer_indices])
+        + np.dot(
+            sensitivity.dtravel_time_dinterface_depths,
+            delta_depth[sensitivity.interface_indices],
+        )
+        + np.dot(sensitivity.dtravel_time_dsource, delta_source)
+        + np.dot(sensitivity.dtravel_time_dreceiver, delta_receiver)
+    )
+    expected_parameter = (
+        np.dot(sensitivity.dray_parameter_dvp, delta_vp[sensitivity.vp_layer_indices])
+        + np.dot(sensitivity.dray_parameter_dvs, delta_vs[sensitivity.vs_layer_indices])
+        + np.dot(
+            sensitivity.dray_parameter_dinterface_depths,
+            delta_depth[sensitivity.interface_indices],
+        )
+        + np.dot(sensitivity.dray_parameter_dsource, delta_source)
+        + np.dot(sensitivity.dray_parameter_dreceiver, delta_receiver)
+    )
+    assert predicted.delta_travel_time == pytest.approx(expected_time)
+    assert predicted.delta_ray_parameter == pytest.approx(expected_parameter)
+
+    with pytest.raises(ValueError, match="delta_vp"):
+        laytracer.linearized_ray_change(sensitivity, delta_vp=np.ones(1))
+    with pytest.raises(ValueError, match="finite"):
+        laytracer.linearized_ray_change(
+            sensitivity,
+            delta_vp=np.array([np.nan, 0.0, 0.0]),
+        )
+
+
+@pytest.mark.parametrize("receiver, gradient, itinerary", [
+    ([1600.0, -200.0, 300.0], 0.0,
+     laytracer.RayItinerary("P", [laytracer.Interaction(2200.0, "reflect", "SV")])),
+    ([300.0, 100.0, 1900.0], 0.0, None),
+    ([2300.0, -200.0, 200.0], 0.5, None),
+], ids=["reflection", "vertical_ray", "turning_ray"])
+def test_second_order_expansion_at_nearby_endpoints(receiver, gradient, itinerary):
+    """The second-order term of the methodology leaves a remainder of third order."""
+    model = pd.DataFrame({
+        "Depth": [0.0, 700.0, 1400.0, 2200.0],
+        "Vp": [2500.0, 3100.0, 3900.0, 4500.0],
+        "Vs": [1300.0, 1700.0, 2200.0, 2600.0],
+        "dVp_dz": 4 * [gradient],
+    })
+    source, receiver = np.array([300.0, 100.0, 200.0]), np.array(receiver)
+    ray = _trace(source, receiver, model, itinerary=itinerary,
+                 requested={"travel_times", "sensitivities"})
+    record = ray.sensitivities[0]
+    x_p, offset = record.doffset_dray_parameter, (receiver - source)[:2]
+    # In a layer with a gradient, the term covers horizontal displacements only.
+    dz = 0.0 if gradient else 1.0
+
+    errors = []
+    for scale in (2.0, 1.0):
+        d_source = scale * np.array([12.0, -6.0, 4.0 * dz])
+        d_receiver = scale * np.array([-4.0, 8.0, -2.0 * dz])
+        change = laytracer.linearized_ray_change(
+            record, delta_source=d_source, delta_receiver=d_receiver
+        )
+        dx = (d_receiver - d_source)[:2]
+        if offset.any():
+            across = dx - offset * (offset @ dx) / (offset @ offset)
+            second = (x_p * change.delta_ray_parameter**2
+                      + record.ray_parameter / np.hypot(*offset) * (across @ across))
+        else:
+            second = dx @ dx / x_p
+        exact = _trace(source + d_source, receiver + d_receiver, model, itinerary=itinerary,
+                       requested={"travel_times"}).travel_times[0]
+        errors.append(ray.travel_times[0] + change.delta_travel_time + 0.5 * second - exact)
+    assert errors[0] / errors[1] == pytest.approx(8.0, rel=0.05)

@@ -28,16 +28,8 @@ Multi-ray
    Interaction
    RayItinerary
    RaySensitivity
-
-Approximation
-~~~~~~~~~~~~~
-.. autosummary::
    linearized_ray_change
-   select_anchors
    LinearizedRayChange
-   AnchorSelection
-   TravelTimeApproximator
-   TravelTimePrediction
 
 Amplitude
 ~~~~~~~~~
@@ -79,15 +71,7 @@ from .amplitude import (
     normalize_rt_coefficient,
 )
 from .api import Interaction, RayItinerary, TraceResult, trace_all_direct_rays, trace_rays
-from .sensitivity import RaySensitivity
-from .approximation import (
-    AnchorSelection,
-    LinearizedRayChange,
-    TravelTimeApproximator,
-    TravelTimePrediction,
-    linearized_ray_change,
-    select_anchors,
-)
+from .sensitivity import LinearizedRayChange, RaySensitivity, linearized_ray_change
 from . import plot
 
 try:
@@ -125,15 +109,10 @@ __all__ = [
     "Interaction",
     "RayItinerary",
     "RaySensitivity",
+    "LinearizedRayChange",
     "trace_rays",
     "trace_all_direct_rays",
-    # approximation
-    "AnchorSelection",
-    "LinearizedRayChange",
-    "TravelTimeApproximator",
-    "TravelTimePrediction",
     "linearized_ray_change",
-    "select_anchors",
     # visualisation
     "plot",
 ]

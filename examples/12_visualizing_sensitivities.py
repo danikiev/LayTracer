@@ -20,9 +20,6 @@ the source and receiver coordinates.
 # reflects at 2500 m, and returns as SV.  Requesting ``sensitivities`` and
 # ``diagnostics`` is opt-in; the ordinary travel-time API is unchanged.
 
-import time
-
-from cmcrameri import cm
 import matplotlib.pyplot as plt
 from matplotlib.lines import Line2D
 import numpy as np
@@ -495,22 +492,27 @@ plt.show()
 # The analytic derivatives are local: the prediction is best for small changes
 # that preserve the endpoint layers, selected P-to-SV itinerary, and
 # propagating branch.  This first prediction experiment changes the model and
-# acquisition geometry together; the next one isolates a practical
-# traveltime-only use of the endpoint derivatives.
+# acquisition geometry together; the next one changes only the endpoints and
+# adds the second order.
 
 ###############################################################################
 # Predict travel times at nearby endpoints
 # ----------------------------------------
 #
-# Endpoint derivatives can replace many closely spaced ray solves with sparse
-# exact *anchor* rays.  For a nearby source and receiver, use the closest
-# anchor pair and the first-order prediction
+# The traced ray also predicts the travel times of this reflection between
+# other sources and receivers near its own.  To first order, its endpoint
+# derivatives give
 #
 # .. math::
 #
 #    T \approx T_0
 #      + \nabla_{\mathbf{s}}T\mathbin{\cdot}\Delta\mathbf{s}
 #      + \nabla_{\mathbf{r}}T\mathbin{\cdot}\Delta\mathbf{r}.
+#
+# The second order needs only :math:`X_p = \partial X/\partial p`, which the
+# sensitivity record also holds.  Here all endpoints move along the line of the
+# ray, so the term is :math:`(\Delta X)^2/(2X_p)`, where :math:`\Delta X` is the
+# change of the offset.  :ref:`nearby-endpoints` gives the general term.
 #
 # The example below contains 41 source positions and 161 receiver positions,
 # or 6601 source--receiver pairs.  The sources and receivers remain in the same
@@ -529,8 +531,18 @@ dense_receivers = np.column_stack([
     np.full_like(receiver_x, 200.0),
 ])
 
-# Full retracing is performed only to measure the prediction error in this
-# example.  A production approximation would calculate only the anchor rays.
+# One row per source and one column per receiver
+source_shift = source_x[:, np.newaxis] - source[0]
+receiver_shift = receiver_x - receiver[0]
+offset_change = receiver_shift - source_shift
+first_order = (
+    reference.travel_times[0]
+    + sensitivity.dtravel_time_dsource[0] * source_shift
+    + sensitivity.dtravel_time_dreceiver[0] * receiver_shift
+)
+second_order = first_order + 0.5 * offset_change**2 / sensitivity.doffset_dray_parameter
+
+# The exact times of all pairs only measure the error of the prediction.
 dense_exact = trace_ps_reflection(
     model,
     dense_sources,
@@ -538,77 +550,38 @@ dense_exact = trace_ps_reflection(
     {"travel_times"},
 )
 exact_times = dense_exact.travel_times.reshape(len(dense_sources), len(dense_receivers))
+time_range_ms = 1e3 * np.ptp(exact_times)
+errors_ms = {
+    "first order": 1e3 * np.abs(first_order - exact_times),
+    "second order": 1e3 * np.abs(second_order - exact_times),
+}
+rms_errors_ms = {order: np.sqrt(np.mean(error**2)) for order, error in errors_ms.items()}
 
-dense_itinerary = lt.RayItinerary(
-    source_phase="P",
-    interactions=[lt.Interaction(float(model.iloc[2]["Depth"]), "reflect", "SV")],
-)
-anchor_distances = np.array([25.0, 50.0, 100.0])
-approximators = {}
-predictions = {}
-anchor_counts = []
-rms_errors_ms = []
-maximum_errors_ms = []
+assert rms_errors_ms["first order"] < 1.2
+assert rms_errors_ms["second order"] < 0.12
 
-for max_distance in anchor_distances:
-    approximator = lt.TravelTimeApproximator.fit(
-        dense_sources,
-        dense_receivers,
-        model,
-        source_max_distance=max_distance,
-        receiver_max_distance=max_distance,
-        itinerary=dense_itinerary,
-        n_jobs=1,
-    )
-    prediction = approximator.predict()
-    assert prediction.valid_mask.all()
-    predicted_times = prediction.travel_time_matrix
-    error_ms = 1e3 * (predicted_times - exact_times)
-    approximators[max_distance] = approximator
-    predictions[max_distance] = predicted_times
-    anchor_counts.append(approximator.exact_ray_count)
-    rms_errors_ms.append(float(np.sqrt(np.mean(error_ms**2))))
-    maximum_errors_ms.append(float(np.max(np.abs(error_ms))))
-
-nominal_distance = 50.0
-nominal_approximator = approximators[nominal_distance]
-nominal_prediction = predictions[nominal_distance]
-nominal_error_ms = 1e3 * (nominal_prediction - exact_times)
-nominal_index = int(np.flatnonzero(anchor_distances == nominal_distance)[0])
-
-assert rms_errors_ms[nominal_index] < 0.05
-assert maximum_errors_ms[nominal_index] < 0.2
-
-print("\nDense endpoint travel-time prediction:")
-print(f"  Dense source-receiver pairs: {exact_times.size}")
-for max_distance, count, rms_error, maximum_error in zip(
-    anchor_distances, anchor_counts, rms_errors_ms, maximum_errors_ms
-):
-    print(
-        f"  {max_distance:.0f} m maximum anchor distance: {count} exact rays, "
-        f"RMS error {rms_error:.4f} ms, maximum error {maximum_error:.4f} ms"
-    )
-
-# Trace three representative rays only for the geometry panel.  The prediction
-# itself still uses the 45 exact anchor pairs defined above.
-middle_source_index = len(dense_sources) // 2
-representative_receiver_indices = np.array([0, len(dense_receivers) // 2, len(dense_receivers) - 1])
-representative = trace_ps_reflection(
-    model,
-    dense_sources[middle_source_index],
-    dense_receivers[representative_receiver_indices],
-    {"travel_times", "rays"},
-)
-nominal_source_anchor_indices = nominal_approximator.source_anchor_indices
-nominal_receiver_anchor_indices = nominal_approximator.receiver_anchor_indices
+print(f"\n{exact_times.size} travel times that vary by {time_range_ms:.0f} ms, predicted from one ray:")
+for order, error in errors_ms.items():
+    print(f"  {order}: RMS error {rms_errors_ms[order]:.3f} ms, maximum error {error.max():.3f} ms")
 
 ###############################################################################
-# Plot prediction accuracy
-# ------------------------
+# Plot the travel-time curve and the prediction error
+# ---------------------------------------------------
 #
-# The nominal 50 m maximum endpoint-to-anchor distance uses sparse exact anchor
-# rays to predict all 6601 travel times.  The full dense result remains the
-# validation reference, not an input to the prediction.
+# All endpoints have the same depth, so the travel time depends only on the
+# offset :math:`X`.  The prediction is then the expansion of the travel-time
+# curve :math:`T(X)` at the offset of the traced ray.
+
+outer = trace_ps_reflection(  # four rays between the ends of the two lines
+    model,
+    dense_sources[[0, -1]],
+    dense_receivers[[0, -1]],
+    {"travel_times", "rays"},
+)
+order_colors = {"first order": "#D55E00", "second order": "#5D3A9B"}
+by_offset = np.argsort(offset_change, axis=None)
+reference_offset = receiver[0] - source[0]
+offset_km = (reference_offset + offset_change.ravel()[by_offset]) / 1000.0
 
 figure, axes = plt.subplots(2, 2, figsize=(12.8, 8.2))
 
@@ -617,24 +590,11 @@ axis.axhspan(0.0, 1.2, color="#DCEAF4")
 axis.axhspan(1.2, 2.5, color="#B7D5E8")
 axis.axhline(1.2, color="white", linewidth=1.4)
 axis.axhline(2.5, color="#009E73", linewidth=1.3)
-for ray_index, ray in enumerate(representative.rays):
-    turning_index = int(np.argmax(ray[:, 2]))
-    alpha = 1.0 if ray_index == 1 else 0.42
-    linewidth = 2.2 if ray_index == 1 else 1.2
-    axis.plot(
-        ray[: turning_index + 1, 0] / 1000.0,
-        ray[: turning_index + 1, 2] / 1000.0,
-        color="#0072B2",
-        linewidth=linewidth,
-        alpha=alpha,
-    )
-    axis.plot(
-        ray[turning_index:, 0] / 1000.0,
-        ray[turning_index:, 2] / 1000.0,
-        color="#CC79A7",
-        linewidth=linewidth,
-        alpha=alpha,
-    )
+for rays, linewidth, alpha in ((outer.rays, 1.0, 0.42), (reference.rays, 2.4, 1.0)):
+    for ray in rays:
+        turning_index = int(np.argmax(ray[:, 2]))
+        for leg, color in ((ray[: turning_index + 1], "#0072B2"), (ray[turning_index:], "#CC79A7")):
+            axis.plot(leg[:, 0] / 1000.0, leg[:, 2] / 1000.0, color=color, linewidth=linewidth, alpha=alpha)
 axis.scatter(
     source_x / 1000.0,
     dense_sources[:, 2] / 1000.0,
@@ -651,520 +611,100 @@ axis.scatter(
     label="161 receivers (5 m spacing)",
     zorder=4,
 )
-axis.scatter(
-    source_x[nominal_source_anchor_indices] / 1000.0,
-    dense_sources[nominal_source_anchor_indices, 2] / 1000.0,
-    s=42,
-    facecolors="none",
-    edgecolors="#A96700",
-    linewidths=1.2,
-    label=r"anchors ($\leq$50 m away)",
-    zorder=5,
-)
-axis.scatter(
-    receiver_x[nominal_receiver_anchor_indices] / 1000.0,
-    dense_receivers[nominal_receiver_anchor_indices, 2] / 1000.0,
-    s=42,
-    facecolors="none",
-    edgecolors="#333333",
-    linewidths=1.2,
-    zorder=5,
-)
-axis.text(0.0, 0.08, "source aperture", color="#A96700", ha="center", fontsize=8)
-axis.text(4.0, 0.08, "receiver aperture", color="#444444", ha="center", fontsize=8)
 axis.text(0.0, 2.45, "reflector at 2.5 km", color="#007C5B", va="bottom", fontsize=8)
-axis.text(
-    0.02,
-    0.04,
-    rf"{len(nominal_source_anchor_indices)} source anchors $\times$ "
-    rf"{len(nominal_receiver_anchor_indices)} receiver anchors = "
-    rf"{anchor_counts[nominal_index]} exact ray pairs",
-    transform=axis.transAxes,
-    fontsize=8,
-    bbox={"boxstyle": "round,pad=0.3", "facecolor": "white", "alpha": 0.88, "edgecolor": "#BBBBBB"},
-)
 axis.set_xlim(-0.35, 4.55)
 axis.set_ylim(2.7, 0.0)
 axis.set_aspect("equal", adjustable="box")
 axis.set_xlabel("Horizontal position (km)")
 axis.set_ylabel("Depth (km)")
-axis.set_title("(a) Source, receiver, and anchor geometry")
-axis.legend(frameon=False, fontsize=7.5, loc="upper center", bbox_to_anchor=(0.52, 0.99))
+axis.set_title("(a) The traced ray and the predicted pairs")
+axis.legend(frameon=False, fontsize=8, loc="upper center")
 
 axis = axes[0, 1]
-exact_ms = 1e3 * exact_times.ravel()
-predicted_ms = 1e3 * nominal_prediction.ravel()
-bounds = [min(exact_ms.min(), predicted_ms.min()), max(exact_ms.max(), predicted_ms.max())]
-axis.scatter(exact_ms, predicted_ms, s=8, color="#0072B2", alpha=0.22, edgecolors="none")
-axis.plot(bounds, bounds, "--", color="#333333", linewidth=1.0, label="perfect prediction")
-axis.set_xlim(bounds)
-axis.set_ylim(bounds)
-axis.set_aspect("equal", adjustable="box")
-axis.set_xlabel("Fully retraced travel time (ms)")
-axis.set_ylabel("Derivative prediction (ms)")
-axis.set_title("(b) Dense travel-time matrix")
-axis.legend(frameon=False, fontsize=8)
-axis.grid(alpha=0.2)
+axis.plot(offset_km, exact_times.ravel()[by_offset], color="#999999", linewidth=5.0, label="exact")
+axis.plot(offset_km, first_order.ravel()[by_offset], "--", color=order_colors["first order"], label="first order")
+axis.plot(reference_offset / 1000.0, reference.travel_times[0], "o", color="#222222", label="traced ray")
+axis.set_ylabel("Travel time (s)")
+axis.set_title(r"(b) Travel-time curve: its slope at the ray is $p$")
 
 axis = axes[1, 0]
-image = axis.imshow(
-    np.abs(nominal_error_ms),
-    origin="lower",
-    aspect="equal",
-    extent=[receiver_x[0] / 1000.0, receiver_x[-1] / 1000.0, source_x[0] / 1000.0, source_x[-1] / 1000.0],
-    cmap=cm.batlow,
+axis.plot(
+    offset_km,
+    1e3 * (exact_times - first_order).ravel()[by_offset],
+    color="#999999",
+    linewidth=5.0,
+    label="exact",
 )
-axis.set_xlabel("Receiver position (km)")
-axis.set_ylabel("Source position (km)")
-axis.set_title("(c) Absolute error, 50 m maximum distance")
-colorbar = figure.colorbar(image, ax=axis, pad=0.02)
-colorbar.set_label("Absolute travel-time error (ms)")
+axis.axhline(0.0, linestyle="--", color=order_colors["first order"], label="first order")
+axis.plot(
+    offset_km,
+    1e3 * (second_order - first_order).ravel()[by_offset],
+    color=order_colors["second order"],
+    label="second order",
+)
+axis.plot(reference_offset / 1000.0, 0.0, "o", color="#222222", label="traced ray")
+axis.set_ylabel("Travel time minus first order (ms)")
+axis.set_title(r"(c) Without the slope: the curvature is $1/X_p$")
+
+for axis in (axes[0, 1], axes[1, 0]):
+    axis.set_xlabel("Offset (km)")
+    axis.legend(frameon=False, fontsize=8)
+    axis.grid(alpha=0.2)
 
 axis = axes[1, 1]
-axis.plot(anchor_distances, rms_errors_ms, "o-", color="#0072B2", label="RMS error")
-axis.plot(anchor_distances, maximum_errors_ms, "s-", color="#D55E00", label="maximum error")
-for max_distance, count, maximum_error in zip(anchor_distances, anchor_counts, maximum_errors_ms):
-    axis.annotate(
-        f"{count} anchors",
-        (max_distance, maximum_error),
-        xytext=(0, 8),
-        textcoords="offset points",
-        ha="center",
-        fontsize=7.5,
-    )
-axis.set_xlabel("Maximum endpoint-to-anchor distance (m)")
-axis.set_ylabel("Travel-time error (ms)")
-axis.set_title("(d) Accuracy versus exact-ray count")
-axis.legend(frameon=False, fontsize=8)
+for order, error in errors_ms.items():
+    axis.loglog(np.abs(offset_change).ravel(), error.ravel(), ".", markersize=3, color=order_colors[order], label=order)
+axis.set_xlim(20.0, 700.0)
+axis.set_ylim(1e-5, 10.0)
+axis.set_xticks([20, 50, 100, 200, 500], ["20", "50", "100", "200", "500"])
+axis.set_xticks([], minor=True)
+axis.set_xlabel("Change of the offset (m)")
+axis.set_ylabel("Absolute travel-time error (ms)")
+axis.set_title("(d) Error of the prediction")
+axis.legend(frameon=False, fontsize=8, markerscale=4)
 axis.grid(alpha=0.2)
 
 figure.text(
     0.5,
     0.025,
-    f"At 50 m maximum distance: {anchor_counts[nominal_index]} exact anchor rays predict "
-    f"{exact_times.size} nearby travel times; RMS error = "
-    f"{rms_errors_ms[nominal_index]:.3f} ms.",
+    f"1 traced ray predicts {exact_times.size} travel times that vary by {time_range_ms:.0f} ms; RMS error = "
+    f"{rms_errors_ms['first order']:.2f} ms to first order and {rms_errors_ms['second order']:.2f} ms to second order.",
     ha="center",
     va="bottom",
     fontsize=9.5,
     bbox={"boxstyle": "round,pad=0.4", "facecolor": "#F2F6F8", "edgecolor": "#AAB7BF"},
 )
-figure.suptitle("Predict dense travel times from sparse exact anchors", fontsize=14)
-figure.subplots_adjust(left=0.08, right=0.965, top=0.91, bottom=0.12, hspace=0.38, wspace=0.28)
+figure.suptitle("One traced ray predicts travel times at nearby endpoints", fontsize=14)
+figure.subplots_adjust(left=0.08, right=0.965, top=0.91, bottom=0.12, hspace=0.34, wspace=0.22)
 plt.show()
 
 ###############################################################################
-# **How to read this figure.** Panel (a) defines the acquisition geometry for
-# the endpoint-prediction experiment.  All points lie in the same vertical
-# plane at 200 m depth.  The orange source aperture spans -0.2 to 0.2 km and
-# contains 41 sources at 10 m spacing; the gray receiver aperture spans 3.6 to
-# 4.4 km and contains 161 receivers at 5 m spacing.  Open circles mark anchors
-# selected automatically so that every endpoint lies within 50 m of one.
-# Combining five source anchors with nine receiver anchors produces 45 exactly
-# traced anchor rays.  Three rays from the central source illustrate the common
-# P-down/SV-up reflection at 2.5 km; all 6601 endpoint pairs use this topology.
+# **How to read this figure.** Panel (a) shows the traced ray of the first
+# figure as thick lines.  The prediction uses no other ray.  The orange sources
+# span -0.2 to 0.2 km, and the gray receivers span 3.6 to 4.4 km, all at 200 m
+# depth.  The thin rays join the ends of these two lines.  They show how far the
+# predicted pairs are from the traced ray: its offset is 4 km, and theirs are
+# 3.4 to 4.6 km.
 #
-# Panel (b) compares every predicted traveltime with the independently retraced
-# value.  Each dot is one of the :math:`41\times161=6601` source--receiver
-# pairs.  The dots collapse onto the dashed 1:1 line, so the prediction error is
-# much smaller than the roughly 300 ms traveltime variation across the
-# acquisition apertures.  The full retraces are used only for validation in
-# this example.
+# Panel (b) shows the exact travel times against the offset.  The times of all
+# 6601 pairs form one curve.  The first-order prediction is the tangent of this
+# curve at the traced ray, and its slope is the ray parameter :math:`p`.  At
+# this scale, the curve and its tangent are almost the same.
 #
-# Panel (c) magnifies the small absolute errors for the 50 m maximum-distance
-# model.  The axes correspond directly to the receiver and source apertures in
-# panel (a).  Error is zero at an anchor and grows smoothly toward the midpoint
-# between neighboring anchors, producing the repeated triangular pattern.
-# Even the brightest locations remain below 0.13 ms.
+# Panel (c) subtracts the tangent, which makes the curvature visible.  The
+# second-order prediction is the parabola with the curvature :math:`1/X_p`.
+# The exact times are up to 4.4 ms above the tangent, but at most 0.54 ms away
+# from the parabola.
 #
-# Panel (d) exposes the accuracy--cost trade-off.  A 25 m maximum distance uses
-# 153 exact rays and gives the smallest errors.  The nominal 50 m limit needs
-# 45 rays and has 0.028 ms RMS error.  With a 100 m limit only 15 exact rays are
-# needed, but the maximum error rises to about 0.54 ms.  Thus the plot provides
-# a direct way to choose anchor distance for a desired traveltime tolerance.
+# Panel (d) shows the errors of all pairs on logarithmic axes.  The error of
+# the first order grows with the square of the change of the offset, and the
+# error of the second order with its cube.  Half the change thus makes them
+# about 4 and 8 times smaller.  The error reaches 0.1 ms at a change of about
+# 95 m to first order and about 350 m to second order.  Each color has two rows
+# of dots: pairs with a smaller and with a larger offset than the traced ray.
 #
 # These are local, fixed-topology predictions.  Source and receiver layer
 # membership, the P-to-SV itinerary, and the propagating branch must remain
-# unchanged.  Larger endpoint separations require closer anchors or full ray
-# tracing; the error curve above makes that trade-off explicit.
-
-###############################################################################
-# Microseismic monitoring from a vertical receiver well
-# -----------------------------------------------------
-#
-# Consider a 1-km-deep monitoring well and a set of possible microseismic
-# sources in a 2 km by 2 km region on one side of it.  Ten receivers are fixed
-# in the well.  Direct P-wave traveltimes are needed from every possible source
-# location to every receiver, for example when scanning a location grid.
-#
-# The dense calculation below traces all 1640 source locations to all 10
-# receivers.  The anchored calculation traces every receiver only from a
-# coarser subset of source locations.  Traveltimes at neighboring source
-# points are predicted with the analytic source-coordinate derivatives and
-# fixed-topology endpoint curvature (``order=2``).
-# LayTracer places initial point-cloud anchors within each layer and refines
-# them until every source--receiver pair has a nearby anchor with the same
-# ordered layer, phase, and vertical-direction topology.
-
-micro_model = pd.DataFrame({
-    "Depth": [0.0, 700.0, 1400.0],
-    "Vp": [2600.0, 3400.0, 4300.0],
-    "Vs": [1450.0, 1950.0, 2500.0],
-})
-micro_source_x = np.arange(0.0, 2000.0 + 50.0, 50.0)
-micro_source_z = np.arange(25.0, 2000.0, 50.0)
-micro_grid_x, micro_grid_z = np.meshgrid(micro_source_x, micro_source_z)
-micro_sources = np.column_stack([
-    micro_grid_x.ravel(),
-    np.zeros(micro_grid_x.size),
-    micro_grid_z.ravel(),
-])
-micro_receivers = np.column_stack([
-    np.zeros(10),
-    np.zeros(10),
-    np.arange(100.0, 1000.0 + 100.0, 100.0),
-])
-
-
-def trace_direct_p(sources_to_trace, receivers_to_trace, requested):
-    """Trace direct P arrivals for the microseismic experiment."""
-    return lt.trace_rays(
-        sources_to_trace,
-        receivers_to_trace,
-        micro_model,
-        source_phase="P",
-        requested=requested,
-        n_jobs=1,
-        verbose=False,
-        tol=1e-10,
-        max_iter=30,
-    )
-
-
-start = time.perf_counter()
-micro_exact = trace_direct_p(micro_sources, micro_receivers, {"travel_times"})
-micro_full_trace_seconds = time.perf_counter() - start
-micro_exact_times = micro_exact.travel_times.reshape(len(micro_sources), len(micro_receivers))
-micro_anchor_distances = np.array([75.0, 150.0, 300.0])
-micro_approximators = {}
-micro_predictions = {}
-micro_anchor_sources = {}
-micro_exact_ray_counts = []
-micro_rms_errors_ms = []
-micro_maximum_errors_ms = []
-micro_anchor_setup_seconds = []
-micro_prediction_seconds = []
-micro_approximation_seconds = []
-
-for max_distance in micro_anchor_distances:
-    start = time.perf_counter()
-    approximator = lt.TravelTimeApproximator.fit(
-        micro_sources,
-        micro_receivers,
-        micro_model,
-        source_max_distance=max_distance,
-        receiver_max_distance=None,
-        source_phase="P",
-        n_jobs=1,
-        tol=1e-10,
-        max_iter=30,
-    )
-    micro_anchor_setup_seconds.append(time.perf_counter() - start)
-    start = time.perf_counter()
-    prediction = approximator.predict(order=2)
-    micro_prediction_seconds.append(time.perf_counter() - start)
-    micro_approximation_seconds.append(
-        micro_anchor_setup_seconds[-1] + micro_prediction_seconds[-1]
-    )
-    assert prediction.valid_mask.all()
-    predicted_times = prediction.travel_time_matrix
-    error_ms = 1e3 * (predicted_times - micro_exact_times)
-    micro_approximators[max_distance] = approximator
-    micro_predictions[max_distance] = predicted_times
-    micro_anchor_sources[max_distance] = approximator.anchor_sources
-    micro_exact_ray_counts.append(approximator.exact_ray_count)
-    micro_rms_errors_ms.append(float(np.sqrt(np.mean(error_ms**2))))
-    micro_maximum_errors_ms.append(float(np.max(np.abs(error_ms))))
-
-micro_nominal_distance = 150.0
-micro_nominal_index = int(
-    np.flatnonzero(micro_anchor_distances == micro_nominal_distance)[0]
-)
-micro_nominal_prediction = micro_predictions[micro_nominal_distance]
-micro_nominal_error_ms = 1e3 * (micro_nominal_prediction - micro_exact_times)
-micro_nominal_absolute_error_ms = np.abs(micro_nominal_error_ms)
-micro_percentile_95_ms = float(np.percentile(micro_nominal_absolute_error_ms, 95.0))
-micro_source_rms_error_ms = np.sqrt(np.mean(micro_nominal_error_ms**2, axis=1)).reshape(
-    micro_grid_x.shape
-)
-
-assert micro_exact_times.size == 16400
-assert micro_exact_ray_counts[micro_nominal_index] < micro_exact_times.size
-
-print("\nMicroseismic source-grid traveltime prediction:")
-print(
-    f"  Full calculation: {micro_exact_times.size} exact rays in "
-    f"{micro_full_trace_seconds:.3f} s (single process)"
-)
-print("  Anchor setup and prediction are timed separately (machine-dependent):")
-for (
-    max_distance,
-    ray_count,
-    rms_error,
-    maximum_error,
-    setup_seconds,
-    prediction_seconds,
-    approximation_seconds,
-) in zip(
-    micro_anchor_distances,
-    micro_exact_ray_counts,
-    micro_rms_errors_ms,
-    micro_maximum_errors_ms,
-    micro_anchor_setup_seconds,
-    micro_prediction_seconds,
-    micro_approximation_seconds,
-):
-    speedup = micro_full_trace_seconds / approximation_seconds
-    print(
-        f"  {max_distance:.0f} m maximum source-anchor distance: {ray_count} exact rays, "
-        f"setup {setup_seconds:.3f} s + prediction {prediction_seconds:.3f} s = "
-        f"{approximation_seconds:.3f} s ({speedup:.2f}x versus full trace), "
-        f"RMS error {rms_error:.4f} ms, maximum error {maximum_error:.4f} ms"
-    )
-print(
-    f"  150 m maximum distance: 95% of absolute errors below "
-    f"{micro_percentile_95_ms:.4f} ms"
-)
-
-assert micro_rms_errors_ms[micro_nominal_index] < 5.0
-
-###############################################################################
-# Plot the monitoring geometry and prediction errors
-# --------------------------------------------------
-#
-# The nominal comparison limits every source to a topology-compatible anchor
-# no farther than 150 m away.  The full dense solution is validation only.
-
-micro_geometry_sources = np.array([
-    [250.0, 0.0, 325.0],
-    [900.0, 0.0, 775.0],
-    [1500.0, 0.0, 1275.0],
-    [1950.0, 0.0, 1875.0],
-])
-micro_geometry_receiver = micro_receivers[5]
-micro_geometry_rays = trace_direct_p(
-    micro_geometry_sources,
-    micro_geometry_receiver,
-    {"travel_times", "rays"},
-)
-
-figure, axes = plt.subplots(2, 2, figsize=(12.8, 8.4))
-
-axis = axes[0, 0]
-axis.fill_betweenx([0.0, 0.7], 0.0, 2.0, color="#DCEAF4")
-axis.fill_betweenx([0.7, 1.4], 0.0, 2.0, color="#B7D5E8")
-axis.fill_betweenx([1.4, 2.05], 0.0, 2.0, color="#95C0DA")
-axis.hlines([0.7, 1.4], 0.0, 2.0, color="white", linewidth=1.3)
-axis.scatter(
-    micro_sources[:, 0] / 1000.0,
-    micro_sources[:, 2] / 1000.0,
-    s=4,
-    color="#5F7482",
-    alpha=0.28,
-    label="1640 possible sources",
-)
-nominal_micro_anchors = micro_anchor_sources[micro_nominal_distance]
-axis.scatter(
-    nominal_micro_anchors[:, 0] / 1000.0,
-    nominal_micro_anchors[:, 2] / 1000.0,
-    s=19,
-    facecolors="none",
-    edgecolors="#D55E00",
-    linewidths=0.8,
-    label=f"{len(nominal_micro_anchors)} source anchors",
-    zorder=3,
-)
-axis.plot([0.0, 0.0], [0.0, 1.0], color="#222222", linewidth=1.8, label="1 km well")
-axis.scatter(
-    micro_receivers[:, 0] / 1000.0,
-    micro_receivers[:, 2] / 1000.0,
-    marker=">",
-    s=35,
-    color="#222222",
-    label="10 receivers",
-    zorder=5,
-)
-for ray in micro_geometry_rays.rays:
-    axis.plot(
-        ray[:, 0] / 1000.0,
-        ray[:, 2] / 1000.0,
-        color="#0072B2",
-        linewidth=1.4,
-        alpha=0.75,
-    )
-axis.text(1.77, 0.38, r"$V_P=2.6$ km/s", color="#354F60", fontsize=8)
-axis.text(1.77, 1.08, r"$V_P=3.4$ km/s", color="#354F60", fontsize=8)
-axis.text(1.77, 1.76, r"$V_P=4.3$ km/s", color="#354F60", fontsize=8)
-axis.set_xlim(-0.12, 2.08)
-axis.set_ylim(2.05, 0.0)
-axis.set_aspect("equal", adjustable="box")
-axis.set_xlabel("Distance from monitoring well (km)")
-axis.set_ylabel("Depth (km)")
-axis.set_title("(a) Vertical-well monitoring geometry")
-axis.legend(
-    frameon=False,
-    fontsize=7.3,
-    loc="upper left",
-    bbox_to_anchor=(1.02, 0.98),
-    borderaxespad=0.0,
-)
-
-axis = axes[0, 1]
-micro_exact_ms = 1e3 * micro_exact_times.ravel()
-micro_predicted_ms = 1e3 * micro_nominal_prediction.ravel()
-micro_bounds = [
-    min(micro_exact_ms.min(), micro_predicted_ms.min()),
-    max(micro_exact_ms.max(), micro_predicted_ms.max()),
-]
-axis.scatter(
-    micro_exact_ms,
-    micro_predicted_ms,
-    s=7,
-    color="#0072B2",
-    alpha=0.20,
-    edgecolors="none",
-)
-axis.plot(micro_bounds, micro_bounds, "--", color="#333333", linewidth=1.0, label="perfect prediction")
-axis.set_xlim(micro_bounds)
-axis.set_ylim(micro_bounds)
-axis.set_aspect("equal", adjustable="box")
-axis.set_xlabel("Fully traced traveltime (ms)")
-axis.set_ylabel("Second-order anchor prediction (ms)")
-axis.set_title("(b) All 16,400 source--receiver times")
-axis.legend(frameon=False, fontsize=8)
-axis.grid(alpha=0.2)
-
-axis = axes[1, 0]
-image = axis.pcolormesh(
-    micro_source_x / 1000.0,
-    micro_source_z / 1000.0,
-    micro_source_rms_error_ms,
-    shading="nearest",
-    cmap=cm.batlow,
-)
-axis.axhline(0.7, color="white", linewidth=0.8, alpha=0.8)
-axis.axhline(1.4, color="white", linewidth=0.8, alpha=0.8)
-axis.plot([0.0, 0.0], [0.0, 1.0], color="#00B8D9", linewidth=2.2)
-axis.scatter(
-    micro_receivers[:, 0] / 1000.0,
-    micro_receivers[:, 2] / 1000.0,
-    marker=">",
-    s=24,
-    color="#00B8D9",
-    zorder=4,
-)
-axis.set_xlim(0.0, 2.0)
-axis.set_ylim(2.0, 0.0)
-axis.set_aspect("equal", adjustable="box")
-axis.set_xlabel("Distance from monitoring well (km)")
-axis.set_ylabel("Potential source depth (km)")
-axis.set_title("(c) RMS error over the 10 receivers")
-colorbar = figure.colorbar(image, ax=axis, pad=0.02)
-colorbar.set_label("RMS traveltime error (ms)")
-
-axis = axes[1, 1]
-axis.plot(
-    micro_anchor_distances,
-    micro_rms_errors_ms,
-    "o-",
-    color="#0072B2",
-    label="RMS error",
-)
-axis.plot(
-    micro_anchor_distances,
-    micro_maximum_errors_ms,
-    "s-",
-    color="#D55E00",
-    label="maximum error",
-)
-for max_distance, ray_count, maximum_error in zip(
-    micro_anchor_distances,
-    micro_exact_ray_counts,
-    micro_maximum_errors_ms,
-):
-    axis.annotate(
-        f"{ray_count} rays",
-        (max_distance, maximum_error),
-        xytext=(0, 7),
-        textcoords="offset points",
-        ha="center",
-        fontsize=7.5,
-    )
-axis.axhline(1.0, color="#666666", linestyle=":", linewidth=1.0, label="1 ms")
-axis.set_yscale("log")
-axis.set_xlabel("Maximum source-to-anchor distance (m)")
-axis.set_ylabel("Traveltime error (ms, log scale)")
-axis.set_title("(d) Accuracy versus exact-ray count")
-axis.legend(frameon=False, fontsize=8)
-axis.grid(alpha=0.2, which="both")
-axis.margins(x=0.08, y=0.16)
-
-micro_reduction = micro_exact_times.size / micro_exact_ray_counts[micro_nominal_index]
-figure.text(
-    0.5,
-    0.022,
-    f"At 150 m maximum distance: {micro_exact_ray_counts[micro_nominal_index]} exact rays "
-    f"predict {micro_exact_times.size} traveltimes ({micro_reduction:.1f}$\\times$ fewer solves); "
-    f"RMS error = {micro_rms_errors_ms[micro_nominal_index]:.2f} ms.",
-    ha="center",
-    va="bottom",
-    fontsize=9.5,
-    bbox={"boxstyle": "round,pad=0.4", "facecolor": "#F2F6F8", "edgecolor": "#AAB7BF"},
-)
-figure.suptitle("Approximate a microseismic traveltime table from source anchors", fontsize=14)
-figure.subplots_adjust(left=0.08, right=0.965, top=0.91, bottom=0.11, hspace=0.36, wspace=0.28)
-plt.show()
-
-###############################################################################
-# **How to read this figure.** Panel (a) shows the complete monitoring setup in
-# depth section.  The black vertical line is the 1-km well and the triangles
-# are its 10 receivers.  Small gray points are the 1640 possible event
-# locations covering the one-sided 0--2 km horizontal and depth search region.
-# Orange circles are the 166 source anchors selected for the nominal 150 m
-# maximum distance.  Blue examples illustrate direct P rays through the three
-# velocity layers; refraction at 0.7 and 1.4 km is visible as a change in ray
-# slope.
-#
-# Panel (b) contains all 16,400 source--receiver traveltimes.  The horizontal
-# coordinate is obtained by fully tracing every ray, while the vertical
-# coordinate is predicted to second order from the nearest
-# topology-compatible source anchor.
-# The point cloud follows the dashed 1:1 line over the full traveltime range.
-# The small deviations cannot be judged reliably at this scale, so panels (c)
-# and (d) display them directly.
-#
-# Panel (c) maps the RMS prediction error at every possible source location,
-# averaged over the 10 receivers.  The well and receivers are repeated in cyan
-# to connect the error pattern to the acquisition geometry.  Errors are lowest
-# at and near anchors and generally increase between their coverage regions.
-# The second-order correction removes most of the horizontal bands around
-# receiver depths that appear with a linear predictor.  The remaining largest
-# local errors occur where a short source--receiver path approaches an
-# interface, so curvature is strong while the fixed-topology constraint
-# prevents crossing that interface.  Layer-aware and receiver-side-aware
-# anchor selection prevents predictions from reversing the local ray branch;
-# the white lines mark the two model interfaces.
-#
-# Panel (d) summarizes the accuracy--cost trade-off on a logarithmic error
-# scale.  A 75 m distance limit uses 3470 exact rays and gives 0.052 ms RMS
-# error.  The nominal 150 m limit uses 1660 rays instead of 16,400---9.9 times
-# fewer solves---with 0.114 ms RMS error, and 95% of individual absolute errors
-# are below 0.090 ms.  At 300 m only 630 rays are traced, but the RMS error rises
-# to 0.94 ms.  Maximum errors are much larger than RMS errors because a small
-# number of short paths lie close to an interface; such regions are natural
-# candidates for denser anchors or direct tracing.
-#
-# This experiment treats the fully traced table as validation only.  In a
-# location scan, the anchored table would be the computational product: exact
-# rays are calculated at the anchors and neighboring traveltimes are filled in
-# analytically, with maximum anchor distance chosen from the acceptable error.
+# unchanged.  A dense table of travel times does not need a prediction:
+# :func:`~laytracer.trace_rays` calculates the exact times of all pairs in one
+# call, as it does here for the comparison.

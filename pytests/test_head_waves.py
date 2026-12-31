@@ -484,11 +484,6 @@ def test_head_wave_validation():
                   {"refraction": [(500.0, "P")]}):
         with pytest.raises(ValueError, match="first_arrival cannot be combined"):
             _trace([0.0, 0.0, 100.0], [3000.0, 0.0, 100.0], model, first_arrival=True, **extra)
-    with pytest.raises(ValueError, match="head-wave itineraries"):
-        laytracer.TravelTimeApproximator.fit(
-            [[0.0, 0.0, 100.0]], [[3000.0, 0.0, 100.0]], model, source_max_distance=None,
-            receiver_max_distance=None, itinerary=_head(500.0), verbose=False,
-        )
 
 
 @pytest.mark.parametrize("end", ["source", "receiver"])

@@ -322,10 +322,6 @@ def test_restricted_modes_raise_value_error():
     with pytest.raises(ValueError, match="increases away"):
         _trace(source, receiver, model,
                itinerary=laytracer.RayItinerary("P", (laytracer.Interaction(400.0, "head", "P"),)))
-    with pytest.raises(ValueError, match="gradients"):
-        laytracer.TravelTimeApproximator.fit(
-            source, receiver, model, source_max_distance=None, receiver_max_distance=None
-        )
 
 
 # -- Symmetry, paths and wavefronts --------------------------------------------

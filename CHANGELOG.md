@@ -20,18 +20,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - ``trace_rays`` traces many source-receiver pairs in one calculation instead of one by one, so large calls in 10 layers are more than 100 times faster in one process, and about 50 times with ``sensitivities`` or ``diagnostics``; head-wave itineraries and paths with a velocity gradient are traced as before, and their last digits can differ from those of the new calculation (#43, #44)
-- ``sequential_limit`` of ``trace_rays`` and ``TravelTimeApproximator.fit`` is ``None`` by default: parallel workers start above 1,000,000 rays if the new calculation can trace the call, and above 10,000 rays, as before, if not; with ``sensitivities`` or ``diagnostics``, the new calculation uses no workers, because they need longer to return the records (#43, #44)
+- ``sequential_limit`` of ``trace_rays`` is ``None`` by default: parallel workers start above 1,000,000 rays if the new calculation can trace the call, and above 10,000 rays, as before, if not; with ``sensitivities`` or ``diagnostics``, the new calculation uses no workers, because they need longer to return the records (#43, #44)
 - example 02 is split into 02 Direct waves and 03 Reflected waves, which reproduce Figures 3, 4, 8, 9, 10, 15c and 16b of Fang & Chen (2019) with the models, source depths, axes and labels of the paper; the examples on wave types and models come first, so examples 03 to 07 become 04, 10, 11, 12 and 05, and examples 02, 03 and 05 to 09 start with a ray explorer (#28, #29, #31, #32, #41)
 - the gallery example 11, Homogeneous equivalence before, is now called Equivalent models: next to a homogeneous medium in identical layers, it compares reflections with direct waves in the unfolded model, waves with their reverse, other scales and units, and different models with the same travel times (#42)
 - an itinerary, or a ``reflection`` or ``refraction`` list, with an S leg in a fluid layer raises a ``ValueError`` that names the leg instead of giving NaN; with ``dip``, the pair keeps its NaN, and its diagnostics name the leg (#41)
 - the documentation requires sphinx-design 0.8.0 or later: the cards of the start page use its ``card-header`` directive in place of the ``^^^`` separator, which 0.8.0 deprecates
+
+### Removed
+
+- ``TravelTimeApproximator`` and ``select_anchors``, with their results ``TravelTimePrediction`` and ``AnchorSelection``: ``trace_rays`` now gives the exact times of a dense table in less time; the gallery example 12 predicts nearby travel times from the derivatives of one ray instead (#45)
 
 ### Fixed
 
 - velocities that no layer can have raise a ``ValueError``, where ``Vs`` = -1 gave a negative travel time, and an S wave between two points on the boundary of a fluid gives its sensitivities instead of a ``ZeroDivisionError`` (#41)
 - the DOI badge shows on GitHub again: it uses Zenodo's image of the DOI of all versions, since Zenodo answers GitHub's image proxy with HTTP 406 for the old ``badge/1160026484.svg`` image
 - the documentation pages no longer ask for two files that the build does not have, ``_static/require.js`` and ``_static/css/theme.css``
-- the API overview of the README lists all public names; ``AnchorSelection``, ``LinearizedRayChange``, ``critical_angle``, ``find_critical_angles``, ``transmission_normal`` and ``plot.coefficient_panels`` were missing
+- the API overview of the README lists all public names; ``LinearizedRayChange``, ``critical_angle``, ``find_critical_angles``, ``transmission_normal`` and ``plot.coefficient_panels`` were missing
 
 ## [v0.6.0] - 2026-12-24
 

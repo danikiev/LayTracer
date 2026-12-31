@@ -303,33 +303,12 @@ def test_s_wave_that_leaves_into_the_solid_at_a_receiver_on_the_sea_floor():
     assert ray.complex_coefficient_product[0] == pytest.approx(expected, rel=1e-10)
 
 
-def test_direct_s_waves_and_the_approximator():
-    """Without a prescribed path, S gives NaN; the approximator names such pairs unreachable."""
+def test_direct_s_waves_through_a_fluid():
+    """Without a prescribed path, S gives NaN and a reason that names the fluid."""
     for mode in ({}, {"first_arrival": True}):
         result = _trace(900.0, 20.0, 700.0, MARINE, source_phase="SV", **mode)
         assert np.isnan(result.travel_times[0])
         assert "fluid" in result.diagnostics[0].failure_reason
-    sources = np.array([[0.0, 0.0, 900.0]])
-    receivers = np.array([[600.0, 0.0, 700.0], [700.0, 0.0, 700.0], [650.0, 0.0, 20.0],
-                          [650.0, 0.0, 900.0], [650.0, 0.0, 500.0]])
-    for source_depth, itinerary, reachable in (
-        (900.0, None, [True, True, False, True, True]),
-        (900.0, _itinerary(["SV", (1200.0, "reflect", "SV")]), [True, True, False, True, True]),
-        (900.0, _itinerary(["SV", (1200.0, "reflect", "SV"), (500.0, "transmit", "P")]),
-         [False, False, True, False, True]),
-        (900.0, _itinerary(["SV", (500.0, "transmit", "SV")]), [False] * 5),
-        (20.0, _itinerary(["P", (500.0, "reflect", "SV")]), [False] * 5),
-        (20.0, None, [False] * 5),
-    ):
-        sources[0, 2] = source_depth
-        approximator = laytracer.TravelTimeApproximator.fit(
-            sources, receivers, MARINE, source_phase="SV", itinerary=itinerary,
-            source_max_distance=200.0, receiver_max_distance=200.0,
-        )
-        prediction = approximator.predict(sources, receivers)
-        np.testing.assert_array_equal(prediction.valid_mask, reachable)
-        np.testing.assert_array_equal(
-            prediction.reasons, np.where(reachable, "ok", "unreachable_topology"))
 
 
 # -- Head waves ---------------------------------------------------------------------------------

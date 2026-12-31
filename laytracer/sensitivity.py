@@ -53,8 +53,9 @@ class RaySensitivity:
     itinerary, and the propagating branch remain unchanged.
 
     ``ray_parameter`` and ``doffset_dray_parameter`` retain :math:`p` and
-    :math:`X_p=\partial X/\partial p` from the solved ray.  They support the
-    optional second-order endpoint predictor without another ray solve.
+    :math:`X_p=\partial X/\partial p` from the solved ray.  With them, the
+    traveltime at nearby endpoints follows to second order without another
+    ray solve (see :ref:`nearby-endpoints`).
 
     Attributes
     ----------
@@ -153,6 +154,22 @@ class RaySensitivity:
     dtravel_time_dazimuth: float = np.nan
     dray_parameter_ddip: float = np.nan
     dray_parameter_dazimuth: float = np.nan
+
+
+@dataclass(frozen=True)
+class LinearizedRayChange:
+    """First-order changes predicted from one ray sensitivity record.
+
+    Attributes
+    ----------
+    delta_travel_time : float
+        Predicted traveltime change (s).
+    delta_ray_parameter : float
+        Predicted physical horizontal-slowness change (s/m).
+    """
+
+    delta_travel_time: float
+    delta_ray_parameter: float
 
 
 def _empty_sensitivity(valid: bool, reason: str | None = None) -> RaySensitivity:
@@ -1202,3 +1219,92 @@ def compute_head_wave_sensitivity(
         doffset_dray_parameter=np.inf,
         **gradient_fields,
     )
+
+
+def _delta_for_indices(values, indices: np.ndarray, name: str) -> np.ndarray:
+    """Extract a sparse derivative-compatible perturbation array."""
+    if values is None:
+        return np.zeros(indices.size, dtype=np.float64)
+    array = np.asarray(values, dtype=np.float64)
+    if array.ndim != 1:
+        raise ValueError(f"{name} must be a one-dimensional full-model array.")
+    if not np.all(np.isfinite(array)):
+        raise ValueError(f"{name} must contain only finite perturbations.")
+    if indices.size and array.size <= int(np.max(indices)):
+        raise ValueError(f"{name} does not contain every referenced model index.")
+    return array[indices]
+
+
+def _endpoint_delta(values, name: str) -> np.ndarray:
+    """Return one three-component endpoint perturbation."""
+    if values is None:
+        return np.zeros(3, dtype=np.float64)
+    array = np.asarray(values, dtype=np.float64)
+    if array.shape != (3,) or not np.all(np.isfinite(array)):
+        raise ValueError(f"{name} must be a finite three-component vector.")
+    return array
+
+
+def linearized_ray_change(
+    sensitivity: RaySensitivity,
+    *,
+    delta_vp=None,
+    delta_vs=None,
+    delta_interface_depths=None,
+    delta_source=None,
+    delta_receiver=None,
+) -> LinearizedRayChange:
+    r"""Predict first-order output changes for one fixed-topology ray.
+
+    Parameters
+    ----------
+    sensitivity : RaySensitivity
+        Valid sparse sensitivity record returned by :func:`trace_rays`.
+    delta_vp, delta_vs : array-like, optional
+        Full model-row-indexed velocity perturbations (m/s).
+    delta_interface_depths : array-like, optional
+        Full model-row-indexed interface-depth perturbations (m).
+    delta_source, delta_receiver : array-like, optional
+        Three-component endpoint-coordinate perturbations (m).
+
+    Returns
+    -------
+    LinearizedRayChange
+        First-order traveltime and physical ray-parameter changes.
+
+    Notes
+    -----
+    Omitted perturbations are treated as zero. The calculation is valid only
+    while the ray topology represented by ``sensitivity`` remains unchanged.
+    """
+    if not isinstance(sensitivity, RaySensitivity):
+        raise TypeError("sensitivity must be a RaySensitivity object.")
+    if not sensitivity.valid:
+        reason = sensitivity.reason or "unspecified reason"
+        raise ValueError(f"Cannot use an invalid sensitivity: {reason}")
+
+    vp = _delta_for_indices(delta_vp, sensitivity.vp_layer_indices, "delta_vp")
+    vs = _delta_for_indices(delta_vs, sensitivity.vs_layer_indices, "delta_vs")
+    interfaces = _delta_for_indices(
+        delta_interface_depths,
+        sensitivity.interface_indices,
+        "delta_interface_depths",
+    )
+    source = _endpoint_delta(delta_source, "delta_source")
+    receiver = _endpoint_delta(delta_receiver, "delta_receiver")
+
+    delta_time = (
+        np.dot(sensitivity.dtravel_time_dvp, vp)
+        + np.dot(sensitivity.dtravel_time_dvs, vs)
+        + np.dot(sensitivity.dtravel_time_dinterface_depths, interfaces)
+        + np.dot(sensitivity.dtravel_time_dsource, source)
+        + np.dot(sensitivity.dtravel_time_dreceiver, receiver)
+    )
+    delta_parameter = (
+        np.dot(sensitivity.dray_parameter_dvp, vp)
+        + np.dot(sensitivity.dray_parameter_dvs, vs)
+        + np.dot(sensitivity.dray_parameter_dinterface_depths, interfaces)
+        + np.dot(sensitivity.dray_parameter_dsource, source)
+        + np.dot(sensitivity.dray_parameter_dreceiver, receiver)
+    )
+    return LinearizedRayChange(float(delta_time), float(delta_parameter))

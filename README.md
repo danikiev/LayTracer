@@ -338,8 +338,7 @@ no gradient, so the outputs are NaN and the diagnostics give a
 basement top. With gradients, a wave also runs along an interface without a
 velocity jump, or along the largest velocity of a gradient layer next to a
 slower layer, and ``first_arrival=True`` and
-``Interaction(depth, "head", phase)`` include these waves. The traveltime
-approximator is not available for models with gradients.
+``Interaction(depth, "head", phase)`` include these waves.
 
 ### Trace turning waves and all rays of a triplication
 
@@ -410,9 +409,8 @@ reaches the surface at x = -1374 m, so the receiver at -2 km lies below it:
 the reflection has no path to it, and its outputs are NaN, while the other
 receivers keep their values. ``dtravel_time_ddip`` and
 ``dtravel_time_dazimuth`` give the derivatives with respect to the dip and its
-azimuth. ``trace_all_direct_rays()`` and the traveltime approximator do not
-take ``dip``. The ray explorer draws dipping layers for receivers on a line
-along the dip direction.
+azimuth. ``trace_all_direct_rays()`` does not take ``dip``. The ray explorer
+draws dipping layers for receivers on a line along the dip direction.
 
 ### Trace waves in a marine model
 
@@ -457,7 +455,7 @@ a fluid raises a ``ValueError`` that names the leg. The second wave runs along
 the sea floor as an S wave, which needs a hard sea floor: one whose S velocity is
 higher than the P velocity of the water.
 
-### Approximate a dense traveltime table from exact anchors
+### Calculate a dense traveltime table
 
 ```python
 # 609 sources in a vertical section, three receivers at the surface
@@ -465,28 +463,22 @@ x, z = np.meshgrid(np.arange(0.0, 1001.0, 50.0), np.arange(2050.0, 3451.0, 50.0)
 sources = np.column_stack([x.ravel(), np.zeros(x.size), z.ravel()])
 receivers = np.array([[0.0, 0.0, 0.0], [2500.0, 0.0, 0.0], [5000.0, 0.0, 0.0]])
 
-approximator = laytracer.TravelTimeApproximator.fit(
+table = laytracer.trace_rays(
     sources,
     receivers,
     vel_df,
-    source_max_distance=100.0,
-    receiver_max_distance=None,  # keep every receiver as an exact anchor
     source_phase="P",
+    requested={"travel_times"},
 )
-prediction = approximator.predict(order=2)
-
-times = prediction.travel_time_matrix
-valid = prediction.valid_matrix
-print(approximator.exact_ray_count, times.shape)
+times = table.travel_times.reshape(len(sources), len(receivers))
+print(times.shape)                      # (609, 3)
 ```
 
-Anchor placement accepts arbitrary 3-D point clouds. Predictions use only
-nearby anchors with the same ordered layer, phase, and vertical-direction
-topology. Unsupported targets are returned as ``NaN`` with a validity mask and
-reason code; LayTracer does not silently retrace them. ``order=1`` is the
-default linear endpoint predictor. ``order=2`` adds analytic fixed-topology
-endpoint curvature and uses the exact straight-path expression when both
-endpoints lie in one homogeneous layer.
+One call traces all pairs of the sources and receivers, which can be any points
+in 3-D. The outputs list all receivers of the first source, then those of the
+second source, so ``reshape`` gives one row per source.
+``requested={"travel_times"}`` leaves out the ray paths, which take most of the
+memory of a large table.
 
 ### Trace multiple rays in 3-D (with relative amplitude attributes)
 
@@ -583,17 +575,8 @@ The first three functions also take the keyword arguments `q` and `vmax`, with w
 | `Interaction` / `RayItinerary` | Ordered, fixed-topology reflection, transmission/mode-conversion and head-wave description |
 | `TraceResult` | Container: source phase, travel times, ray paths, ray parameters, optional attributes, wavefront and ray directions at the endpoints, turning layers, KMAH indices, diagnostics, sensitivities, and branches |
 | `RaySensitivity` | Sparse fixed-topology derivatives with respect to layer velocities, velocity gradients, interface depths, endpoint coordinates, and the dip and its azimuth |
-
-### Approximation
-
-| Symbol | Description |
-| --- | --- |
 | `linearized_ray_change(...)` | Apply one sparse sensitivity record to model and endpoint perturbations |
 | `LinearizedRayChange` | Result of `linearized_ray_change`: the predicted changes of travel time and ray parameter |
-| `select_anchors(points, max_distance, groups=None)` | Deterministic grouped point-cloud anchor coverage |
-| `AnchorSelection` | Result of `select_anchors`: the selected anchors, and the anchor and distance of each point |
-| `TravelTimeApproximator` | Fit exact topology-compatible anchors and predict nearby traveltimes at first or second endpoint-Taylor order |
-| `TravelTimePrediction` | Predicted times, validity/reason arrays, and anchor-assignment diagnostics |
 
 ### Visualisation (`laytracer.plot`)
 
@@ -738,7 +721,6 @@ Test modules:
 - `test_converted_head_waves.py` — head waves that change between P and SV against closed-form solutions
 - `test_wavefront.py` — ∂*X*/∂*p*, endpoint cosines and wavefront curvatures against exact answers
 - `test_sensitivity.py` — analytic traveltime and ray-parameter derivatives
-- `test_approximation.py` — traveltime approximation from exact anchors
 - `test_generalized.py` — generalized layered-media validation cases
 - `test_equivalent_models.py` — equivalent models: a homogeneous medium in identical layers, unfolded reflections, other scales and units, exchanged layers, a hidden layer and the rms velocity
 - `test_gradient_layers.py` — layers with a velocity gradient against closed forms: arcs, rays without a solution, outputs and sensitivities
@@ -765,7 +747,6 @@ LayTracer/
 │   ├── batch.py             # Batch solver: many source-receiver pairs in one calculation
 │   ├── turning.py           # Direct rays that turn in gradient layers, waves along interfaces
 │   ├── sensitivity.py       # Sparse fixed-topology analytic sensitivities
-│   ├── approximation.py     # Traveltime approximation from exact anchors
 │   ├── amplitude.py         # Transmission coefficients, Zoeppritz, Brewster
 │   ├── api.py               # High-level multi-ray interface (trace_rays)
 │   ├── plot.py              # Visualisation (2-D, 3-D, velocity profiles, ray explorer)
@@ -797,7 +778,6 @@ LayTracer/
 │   ├── test_converted_head_waves.py
 │   ├── test_wavefront.py
 │   ├── test_sensitivity.py
-│   ├── test_approximation.py
 │   ├── test_generalized.py
 │   ├── test_equivalent_models.py
 │   ├── test_gradient_layers.py

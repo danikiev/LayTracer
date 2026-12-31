@@ -451,8 +451,7 @@ plt.show()
 # leaves its plane, which needs a three-dimensional two-point solver. The model
 # continues above the ground, as for horizontal layers, so a path can leave the
 # ground where an interface crops out between the endpoints.
-# :func:`~laytracer.trace_all_direct_rays` and
-# :class:`~laytracer.TravelTimeApproximator` do not take ``dip``.
+# :func:`~laytracer.trace_all_direct_rays` does not take ``dip``.
 # :func:`~laytracer.plot.ray_explorer` draws dipping layers only for receivers
 # in the vertical plane through the source along the dip direction, as here.
 # See :ref:`dipping-layers` in the methodology.
