@@ -34,7 +34,17 @@ from dataclasses import dataclass
 import numpy as np
 
 from . import batch
-from .batch import _THIN, _coefficient_product, _end_layers, _Layers, _parts, _paths, _store, _sum
+from .batch import (
+    _THIN,
+    _VERTICAL,
+    _coefficient_product,
+    _end_layers,
+    _Layers,
+    _parts,
+    _paths,
+    _store,
+    _sum,
+)
 from .model import velocity_key
 from .solver import _FLOAT_EPS, _JUNCTION_RTOL, _gradient_leg_times
 
@@ -121,7 +131,8 @@ def _solve_curved_offsets(
         Thickness of each leg of each ray (m) and velocities at its top and
         bottom (m/s), shape ``(N, n)``; 0 where a ray does not have the leg.
     X : numpy.ndarray
-        Epicentral distances :math:`X_R` (m), shape ``(n,)``.
+        Epicentral distances :math:`X_R` (m), shape ``(n,)``; 0 for a vertical
+        ray, which has the solution :math:`q = 0`.
     tol, max_iter
         As in :func:`~laytracer.solve`.
 
@@ -214,13 +225,13 @@ def _wavefront(
 ) -> dict:
     """Outputs that follow from the velocity, cosine and curvature at both endpoints."""
     (v_s, c_s, k_s), (v_r, c_r, k_r) = ends
+    vertical = X == 0.0
+    across = (np.where(vertical, v / xp, p * v / X) for v in (v_s, v_r))
     return {
         "dxdp": xp,
-        "spread": np.sqrt(X * np.abs(xp) * c_s * c_r / p),
+        "spread": np.where(vertical, xp, np.sqrt(X * np.abs(xp) * c_s * c_r / p)),
         "cosines": np.array([c_s, c_r]).T,
-        "curvatures": np.moveaxis(
-            np.array([[k_s, p * v_s / X], [k_r, p * v_r / X]]), -1, 0
-        ),
+        "curvatures": np.moveaxis(np.array([*zip((k_s, k_r), across)]), -1, 0),
     }
 
 
@@ -240,6 +251,7 @@ def trace_curved_block(
     start, end, X, depths, down, rows, legs, exists = _paths(
         pairs, src, rcv, phases, interactions, layers
     )
+    X = np.where(X < _VERTICAL, 0.0, X)
     keys = [velocity_key(phase) for phase in phases]
     g = [layers.g[key][rows] for key in keys]
     curved = np.any([leg[slope != 0.0].any(axis=0) for leg, slope in zip(legs, g)], axis=0)
@@ -247,7 +259,8 @@ def trace_curved_block(
     if not interactions:
         lines = _Lines.of(layers, keys[0])
         own = _own_layers(lines, depths[0], depths[1], legs[0])
-        arc = (own >= 0) & (lines.g[own] != 0.0)    # also between endpoints at one depth
+        # Also between endpoints at one depth; a vertical ray is straight
+        arc = (own >= 0) & (lines.g[own] != 0.0) & (X > 0.0)
         if arc.any():
             _trace_arcs(pairs[arc], start[arc], end[arc], X[arc], own[arc], keys[0], layers,
                         columns, solved)
@@ -333,7 +346,7 @@ def _trace_arcs(
     largest = (
         np.sqrt((limit - v1) * (limit + v1)) + np.sqrt((limit - v2) * (limit + v2))
     ) / np.abs(g)
-    done = (X >= 1e-10) & (v1 > 0.0) & (v2 > 0.0) & ~layers.unusable[key][layer]
+    done = (v1 > 0.0) & (v2 > 0.0) & ~layers.unusable[key][layer]
     done &= ~turns | (np.abs(X - largest) > _EDGE_RTOL * X)
     solved[pairs[done]] = True
     done &= ~turns | (X <= largest)
@@ -364,9 +377,9 @@ def trace_turning_rays(
 
     The *pairs* are those of :func:`trace_curved_block` without *interactions*.
     """
-    pairs = pairs[solved[pairs]]
     i, j = np.divmod(pairs, len(rcv))
     X = np.sqrt((rcv[j, 0] - src[i, 0]) ** 2 + (rcv[j, 1] - src[i, 1]) ** 2)
+    pairs, i, j, X = (x[solved[pairs] & (X >= _VERTICAL)] for x in (pairs, i, j, X))
     z_s, z_r = src[i, 2], rcv[j, 2]
     z_1, z_2 = np.minimum(z_s, z_r), np.maximum(z_s, z_r)
     lines = _Lines.of(layers, velocity_key(phases[0]))

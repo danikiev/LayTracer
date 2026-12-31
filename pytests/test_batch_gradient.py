@@ -1,6 +1,6 @@
 """Batch solver in layers with velocity gradients: the results of the code that traces one ray.
 
-Issue #46.
+Issues #46 and #47.
 """
 
 import numpy as np
@@ -16,6 +16,7 @@ from test_batch import (
     _endpoints,
     _one_by_one,
     _trace,
+    _wells,
 )
 
 import laytracer
@@ -75,6 +76,20 @@ def test_results_agree_with_the_code_for_one_ray(kind):
         results = _assert_agrees_with_one_ray(*call, transcoef_method=method, **kw)
         turning += sum(np.count_nonzero(r.turning_layers >= 0) for r in results.values())
     assert turning > 10 or kind not in {"direct", "dip", "first arrivals"}
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_vertical_rays_agree_with_the_code_for_one_ray(kind):
+    for seed, method in ((3, "standard"), (4, "normalized")):
+        *_, model, kw = _case(kind, seed)
+        sources, receivers = _wells(model, kw.get("dip"))
+        results = _assert_agrees_with_one_ray(
+            sources, receivers, model, transcoef_method=method, **kw
+        )
+        for result in results.values():
+            vertical = result.ray_parameters == 0.0
+            assert np.count_nonzero(vertical) == 36
+            assert np.nanmin(result.endpoint_cosines[vertical]) == 1.0
 
 
 @pytest.mark.parametrize("kind", ["direct", "first arrivals"])
@@ -174,8 +189,9 @@ def test_turning_ray_between_two_points_on_an_interface():
 
 @pytest.mark.parametrize("kind", KINDS)
 def test_batch_solver_traces_the_ordinary_pairs(kind, monkeypatch):
-    """Only special pairs, such as vertical ones, are left for the code that traces one ray."""
+    """Vertical rays too."""
     sources, receivers, model, kw = _case(kind)
+    well = [points[::2] for points in _wells(model, kw.get("dip"))]
 
     def refuse(*args, **kwargs):
         raise AssertionError("traced one by one")
@@ -184,6 +200,8 @@ def test_batch_solver_traces_the_ordinary_pairs(kind, monkeypatch):
     monkeypatch.setattr(laytracer.api, "_trace_first_arrival", refuse)
     results = _trace(sources[4:], receivers[5:], model, **kw)
     assert all(np.isfinite(result.travel_times).any() for result in results.values())
+    for result in _trace(*well, model, **kw).values():
+        assert np.isfinite(result.travel_times).all()
 
 
 @pytest.mark.parametrize("kind", KINDS)

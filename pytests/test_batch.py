@@ -1,6 +1,6 @@
 """Batch solver: the results of the code that traces one ray, for every division of a call.
 
-Issues #43 and #44.
+Issues #43, #44 and #47.
 """
 
 import pickle
@@ -13,7 +13,7 @@ import pytest
 
 import laytracer
 from laytracer import Interaction, LayerDip, RayItinerary
-from laytracer.api import TRACE_OUTPUTS
+from laytracer.api import TRACE_OUTPUTS, _to_user_frame
 
 RECORDS = ["diagnostics", "sensitivities"]
 ARRAYS = sorted(TRACE_OUTPUTS - {"rays", *RECORDS})
@@ -49,6 +49,20 @@ def _endpoints(model, seed=5):
     receivers[4, 0] = 3e5                           # close to grazing incidence
     receivers[5, :2] = sources[5, :2] + 100.0       # steep
     return sources, receivers
+
+
+def _wells(model, dip=None):
+    """Sources and receivers along two normals of the layers, also at the same points."""
+    rng = np.random.default_rng(6)
+    points = np.zeros((20, 3))
+    points[:, :2] = np.tile([[0.0, 0.0], [3000.0, 700.0]], (10, 1))
+    points[:, 2] = rng.uniform(0.0, float(model["Depth"][8]) - 1.0, 20)
+    points[[3, 10], 2] = model["Depth"][[3, 5]]     # on an interface
+    points[16:] = points[:4]
+    points[[8, 9, 10, 11, 16, 17], 0] += [5e-11, 5e-11, 1e-6, 1e-3, 5e-11, 1e-6]
+    if dip is not None:
+        points = _to_user_frame(dip, points)
+    return points[:8], points[8:]
 
 
 def _call(name, model):
@@ -157,6 +171,20 @@ def test_results_agree_with_the_code_for_one_ray(kind, n_layers, transcoef_metho
                   _one_by_one(sources, receivers, model, **kw))
 
 
+@pytest.mark.parametrize("transcoef_method", ["standard", "normalized"])
+@pytest.mark.parametrize("kind", KINDS)
+def test_vertical_rays_agree_with_the_code_for_one_ray(kind, transcoef_method):
+    model = _model(12)
+    kw = dict(_call(kind, model), transcoef_method=transcoef_method)
+    call = *_wells(model, kw.get("dip")), model
+    results = _trace(*call, **kw)
+    _assert_agree(results, _one_by_one(*call, **kw))
+    for result in results.values():
+        vertical = result.ray_parameters == 0.0
+        assert np.count_nonzero(vertical) == 36
+        assert np.nanmin(result.endpoint_cosines[vertical]) == 1.0
+
+
 @pytest.mark.parametrize("kind", ["direct", "PP", "first arrivals"])
 def test_results_agree_with_a_fluid_layer(kind):
     """The S waves that cross the fluid have NaN outputs, and the P waves of these pairs stay."""
@@ -185,20 +213,22 @@ def test_only_the_phases_that_are_left_are_traced_one_by_one(monkeypatch):
 
 @pytest.mark.parametrize("kind", KINDS)
 def test_batch_solver_traces_the_ordinary_pairs(kind, monkeypatch):
-    """Only special pairs, such as vertical ones, are left for the code that traces one ray."""
+    """Vertical rays too, but not rays that need the bracketed root."""
     model = _model(12)
+    kw = _call(kind, model)
     sources, receivers = _endpoints(model)
+    well = [points[::2] for points in _wells(model, kw.get("dip"))]
 
     def refuse(*args, **kwargs):
         raise AssertionError("traced one by one")
 
     monkeypatch.setattr(laytracer.api, "_trace_pair", refuse)
     monkeypatch.setattr(laytracer.api, "_trace_first_arrival", refuse)
-    results = _trace(sources[4:], receivers[5:], model, **_call(kind, model))
-    for result in results.values():
-        assert np.isfinite(result.travel_times).all()
+    for call in (sources[4:], receivers[5:]), well:
+        for result in _trace(*call, model, **kw).values():
+            assert np.isfinite(result.travel_times).all()
     with pytest.raises(AssertionError, match="one by one"):
-        _trace(sources[0], sources[0], model, **_call(kind, model))
+        _trace(sources[4:], receivers[5:], model, max_iter=0, **kw)
 
 
 @pytest.mark.parametrize("n_layers", [12, 40])

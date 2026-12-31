@@ -418,7 +418,9 @@ this wave type, and zero if there is none.  Each column starts from the
 initial estimate above and takes the steps of the quadratic Newton iteration,
 always with the root :math:`C/Q`, until it meets the offset tolerance.  The
 times and the other outputs are then sums over the rows, with the equations of
-the sections below.
+the sections below.  A vertical ray needs no iteration, because its solution is
+:math:`q_j = 0`.  Its outputs that depend on :math:`p/X` use the limit
+:math:`1/X_p` of this ratio (see :ref:`wavefront-at-endpoints`).
 
 For first arrivals, the time of a head wave is :math:`X/v_n` plus one term for
 the source and one for the receiver (see `Head waves and first arrivals`_).
@@ -479,10 +481,9 @@ traces ray by ray
 - itineraries with a head wave;
 - calls that request ray paths, diagnostics or sensitivities for a velocity
   with a gradient;
-- special pairs of the other calls: vertical rays, both endpoints at one point,
-  pairs without a path, pairs that need the bracketed root of the last section,
-  offsets within rounding of the first or the last ray of a branch, and waves
-  along an interface from an endpoint on it.
+- special pairs of the other calls: pairs without a path, pairs that need the
+  bracketed root of the last section, offsets within rounding of the first or
+  the last ray of a branch, and waves along an interface from an endpoint on it.
 
 Both ways use the same equations.  Their results agree within rounding, with
 relative differences below about :math:`10^{-12}`, or :math:`10^{-11}` for the

@@ -2273,15 +2273,15 @@ def trace_rays(
     :ref:`batch-solver`). It can trace a call unless the call has an
     itinerary with a head wave, or requests ``rays``, ``diagnostics`` or
     ``sensitivities`` for a velocity with a gradient. A few rays of such a
-    call, for example vertical ones, are traced one by one, like all rays of
-    the other calls. For the travel times of direct waves in 10 layers, the
-    batch solver needs about 0.5 microseconds per ray and the other way about
-    150; with ``sensitivities``, they need about 7 and 350, and in 10 layers
-    with a gradient, about 7 and at least 600. The fixed cost of a call is
-    about 0.3 ms, or 0.6 ms with ``sensitivities`` and 1.2 ms with a gradient,
-    so one call with all sources and receivers is much faster than one call
-    for each pair. The results of the two ways agree within rounding, but not
-    always to the last digit.
+    call, for example those that need more than ``max_iter`` iterations, are
+    traced one by one, like all rays of the other calls. For the travel times
+    of direct waves in 10 layers, the batch solver needs about 0.5
+    microseconds per ray and the other way about 150; with ``sensitivities``,
+    they need about 7 and 350, and in 10 layers with a gradient, about 7 and
+    at least 600. The fixed cost of a call is about 0.3 ms, or 0.6 ms with
+    ``sensitivities`` and 1.2 ms with a gradient, so one call with all sources
+    and receivers is much faster than one call for each pair. The results of
+    the two ways agree within rounding, but not always to the last digit.
 
     ``diagnostics`` and ``sensitivities`` are lists with one Python object
     per ray. A worker needs longer to return these objects than the batch

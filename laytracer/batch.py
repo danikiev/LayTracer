@@ -9,9 +9,9 @@ rays at once, with arrays of one row per layer and one column per ray.
 They trace direct waves, reflections, transmissions and conversions in layers
 of constant velocity, and the head waves of first arrivals.  Rays in layers
 with a velocity gradient go to :mod:`laytracer.batch_gradient`.  A ray that the
-two modules do not solve, for example a vertical one, stays for the code that
-traces one ray.  The result of a ray never depends on the other rays in the
-arrays.
+two modules do not solve, for example one that needs the bracketed root, stays
+for the code that traces one ray.  The result of a ray never depends on the
+other rays in the arrays.
 """
 
 from __future__ import annotations
@@ -36,6 +36,9 @@ from .solver import _FLOAT_EPS, SolveDiagnostics, _psv_key_phase
 
 # A leg part of this thickness (m) or less does not count, as for one ray.
 _THIN = 1e-9
+
+# A ray with a smaller epicentral distance (m) is vertical, as for one ray.
+_VERTICAL = 1e-10
 
 # Numbers in one work array (rows times rays), so that the arrays of a
 # calculation stay in the cache of the processor.
@@ -254,7 +257,7 @@ def _paths(
     Returns the sources and receivers, their epicentral distances (m), the
     depths of the ends of the legs, the rays that go down in each leg, the
     layers between all these depths, the thickness of each of them in each
-    leg, and whether the path exists and has no special case.
+    leg, and whether the path exists.
     """
     i, j = np.divmod(pairs, len(rcv))
     start, end = src[i], rcv[j]
@@ -268,7 +271,7 @@ def _paths(
     rows = _layers_between(layers, depths)
     tops, bottoms = layers.tops[rows], layers.bottoms[rows]
     legs = [_thickness(tops, bottoms, z_a, z_b) for z_a, z_b in zip(depths, depths[1:])]
-    exists = X >= 1e-10
+    exists = np.ones(len(pairs), dtype=bool)
     for h, phase, z_a, z_b, going_down in zip(legs, phases, depths, depths[1:], down):
         exists &= h.any(axis=0) & ((z_b > z_a) == going_down)
         exists &= ~h[layers.unusable[velocity_key(phase)][rows]].any(axis=0)
@@ -292,7 +295,8 @@ def _solve_offsets(
     v : numpy.ndarray
         Velocities (m/s), shape ``(N,)``.
     X : numpy.ndarray
-        Epicentral distances :math:`X_R` (m), shape ``(n,)``.
+        Epicentral distances :math:`X_R` (m), shape ``(n,)``; 0 for a vertical
+        ray, which has the solution :math:`q = 0`.
     tol, max_iter
         As in :func:`~laytracer.solve`.
 
@@ -322,7 +326,7 @@ def _solve_offsets(
     m_inf = _sum(np.where(fastest, h, 0.0))
     b_inf = _sum(np.where(fastest, 0.0, lh / np.sqrt(np.where(fastest, 1.0, s))))
     q = np.where(X * (m0 - m_inf) > m0 * b_inf, (X - b_inf) / m_inf, X / m0)
-    q = q_initial = np.maximum(q, 1e-10)
+    q = q_initial = np.where(X > 0.0, np.maximum(q, 1e-10), 0.0)
 
     def terms(q):
         w = 1.0 / (1.0 + s * (q * q))
@@ -331,7 +335,7 @@ def _solve_offsets(
         return w, root, slope, q * _sum(slope) - X
 
     w, root, slope, C = terms(q)
-    converged = np.zeros(X.shape, dtype=bool)
+    converged = X == 0.0
     iterations = np.zeros(X.shape, dtype=np.int64)
     for _ in range(max_iter):
         iterations += ~converged
@@ -363,13 +367,15 @@ def _trace_block(
     """Trace *pairs* whose paths have the same *interactions*, and mark them in *solved*.
 
     *phases* has the phase of each leg.  The outputs follow from *q* with the
-    formulas of :func:`~laytracer.solve`.
+    formulas of :func:`~laytracer.solve`.  For a vertical ray, those with the
+    epicentral distance *X* in the denominator have a limit for *p* = 0.
     """
     start, end, X, depths, down, rows, legs, exists = _paths(
         pairs, src, rcv, phases, interactions, layers
     )
     tops, bottoms = layers.tops[rows], layers.bottoms[rows]
     keys = [velocity_key(phase) for phase in phases]
+    vertical = X < _VERTICAL
 
     # Legs with the same velocities share their rows of the offset equation.
     families = list(dict.fromkeys(keys))
@@ -379,7 +385,7 @@ def _trace_block(
         ])
         v = np.concatenate([layers.v[family][rows] for family in families])
         q, vmax, lmd, root, exists, iterations, q_initial, residual = _solve_offsets(
-            h, v, X, kw["tol"], kw["max_iter"]
+            h, v, np.where(vertical, 0.0, X), kw["tol"], kw["max_iter"]
         )
     if not exists.all():
         if not interactions:
@@ -391,6 +397,7 @@ def _trace_block(
             )
         return
 
+    distance = np.where(vertical, 1.0, X)   # so that no term of a vertical ray is 0/0
     root_q = np.sqrt(1.0 + q * q)
     p = q / (vmax * root_q)
     dt = h * root_q * root / v[:, None]
@@ -415,7 +422,10 @@ def _trace_block(
             dXdp,
         )
         values["cosines"] = cosines.T
-        values["curvatures"] = np.array([v_ends / (cosines**2 * dXdp), p * v_ends / X]).T
+        values["curvatures"] = np.array([
+            v_ends / (cosines**2 * dXdp),
+            np.where(vertical, v_ends / dXdp, p * v_ends / distance),
+        ]).T
     if columns["directions"] is not None:
         values["directions"] = np.where([down[0], down[-1]], 1.0, -1.0).T
     if columns["trans"] is not None or columns["complex"] is not None:
@@ -431,17 +441,18 @@ def _trace_block(
         _store_diagnostics(
             columns["diagnostics"], pairs, "q_newton",
             q_initial / (vmax * np.sqrt(1.0 + q_initial * q_initial)), p, iterations, q_initial,
-            q, residual, q * dXdq / X, 1.0 / (root_q * (root_q + q)),
+            q, residual, np.where(vertical, 1.0, q * dXdq / distance),
+            1.0 / (root_q * (root_q + q)),
         )
     if columns["sensitivities"] is not None:
         _store_sensitivities(
-            columns["sensitivities"], pairs, start, end, X, depths, legs, keys, down, layers,
-            rows, root_q * root, q * lmd * root, p, dXdp,
+            columns["sensitivities"], pairs, start, end, np.where(X > 1e-12, X, np.inf), depths,
+            legs, keys, down, layers, rows, root_q * root, q * lmd * root, p, dXdp,
         )
     if columns["rays"] is not None:
         slopes = dict(zip(families, np.split(q * lmd * root, len(families))))
-        _store_paths(pairs, start, end, X, [
-            _leg_points(tops, bottoms, h, h * slopes[key], z_a, z_b, going_down)
+        _store_paths(pairs, start, end, distance, [
+            _leg_points(tops, bottoms, h, h * slopes[key], z_a, z_b, going_down, vertical)
             for h, key, z_a, z_b, going_down in zip(legs, keys, depths, depths[1:], down)
         ], columns["rays"])
     solved[pairs] = True
@@ -451,7 +462,7 @@ def _trace_horizontal(
     pairs: np.ndarray, src: np.ndarray, rcv: np.ndarray, phase: str, ma: ModelArrays,
     columns: dict, solved: np.ndarray,
 ) -> None:
-    """Trace the direct waves of the *pairs* with both endpoints at one depth."""
+    """Trace the direct waves of the *pairs* with both endpoints at one depth, or at one point."""
     i, j = np.divmod(pairs, len(rcv))
     level = np.abs(src[i, 2] - rcv[j, 2]) <= _THIN
     if not level.any():
@@ -460,23 +471,33 @@ def _trace_horizontal(
     layer = np.searchsorted(ma.depths, np.minimum(src[i, 2], rcv[j, 2]), side="right") - 1
     layer = np.maximum(layer, 0)
     v = (ma.vp if phase == "P" else ma.vs)[layer]
-    level &= (X >= 1e-10) & (v > 0.0)
+    point = level & (X < _VERTICAL)
+    level &= ~point & (v > 0.0)
     values = {}
     if columns["tstar"] is not None:
         quality = ma.qp if phase == "P" else ma.qs
         quality = np.zeros(len(pairs)) if quality is None else quality[layer]
         level &= np.isfinite(quality) & (quality > 0.0)
         values["tstar"] = X[level] / (v[level] * quality[level])
-    pairs, i, j, X, v = pairs[level], i[level], j[level], X[level], v[level]
-    _store(columns, pairs, {
+    X, v = X[level], v[level]
+    _store(columns, pairs[level], {
         **values, "tt": X / v, "p": 1.0 / v, "spread": X * v, "trans": 1.0, "complex": 1.0,
         "dxdp": np.inf, "cosines": 0.0, "curvatures": 1.0 / X[:, None, None], "directions": 0.0,
     })
+    # At one point, the ray has no direction, and the outputs that depend on it stay NaN.
+    _store(columns, pairs[point], {
+        "tt": 0.0, "p": 0.0, "tstar": 0.0, "spread": 0.0, "trans": 1.0, "complex": 1.0,
+    })
+    if columns["diagnostics"] is not None:
+        _store_diagnostics(columns["diagnostics"], pairs[level], "q_newton", 1.0 / v, 1.0 / v)
+        _store_diagnostics(
+            columns["diagnostics"], pairs[point], "q_newton", 0.0, 0.0, q_initial=0.0, q=0.0,
+            conditioning=1.0, margin=1.0,
+        )
+    pairs, i, j = (x[level | point] for x in (pairs, i, j))
     if columns["rays"] is not None:
         for pair, one, other in zip(pairs, i, j):
             columns["rays"][pair] = np.array([src[one], rcv[other]])
-    if columns["diagnostics"] is not None:
-        _store_diagnostics(columns["diagnostics"], pairs, "q_newton", 1.0 / v, 1.0 / v)
     if columns["sensitivities"] is not None:
         for pair, one, other in zip(pairs, i, j):
             columns["sensitivities"][pair] = _horizontal_path_sensitivity(
@@ -894,18 +915,23 @@ def _store(columns: dict, pairs: np.ndarray, values: dict) -> None:
 
 def _leg_points(
     tops: np.ndarray, bottoms: np.ndarray, h: np.ndarray, dx: np.ndarray, z_a, z_b, down,
+    vertical=False,
 ) -> list[np.ndarray]:
     """Points where each ray leaves the layers of a leg from *z_a* to *z_b*.
 
     Returns one row per layer, in the order of the ray: the offset *dx* in
-    the layer, the depth of the point, and whether the ray crosses the layer.
+    the layer, the depth of the point, and whether the path has the point.  A
+    *vertical* ray has only the last point of the leg.
     """
+    on_path = h > 0.0
+    if np.any(vertical):
+        on_path &= ~vertical | (np.arange(len(h))[:, None] == _end_layers(h, ~down))
     z = np.where(
         down,
         np.minimum(bottoms[:, None], np.maximum(z_a, z_b)),
         np.maximum(tops[:, None], np.minimum(z_a, z_b)),
     )
-    return [np.where(down, rows, rows[::-1]) for rows in (dx, z, h > 0.0)]
+    return [np.where(down, rows, rows[::-1]) for rows in (dx, z, on_path)]
 
 
 def _store_paths(
