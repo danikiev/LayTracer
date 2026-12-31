@@ -1,0 +1,292 @@
+"""Batch solver in layers with velocity gradients: the results of the code that traces one ray.
+
+Issue #46.
+"""
+
+import numpy as np
+import pandas as pd
+import pytest
+from scipy.optimize import minimize_scalar
+from test_batch import (
+    ARRAYS,
+    KINDS,
+    _assert_agree,
+    _assert_same,
+    _call,
+    _endpoints,
+    _one_by_one,
+    _trace,
+)
+
+import laytracer
+
+pytestmark = pytest.mark.filterwarnings("error::RuntimeWarning")
+
+
+def _frame(depths, vp, gradients, ratio=1.75):
+    """A model with the density and the quality factors that all outputs need."""
+    depths, vp, gradients = (np.array(x, dtype=float) for x in (depths, vp, gradients))
+    return pd.DataFrame({
+        "Depth": depths, "Vp": vp, "Vs": vp / ratio, "Rho": 310.0 * vp**0.25, "Qp": vp / 40.0,
+        "Qs": vp / 80.0, "dVp_dz": gradients, "dVs_dz": gradients / ratio,
+    })
+
+
+def _model(n_layers=12, seed=3, steps=True):
+    """Random layers down to about 5 km, one in four without a gradient.
+
+    The third row has no thickness.  Without *steps*, the velocities at an
+    interface are equal, except for a rounding error.
+    """
+    rng = np.random.default_rng(seed)
+    thickness = rng.uniform(0.5, 1.5, n_layers)
+    thickness[2] = 0.0
+    thickness *= 5000.0 / thickness.sum()
+    gradients = rng.choice([0.0, -0.3, 0.6, 1.5], n_layers)
+    vp = 2500.0 + np.concatenate(([0.0], np.cumsum(gradients * thickness)[:-1]))
+    ratio = 1.7
+    if steps:
+        vp = vp * rng.uniform(0.85, 1.15, n_layers)
+        ratio = rng.uniform(1.6, 2.1, n_layers)
+    return _frame(np.concatenate(([0.0], np.cumsum(thickness)[:-1])), vp, gradients, ratio)
+
+
+def _case(kind, seed=3):
+    """Endpoints, model and arguments of a kind of call."""
+    model = _model(seed=seed)
+    if kind == "dip":       # the endpoints reach far above the first interface and below the last
+        model.loc[[0, 11], ["dVp_dz", "dVs_dz"]] = 0.0
+    return *_endpoints(model), model, dict(_call(kind, model), requested=ARRAYS)
+
+
+def _assert_agrees_with_one_ray(sources, receivers, model, rtol=1e-9, **kw):
+    """Compare a call with the code that traces one ray, and return its results."""
+    kw = {"requested": ARRAYS, "tol": 1e-9, **kw}
+    results = _trace(sources, receivers, model, **kw)
+    _assert_agree(results, _one_by_one(sources, receivers, model, **kw), kw["requested"], rtol)
+    return results
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_results_agree_with_the_code_for_one_ray(kind):
+    turning = 0
+    for seed, method in ((3, "standard"), (4, "normalized")):
+        *call, kw = _case(kind, seed)
+        results = _assert_agrees_with_one_ray(*call, transcoef_method=method, **kw)
+        turning += sum(np.count_nonzero(r.turning_layers >= 0) for r in results.values())
+    assert turning > 10 or kind not in {"direct", "dip", "first arrivals"}
+
+
+@pytest.mark.parametrize("kind", ["direct", "first arrivals"])
+def test_velocities_without_steps_at_the_interfaces(kind):
+    """The S velocities on both sides of an interface can differ by a rounding error."""
+    for seed in range(4):
+        model = _model(seed=seed, steps=False)
+        _assert_agrees_with_one_ray(*_endpoints(model), model, **_call(kind, model))
+
+
+@pytest.mark.parametrize("depths, vp, gradients", [
+    ([0.0, 500.0, 1500.0], [2500.0, 3000.0, 3000.0], [0.0, 0.0, 0.5]),
+    ([0.0, 800.0, 2000.0], [2000.0, 2600.0, 2500.0], [0.5, 0.0, 0.8]),
+    ([0.0, 800.0, 2000.0], [2000.0, 3000.0, 2600.0], [-0.1, -0.5, -0.2]),
+    ([0.0, 1000.0, 2500.0], [3000.0, 2600.0, 3200.0], [-0.4, 0.4, 0.4]),
+], ids=["constant layer as fast as the next top", "first layer", "above", "channel"])
+@pytest.mark.parametrize("kind", ["direct", "first arrivals"])
+def test_turning_rays_of_simple_models(kind, depths, vp, gradients):
+    """Endpoints in all layers and at the interfaces."""
+    model = _frame(depths, vp, gradients)
+    z = np.array([0.0, 100.0, *depths[1:], depths[1] + 300.0, depths[2] + 700.0])
+    sources = np.column_stack([np.zeros((6, 2)), z])
+    x = np.array([300.0, 2000.0, 7000.0, 30000.0])
+    receivers = np.column_stack([np.tile(x, 6), np.zeros(24), np.repeat(z, 4)])
+    results = _assert_agrees_with_one_ray(
+        sources, receivers, model, source_phase=["P", "SV"], first_arrival=kind != "direct"
+    )
+    assert np.count_nonzero(results["P"].turning_layers >= 0) > 10
+
+
+def test_no_ray_is_missed_next_to_a_caustic():
+    """Two rays appear at the smallest offset of the lower layer, beyond a shadow zone."""
+    model = _frame([0.0, 1000.0], [2000.0, 2200.0], [0.5, 0.8])
+
+    def offset(u):
+        r = [np.sqrt((u - v) * (u + v)) for v in (2000.0, 2500.0, 2200.0)]
+        return 2.0 * (r[0] - r[1]) / 0.5 + 2.0 * r[2] / 0.8
+
+    caustic = minimize_scalar(offset, bounds=(2500.0, 4000.0), method="bounded",
+                              options={"xatol": 1e-9}).fun
+    distance = np.array([-1e-3, -1e-6, -1e-9, 1e-9, 1e-6, 1e-3])
+    receivers = np.column_stack([caustic * (1.0 + distance), np.zeros((6, 2))])
+    names = ["travel_times", "ray_parameters", "turning_layers", "kmah_indices"]
+    results = _assert_agrees_with_one_ray([0.0, 0.0, 0.0], receivers, model, requested=names)
+    assert np.isfinite(results["P"].travel_times).tolist() == [False] * 3 + [True] * 3
+    assert results["P"].turning_layers.tolist() == [-1] * 3 + [1] * 3
+
+
+@pytest.mark.parametrize("v_0, g", [(1800.0, 0.7), (6500.0, -0.7)], ids=["below", "above"])
+@pytest.mark.parametrize("first_arrival", [False, True])
+def test_divided_layer_gives_the_closed_form(first_arrival, v_0, g):
+    """The rays turn in different parts of one layer that is divided at random depths."""
+    rng = np.random.default_rng(1)
+    depths = np.concatenate(([0.0], np.sort(rng.uniform(50.0, 6000.0, 25))))
+    model = _frame(depths, v_0 + g * depths, np.full(26, g)).assign(Rho=2500.0, Qp=80.0)
+    sources = np.column_stack([rng.uniform(-3e3, 3e3, (12, 2)), rng.uniform(0.0, 5e3, 12)])
+    receivers = np.column_stack([rng.uniform(-8e3, 8e3, (20, 2)), rng.uniform(0.0, 5e3, 20)])
+    kw = dict(requested=ARRAYS, tol=1e-9, first_arrival=first_arrival)
+    result = _trace(sources, receivers, model, **kw)["P"]
+
+    delta = (receivers - sources[:, None]).reshape(-1, 3)
+    X, r = np.hypot(delta[:, 0], delta[:, 1]), np.linalg.norm(delta, axis=1)
+    v_1, v_2 = np.repeat(v_0 + g * sources[:, 2], 20), np.tile(v_0 + g * receivers[:, 2], 12)
+    W = np.sqrt(v_1 * v_2 + (0.5 * g * r) ** 2)
+    time = np.arccosh(1.0 + (g * r) ** 2 / (2.0 * v_1 * v_2)) / abs(g)
+    for name, values in (("travel_times", time), ("ray_parameters", X / (r * W)),
+                         ("tstar", time / 80.0), ("spreading", r * W), ("trans_product", 1.0)):
+        np.testing.assert_allclose(getattr(result, name), values, rtol=1e-9, err_msg=name)
+    assert len(np.unique(result.turning_layers)) > 10
+
+
+@pytest.mark.parametrize("depth", [1000.1, 1500.0], ids=["at an interface", "in a layer"])
+def test_rays_that_are_almost_horizontal_at_an_endpoint(depth):
+    """The curvature of the wavefront stays finite there, but dX/dp does not.
+
+    The interface has the same velocity on both sides, except for a rounding error.
+    """
+    bottom = 2000.0 + 0.7 * 1000.1
+    model = _frame([0.0, 1000.1], [2000.0, np.nextafter(bottom, 0.0)], [0.7, 0.7])
+    v_1, v_2 = 2000.0 + 0.7 * 300.0, 2000.0 + 0.7 * depth
+    x = np.sqrt((v_2 - v_1) * (v_2 + v_1)) / 0.7 * (1.0 + np.array([1e-10, 1e-8, 1e-6]))
+    receivers = np.column_stack([x, np.zeros(3), np.full(3, depth)])
+    result = _trace([0.0, 0.0, 300.0], receivers, model, requested=ARRAYS)["P"]
+    assert result.turning_layers.tolist() == [1, 1, 1]
+    expected = np.outer(result.ray_parameters / x, [v_1, v_1, v_2, v_2])
+    np.testing.assert_allclose(result.wavefront_curvatures.reshape(3, 4), expected, rtol=1e-12)
+
+
+def test_turning_ray_between_two_points_on_an_interface():
+    """It turns in the layer above them, and has no leg between the endpoints."""
+    model = _frame([0.0, 800.0], [3000.0, 3500.0], [-0.6, 0.0])
+    call = [0.0, 0.0, 800.0], [20000.0, 0.0, 800.0], model
+    result = _assert_agrees_with_one_ray(*call)["P"]
+    assert result.turning_layers.tolist() == [0]
+    np.testing.assert_allclose(result.travel_times, np.arcsinh(0.3 * 20000.0 / 2520.0) / 0.3)
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_batch_solver_traces_the_ordinary_pairs(kind, monkeypatch):
+    """Only special pairs, such as vertical ones, are left for the code that traces one ray."""
+    sources, receivers, model, kw = _case(kind)
+
+    def refuse(*args, **kwargs):
+        raise AssertionError("traced one by one")
+
+    monkeypatch.setattr(laytracer.api, "_trace_pair", refuse)
+    monkeypatch.setattr(laytracer.api, "_trace_first_arrival", refuse)
+    results = _trace(sources[4:], receivers[5:], model, **kw)
+    assert all(np.isfinite(result.travel_times).any() for result in results.values())
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_results_do_not_depend_on_the_division_of_a_call(kind, monkeypatch):
+    *call, kw = _case(kind)
+    expected = _trace(*call, **kw)
+    for size in (1, 7):
+        _assert_same(_trace(*call, rays_per_chunk=size, **kw), expected)
+    for numbers in (1, 60, 10**7):
+        monkeypatch.setattr(laytracer.batch, "_BLOCK", numbers)
+        _assert_same(_trace(*call, **kw), expected)
+
+
+@pytest.mark.parametrize("n_layers", [40, 120])
+def test_many_layers_with_steps_to_lower_velocities(n_layers):
+    """The velocity increases in each layer and decreases at each interface, or the reverse."""
+    depths = np.linspace(0.0, 6000.0, n_layers, endpoint=False)
+    names = ["travel_times", "ray_parameters", "turning_layers", "kmah_indices"]
+    for steps in (-1.0, 1.0):
+        gradients = np.full(n_layers, 0.6 - 0.5 * steps)
+        model = _frame(depths, 2000.0 + 0.6 * depths, gradients)
+        _assert_agrees_with_one_ray(
+            [[0.0, 0.0, 700.0], [0.0, 0.0, 2510.0]],
+            [[x, 0.0, z] for x in (900.0, 4000.0, 9000.0) for z in (0.0, 1900.0)], model,
+            requested=names,
+        )
+
+
+@pytest.mark.parametrize("kind", ["direct", "PP", "first arrivals"])
+def test_results_agree_with_a_fluid_layer(kind):
+    """The S waves that cross the fluid have NaN outputs."""
+    sources, receivers, model, kw = _case(kind)
+    model.loc[5, ["Vs", "Qs", "dVs_dz"]] = 0.0
+    results = _assert_agrees_with_one_ray(sources, receivers, model, **kw)
+    if "SV" in results:
+        reached = np.isfinite(results["SV"].travel_times)
+        assert reached.any() and not reached.all()
+
+
+def test_s_waves_along_the_boundary_of_a_fluid():
+    """They run in the solid, where the velocity increases towards the fluid."""
+    model = _frame([0.0, 1000.0], [2000.0, 1500.0], [0.8, 0.0])
+    model.loc[1, "Vs"] = 0.0
+    receivers = [[x, 0.0, z] for x in (3000.0, 9000.0, 20000.0) for z in (0.0, 400.0)]
+    results = _assert_agrees_with_one_ray([0.0, 0.0, 100.0], receivers, model,
+                                          source_phase="SV", first_arrival=True)
+    assert results["SV"].branches.tolist() == [-1, -1, 1, 1, 1, 1]
+
+
+@pytest.mark.parametrize("vp, z, row", [
+    ([2000.0, 3000.0, 4000.0, 3500.0], 100.0, 2),       # endpoints above the interface
+    ([4000.0, 3000.0, 2000.0, 2500.0], 900.0, 1),       # and below it
+])
+def test_waves_along_a_repeated_depth(vp, z, row):
+    """The branch is the row of the interface that belongs to the layer of the wave."""
+    model = _frame([0.0, 500.0, 500.0, 1000.0], vp, [0.1, 0.0, -0.1, 0.0])
+    results = _assert_agrees_with_one_ray([0.0, 0.0, z], [[6000.0, 0.0, z], [-9000.0, 0.0, z]],
+                                          model, first_arrival=True)
+    assert results["P"].branches.tolist() == [row, row]
+
+
+def test_a_wave_from_an_endpoint_on_its_interface_has_no_turning_layer():
+    """This pair goes back to the code for one ray, after its direct wave was a turning ray."""
+    model = _frame([0.0, 500.0, 1500.0], [2000.0, 3500.0, 3000.0], [0.5, 0.0, 0.8])
+    call = [0.0, 0.0, 500.0], [[12000.0, 0.0, 0.0]], model
+    assert _trace(*call, requested=ARRAYS)["P"].turning_layers.tolist() == [2]
+    result = _assert_agrees_with_one_ray(*call, first_arrival=True)["P"]
+    assert result.branches.tolist() == [1] and result.turning_layers.tolist() == [-1]
+
+
+@pytest.mark.parametrize("value", [None, np.nan, 0.0])
+@pytest.mark.parametrize("kind, column, row, output", [
+    ("direct", "Qp", 2, "tstar"),                   # of the turning layer
+    ("direct", "Rho", 1, "trans_product"),
+    ("PP", "Qp", 1, "tstar"),
+    ("first arrivals", "Qp", 3, "tstar"),           # along the interface
+])
+def test_missing_and_invalid_values_of_a_layer(kind, column, row, output, value):
+    """The errors are those of the code that traces one ray."""
+    model = _frame([0.0, 500.0, 1500.0, 3000.0], [2000.0, 2300.0, 3000.0, 6000.0],
+                   [0.5, 0.6, 0.8, 0.0])
+    if value is None:
+        del model[column]
+    else:
+        model.loc[row, column] = value
+    kw = {"direct": {}, "first arrivals": dict(first_arrival=True),
+          "PP": dict(reflection=[(3000.0, "P")])}[kind]
+    call = [0.0, 0.0, 0.0], [20000.0 if kind == "first arrivals" else 8000.0, 0.0, 0.0], model
+    with pytest.raises(ValueError) as expected:
+        _one_by_one(*call, requested={"travel_times", output}, **kw)
+    with pytest.raises(ValueError) as actual:
+        _trace(*call, requested={"travel_times", output}, **kw)
+    assert str(actual.value) == str(expected.value)
+
+
+@pytest.mark.parametrize("gradients, depth", [([0.5, -0.5], 6000.0), ([-2.5, 0.0], 1500.0)],
+                         ids=["below the last interface", "inside a layer"])
+def test_velocities_must_stay_positive(gradients, depth):
+    """The errors are those of the code that traces one ray."""
+    model = _frame([0.0, 1000.0], [2000.0, 2500.0], gradients)
+    call = [0.0, 0.0, 100.0], [500.0, 0.0, depth], model
+    with pytest.raises(ValueError, match="zero or negative") as expected:
+        _one_by_one(*call, requested=["travel_times"])
+    with pytest.raises(ValueError) as actual:
+        _trace(*call, requested=["travel_times"])
+    assert str(actual.value) == str(expected.value)

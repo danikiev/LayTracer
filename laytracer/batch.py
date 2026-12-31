@@ -7,9 +7,11 @@ functions here run the same iteration and the same output formulas for many
 rays at once, with arrays of one row per layer and one column per ray.
 
 They trace direct waves, reflections, transmissions and conversions in layers
-of constant velocity, and the head waves of first arrivals.  A ray that they
-do not solve, for example a vertical one, stays for the code that traces one
-ray.  The result of a ray never depends on the other rays in the arrays.
+of constant velocity, and the head waves of first arrivals.  Rays in layers
+with a velocity gradient go to :mod:`laytracer.batch_gradient`.  A ray that the
+two modules do not solve, for example a vertical one, stays for the code that
+traces one ray.  The result of a ray never depends on the other rays in the
+arrays.
 """
 
 from __future__ import annotations
@@ -44,9 +46,11 @@ def can_trace(source_phase: str, kw: dict) -> bool:
     """Return whether the batch solver has the waves and the outputs of a call.
 
     *kw* has the arguments of the functions that trace one ray.  The batch
-    solver has no head-wave itineraries, and no gradients of the velocities
-    that the outputs depend on.  It leaves a model without valid densities to
-    the checks of the coefficients.
+    solver has no head-wave itineraries.  If a velocity that the outputs
+    depend on has a gradient, it has no ray paths, diagnostics and
+    sensitivities.  It leaves a model without valid densities, or with a
+    gradient that makes a velocity zero or negative in a layer, to the checks
+    of the code that traces one ray.
     """
     interactions = kw["ordered_interactions"] or ()
     phases = {source_phase, *(item.outgoing_phase for item in interactions)}
@@ -56,11 +60,15 @@ def can_trace(source_phase: str, kw: dict) -> bool:
         valid_density = ma.rho is not None and np.all(np.isfinite(ma.rho) & (ma.rho > 0.0))
         if source_phase != "SH":
             phases.update(("P", "SV"))  # their coefficients depend on both velocities
-    return bool(
-        valid_density
-        and all(item.kind != "head" for item in interactions)
-        and all(ma.gradient(phase) is None for phase in phases)
-    )
+    curved = [phase for phase in phases if ma.gradient(phase) is not None]
+    if curved and (kw["need_rays"] or kw["need_diagnostics"] or kw["need_sensitivities"]):
+        return False
+    for phase in curved:
+        v, g = ma.vp if phase == "P" else ma.vs, ma.gradient(phase)
+        end = v + g * np.diff(ma.depths, append=ma.depths[-1])
+        if not np.all((g == 0.0) | ((v > 0.0) & (end > 0.0))):
+            return False
+    return bool(valid_density and all(item.kind != "head" for item in interactions))
 
 
 def trace_tile(
@@ -99,19 +107,34 @@ def trace_tile(
         The pairs that are traced for each phase.  The others have no such
         path, or are special cases of the functions that trace one ray.
     """
+    from .batch_gradient import trace_curved_block, trace_interface_waves, trace_turning_rays
+
     layers = _thick_layers(kw["ma"], kw["need_tstar"])
     solved = {}
     for source_phase in source_phases:
         out, done = columns[source_phase], np.zeros(len(src) * len(rcv), dtype=bool)
         for pairs, interactions in groups:
             phases = [source_phase, *(item.outgoing_phase for item in interactions)]
-            n_rows = len(layers.tops) * len({velocity_key(phase) for phase in phases})
+            families = {velocity_key(phase) for phase in phases}
+            curved = any(layers.g[key].any() for key in families)
+            n_rows = len(layers.tops) * len(phases if curved else families)
             size = max(1, _BLOCK // n_rows)
             for k in range(0, len(pairs), size):
-                block = pairs[k:k + size]
-                _trace_block(block, src, rcv, phases, interactions, layers, kw, out, done)
+                call = pairs[k:k + size], src, rcv, phases, interactions, layers, kw, out, done
+                if not curved:
+                    _trace_block(*call)
+                    continue
+                trace_curved_block(*call)
+                if not interactions:
+                    trace_turning_rays(*call)
         if first_arrival:
-            _trace_first_arrivals(src, rcv, velocity_key(source_phase), layers, out, done)
+            key = velocity_key(source_phase)
+            curved = layers.g[key].any()
+            (trace_interface_waves if curved else _trace_first_arrivals)(
+                src, rcv, key, layers, out, done
+            )
+        # The code that traces one ray writes no turning layer and KMAH index for a head wave.
+        _store(out, np.flatnonzero(~done), {"turning": -1, "kmah": 0})
         solved[source_phase] = done
     return solved
 
@@ -135,12 +158,16 @@ class _Layers:
         top and the last one no bottom, so these are infinite.
     v, quality : dict of numpy.ndarray
         Velocities (m/s) and quality factors under the keys ``"Vp"`` and
-        ``"Vs"``, shape ``(L,)``; infinite where they are not positive.
+        ``"Vs"``, shape ``(L,)``; infinite where they are not positive.  A
+        velocity with a gradient is that at the ``Depth`` of its row.
+    g : dict of numpy.ndarray
+        Velocity gradients (1/s) under the same keys, shape ``(L,)``.
     unusable : dict of numpy.ndarray of bool
         Under the same keys, the layers without a positive velocity, or
         without a quality factor that the outputs need.
     material : numpy.ndarray
-        P velocity, S velocity and density, shape ``(3, L)``.
+        P velocity, S velocity and density, shape ``(3, 2, L)``: at the top
+        of each layer and at its bottom.
     """
 
     rows: np.ndarray
@@ -149,6 +176,7 @@ class _Layers:
     bottoms: np.ndarray
     v: dict[str, np.ndarray]
     quality: dict[str, np.ndarray]
+    g: dict[str, np.ndarray]
     unusable: dict[str, np.ndarray]
     material: np.ndarray
 
@@ -169,10 +197,16 @@ def _thick_layers(ma: ModelArrays, need_tstar: bool) -> _Layers:
 
     v = {"Vp": positive(ma.vp), "Vs": positive(ma.vs)}
     quality = {"Vp": positive(ma.qp), "Vs": positive(ma.qs)}
+    g = {
+        key: np.zeros(len(tops)) if gradient is None else gradient[keep]
+        for key, gradient in (("Vp", ma.gp), ("Vs", ma.gs))
+    }
     unusable = {key: np.isinf(v[key]) | (need_tstar & np.isinf(quality[key])) for key in v}
-    material = np.array([ma.vp[keep], ma.vs[keep], positive(ma.rho)])
+    vp, vs, rho = ma.vp[keep], ma.vs[keep], positive(ma.rho)
+    height = np.append(depths[1:], depths[-1]) - depths
+    material = np.array([[vp, vp + g["Vp"] * height], [vs, vs + g["Vs"] * height], [rho, rho]])
     return _Layers(
-        np.flatnonzero(keep), depths, tops, bottoms, v, quality, unusable, material
+        np.flatnonzero(keep), depths, tops, bottoms, v, quality, g, unusable, material
     )
 
 
@@ -209,6 +243,36 @@ def _sum(terms: np.ndarray) -> np.ndarray:
     if terms.shape[1] > 1:
         return np.add.reduce(terms, axis=0)
     return np.add.accumulate(terms, axis=0)[-1]
+
+
+def _paths(
+    pairs: np.ndarray, src: np.ndarray, rcv: np.ndarray, phases: list[str], interactions: tuple,
+    layers: _Layers,
+) -> tuple:
+    """Geometry of the paths of *pairs* with the same *interactions*.
+
+    Returns the sources and receivers, their epicentral distances (m), the
+    depths of the ends of the legs, the rays that go down in each leg, the
+    layers between all these depths, the thickness of each of them in each
+    leg, and whether the path exists and has no special case.
+    """
+    i, j = np.divmod(pairs, len(rcv))
+    start, end = src[i], rcv[j]
+    X = np.sqrt((end[:, 0] - start[:, 0]) ** 2 + (end[:, 1] - start[:, 1]) ** 2)
+    depths = [start[:, 2], *(np.full(len(pairs), item.depth) for item in interactions), end[:, 2]]
+    # The first leg goes down or up, and only a reflection changes the direction.
+    down = [depths[1] > depths[0]]
+    for item in interactions:
+        down.append(~down[-1] if item.kind == "reflect" else down[-1])
+
+    rows = _layers_between(layers, depths)
+    tops, bottoms = layers.tops[rows], layers.bottoms[rows]
+    legs = [_thickness(tops, bottoms, z_a, z_b) for z_a, z_b in zip(depths, depths[1:])]
+    exists = X >= 1e-10
+    for h, phase, z_a, z_b, going_down in zip(legs, phases, depths, depths[1:], down):
+        exists &= h.any(axis=0) & ((z_b > z_a) == going_down)
+        exists &= ~h[layers.unusable[velocity_key(phase)][rows]].any(axis=0)
+    return start, end, X, depths, down, rows, legs, exists
 
 
 # =======================================================================
@@ -301,23 +365,11 @@ def _trace_block(
     *phases* has the phase of each leg.  The outputs follow from *q* with the
     formulas of :func:`~laytracer.solve`.
     """
-    i, j = np.divmod(pairs, len(rcv))
-    start, end = src[i], rcv[j]
-    X = np.sqrt((end[:, 0] - start[:, 0]) ** 2 + (end[:, 1] - start[:, 1]) ** 2)
-    depths = [start[:, 2], *(np.full(len(pairs), item.depth) for item in interactions), end[:, 2]]
-    # The first leg goes down or up, and only a reflection changes the direction.
-    down = [depths[1] > depths[0]]
-    for item in interactions:
-        down.append(~down[-1] if item.kind == "reflect" else down[-1])
-
-    rows = _layers_between(layers, depths)
+    start, end, X, depths, down, rows, legs, exists = _paths(
+        pairs, src, rcv, phases, interactions, layers
+    )
     tops, bottoms = layers.tops[rows], layers.bottoms[rows]
     keys = [velocity_key(phase) for phase in phases]
-    legs = [_thickness(tops, bottoms, z_a, z_b) for z_a, z_b in zip(depths, depths[1:])]
-    exists = X >= 1e-10
-    for h, key, z_a, z_b, going_down in zip(legs, keys, depths, depths[1:], down):
-        exists &= h.any(axis=0) & ((z_b > z_a) == going_down)
-        exists &= ~h[layers.unusable[key][rows]].any(axis=0)
 
     # Legs with the same velocities share their rows of the offset equation.
     families = list(dict.fromkeys(keys))
@@ -508,19 +560,27 @@ def _earliest_head_waves(
     return earliest, layer
 
 
+def _parts(src: np.ndarray, rcv: np.ndarray, size: int):
+    """Yield parts of a tile with up to ``_BLOCK`` pairs, and up to *size* sources and receivers.
+
+    Each part has the pairs, sources, receivers and epicentral distances (m).
+    """
+    n_src = max(1, min(len(src), size, max(math.isqrt(_BLOCK), _BLOCK // max(1, len(rcv)))))
+    n_rcv = min(size, _BLOCK // n_src)
+    for i, j in product(range(0, len(src), n_src), range(0, len(rcv), n_rcv)):
+        a, b = src[i:i + n_src], rcv[j:j + n_rcv]
+        X = np.sqrt((b[:, 0] - a[:, None, 0]) ** 2 + (b[:, 1] - a[:, None, 1]) ** 2)
+        yield np.arange(i, i + len(a))[:, None] * len(rcv) + np.arange(j, j + len(b)), a, b, X
+
+
 def _trace_first_arrivals(
     src: np.ndarray, rcv: np.ndarray, key: str, layers: _Layers, columns: dict,
     solved: np.ndarray,
 ) -> None:
     """Replace the direct wave of the *solved* pairs by a head wave that arrives before it."""
     v = layers.v[key]
-    # Parts of the tile with up to _BLOCK pairs, and up to _BLOCK numbers for their endpoints
-    size = max(1, _BLOCK // len(v))
-    n_src = max(1, min(len(src), size, max(math.isqrt(_BLOCK), _BLOCK // max(1, len(rcv)))))
-    n_rcv = min(size, _BLOCK // n_src)
-    for i, j in product(range(0, len(src), n_src), range(0, len(rcv), n_rcv)):
-        a, b = src[i:i + n_src], rcv[j:j + n_rcv]
-        X = np.sqrt((b[:, 0] - a[:, None, 0]) ** 2 + (b[:, 1] - a[:, None, 1]) ** 2)
+    size = max(1, _BLOCK // len(v))     # up to _BLOCK numbers for the endpoints of a part
+    for pairs, a, b, X in _parts(src, rcv, size):
         time, layer = _earliest_head_waves(layers.tops, layers.bottoms, v, a[:, 2], b[:, 2], X)
         # Endpoints below the interface: the same in the model turned upside down
         time_above, layer_above = _earliest_head_waves(
@@ -529,7 +589,6 @@ def _trace_first_arrivals(
         down = time <= time_above
         layer = np.where(down, layer, len(v) - 1 - layer_above)
         time = np.minimum(time, time_above)
-        pairs = np.arange(i, i + len(a))[:, None] * len(rcv) + np.arange(j, j + len(b))
         earlier = solved[pairs] & (time < columns["tt"][pairs])
         pairs, X, time, layer, down = (x[earlier] for x in (pairs, X, time, layer, down))
         for k in range(0, len(pairs), size):
@@ -615,14 +674,14 @@ def _trace_head_waves(
 def _coefficient_product(
     legs: list[np.ndarray], phases: list[str], down: list[np.ndarray], interactions: tuple,
     first_layer: int, tops: np.ndarray, material: np.ndarray,
-    p: np.ndarray, q: np.ndarray, vmax: np.ndarray, method: str,
+    p: np.ndarray, q: np.ndarray | None, vmax: np.ndarray | None, method: str,
 ) -> np.ndarray:
     """Complex product of the interface coefficients along each ray.
 
     *legs* has the thicknesses of each leg in the layers from *first_layer*
-    on, and *down* the rays that go down in it.  The products are not in
-    place: NumPy rounds a complex product in place in another way if the
-    array has only one number.
+    on, and *down* the rays that go down in it.  A turning ray has no *q* and
+    *vmax*.  The products are not in place: NumPy rounds a complex product in
+    place in another way if the array has only one number.
     """
     total = np.ones(len(p), dtype=complex)
     for leg, (h, phase, going_down) in enumerate(zip(legs, phases, down)):
@@ -634,7 +693,7 @@ def _coefficient_product(
             incident = np.where(going_down[ray], upper, upper + 1)
             values = _coefficients(
                 "T", phase, phase, incident, 2 * upper + 1 - incident, material,
-                p[ray], q[ray], vmax[ray], method,
+                *(None if x is None else x[ray] for x in (p, q, vmax)), method,
             )
             starts = np.flatnonzero(np.diff(ray, prepend=-1))
             total[ray[starts]] = total[ray[starts]] * np.multiply.reduceat(values, starts)
@@ -651,7 +710,7 @@ def _coefficient_product(
 
 def _coefficients(
     kind: str, incoming: str, outgoing: str, a: np.ndarray, b: np.ndarray, material: np.ndarray,
-    p: np.ndarray, q: np.ndarray, vmax: np.ndarray, method: str,
+    p: np.ndarray, q: np.ndarray | None, vmax: np.ndarray | None, method: str,
 ) -> np.ndarray:
     """Reflection (*kind* ``"R"``) or transmission (``"T"``) coefficient of each entry.
 
@@ -664,11 +723,18 @@ def _coefficients(
     else:
         key = f"{kind}{_psv_key_phase(incoming)}{_psv_key_phase(outgoing)}"
     values = np.empty(len(p), dtype=complex)
-    solids = (material[1, a] > 0.0) & (material[1, b] > 0.0)
+    if q is None:
+        p = p.astype(complex)   # so that all roots are complex, also if no wave is evanescent
+    # A wave that goes down leaves its layer at the bottom and enters the next one at the top.
+    side = (a < b).astype(np.int64)
+    medium, beyond = material[:, side, a], material[:, 1 - side, b]
+    solids = (medium[1] > 0.0) & (beyond[1] > 0.0)
     if solids.any():
-        (vp1, vs1, rho1), (vp2, vs2, rho2) = material[:, a[solids]], material[:, b[solids]]
+        (vp1, vs1, rho1), (vp2, vs2, rho2) = medium[:, solids], beyond[:, solids]
 
         def eta(v):
+            if q is None:
+                return np.sqrt(1.0 / (v * v) - p[solids] * p[solids])
             return _cosine_from_q(v, q[solids], vmax[solids]) / v
 
         if incoming == "SH":
@@ -676,18 +742,18 @@ def _coefficients(
         else:
             values[solids] = _psv_rt_welded(p[solids], eta, vp1, vs1, rho1, vp2, vs2, rho2)[key]
     for one, other in {*zip(a[~solids].tolist(), b[~solids].tolist())}:
-        entry = (a == one) & (b == other)
+        entry = np.flatnonzero((a == one) & (b == other))
         coefficients = sh_rt_coefficients if incoming == "SH" else psv_rt_coefficients
         first = 1 if incoming == "SH" else 0
         values[entry] = coefficients(
-            p[entry], *material[first:, one], *material[first:, other],
-            q=q[entry], vmax=vmax[entry],
+            p[entry], *medium[first:, entry[0]], *beyond[first:, entry[0]],
+            **({} if q is None else {"q": q[entry], "vmax": vmax[entry]}),
         )[key]
     if method == "normalized":
-        beyond = a if kind == "R" else b
+        after = medium if kind == "R" else beyond
         values = normalize_rt_coefficient(
-            values, p, material[0 if incoming == "P" else 1, a], material[2, a],
-            material[0 if outgoing == "P" else 1, beyond], material[2, beyond], q=q, vmax=vmax,
+            values, p, medium[0 if incoming == "P" else 1], medium[2],
+            after[0 if outgoing == "P" else 1], after[2], q=q, vmax=vmax,
         )
     return values
 

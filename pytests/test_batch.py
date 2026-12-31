@@ -87,7 +87,7 @@ def _one_by_one(sources, receivers, model, **kw):
         return _trace(sources, receivers, model, **kw)
 
 
-def _assert_agree(actual, expected, names=ARRAYS):
+def _assert_agree(actual, expected, names=ARRAYS, rtol=1e-12):
     """The same results within rounding, with NaN and infinite values in the same places."""
     assert list(actual) == list(expected)
     for phase, result in expected.items():
@@ -95,7 +95,7 @@ def _assert_agree(actual, expected, names=ARRAYS):
             # Cosines and coefficients can be zero, so their error is relative to at least 1e-3.
             small = name in {"endpoint_cosines", "trans_product", "complex_coefficient_product"}
             np.testing.assert_allclose(
-                getattr(actual[phase], name), getattr(result, name), rtol=1e-12,
+                getattr(actual[phase], name), getattr(result, name), rtol=rtol,
                 atol=1e-15 if small else 0.0, err_msg=f"{phase} {name}",
             )
         for path, expected_path in zip(actual[phase].rays or [], result.rays or []):
@@ -138,11 +138,11 @@ def _assert_same(actual, expected):
             np.testing.assert_array_equal(
                 getattr(actual[phase], name), getattr(result, name), err_msg=f"{phase} {name}"
             )
-        for path, expected_path in zip(actual[phase].rays, result.rays, strict=True):
+        for path, expected_path in zip(actual[phase].rays or [], result.rays or [], strict=True):
             np.testing.assert_array_equal(path, expected_path)
         for kind in RECORDS:
-            assert [_bits(record) for record in getattr(actual[phase], kind)] == [
-                _bits(record) for record in getattr(result, kind)
+            assert [_bits(record) for record in getattr(actual[phase], kind) or []] == [
+                _bits(record) for record in getattr(result, kind) or []
             ]
 
 
@@ -170,6 +170,17 @@ def test_results_agree_with_a_fluid_layer(kind):
         assert reached.any() and not reached.all()
         _assert_same(_trace(sources, receivers, model, **{**kw, "source_phase": ["P"]}),
                      {"P": results["P"]})
+
+
+def test_only_the_phases_that_are_left_are_traced_one_by_one(monkeypatch):
+    """The batch solver traces the P waves of the pairs whose S waves cross a fluid."""
+    model = _model(12, fluid=4)
+    sources, receivers = _endpoints(model)
+    left, trace = [], laytracer.api._trace_one_many
+    monkeypatch.setattr(laytracer.api, "_trace_one_many",
+                        lambda **kw: left.append(kw["source_phases"]) or trace(**kw))
+    _trace(sources[4:], receivers[5:], model, source_phase=["P", "SV", "SH"])
+    assert set(left) == {("SV", "SH")}
 
 
 @pytest.mark.parametrize("kind", KINDS)
@@ -223,25 +234,33 @@ def test_pairs_without_convergence_use_the_fallback(tol, max_iter):
 
 @pytest.mark.parametrize("case", ["gradient", "other gradient", "head wave"])
 def test_calls_outside_the_batch_solver(case, monkeypatch):
-    """Coefficients of P and SV waves depend on both velocities, also on their gradients."""
+    """Head-wave itineraries, and ray paths and records of rays in layers with a gradient.
+
+    The coefficients of P and SV waves depend on both velocities, also on their gradients.
+    """
     model = _model(12)
     sources, receivers = _endpoints(model)
-    kw = dict(requested={"travel_times", "trans_product"})
     if case == "head wave":
         model["Vp"] = np.sort(model["Vp"])
         head = Interaction(float(model["Depth"][8]), "head", "P")
-        kw["itinerary"] = RayItinerary("P", [head])
+        calls = [dict(requested={"travel_times"}, itinerary=RayItinerary("P", [head]))]
     else:
         model["dVp_dz" if case == "gradient" else "dVs_dz"] = 0.05
+        calls = [dict(requested={"travel_times", "trans_product", kind})
+                 for kind in ("rays", *RECORDS)]
 
     def refuse(*args, **kwargs):
         raise AssertionError("traced by the batch solver")
 
     monkeypatch.setattr(laytracer.api, "trace_tile", refuse)
-    _trace(sources, receivers, model, **kw)
+    for kw in calls:
+        _trace(sources[4:], receivers[5:7], model, **kw)
+    if case == "gradient":
+        with pytest.raises(AssertionError, match="batch solver"):
+            _trace(sources, receivers, model, requested={"travel_times", "trans_product"})
     if case == "other gradient":
         with pytest.raises(AssertionError, match="batch solver"):
-            _trace(sources, receivers, model, requested={"travel_times"})
+            _trace(sources, receivers, model, requested={"travel_times", "rays"})
 
 
 @pytest.mark.parametrize("value", [None, np.nan, 0.0])
@@ -312,7 +331,7 @@ def test_first_arrivals_from_endpoints_on_their_interface():
 def test_default_sequential_limit(monkeypatch):
     """It is higher for the calls of the batch solver, and an explicit number holds for all."""
     model = _model(12)
-    gradient = model.assign(dVp_dz=0.05)            # for the code that traces one ray
+    gradient = model.assign(dVp_dz=0.05)            # its records come from the code for one ray
     sources, receivers = _endpoints(model)          # 90 pairs
     monkeypatch.setattr(laytracer.api, "_SEQUENTIAL_LIMIT_BATCH", 90)
     monkeypatch.setattr(laytracer.api, "_SEQUENTIAL_LIMIT", 89)
@@ -326,14 +345,14 @@ def test_default_sequential_limit(monkeypatch):
                backend="threading", **kw)
         return started == [2]
 
-    assert not uses_workers(model)
-    assert uses_workers(gradient)
-    assert uses_workers(model, sequential_limit=89)
-    assert not uses_workers(gradient, sequential_limit=90)
+    for case in (model, gradient):
+        assert not uses_workers(case)
+        assert uses_workers(case, sequential_limit=89)
     for kind in RECORDS:        # the batch solver needs less time than their transfer
         assert not uses_workers(model, kind)
         assert uses_workers(gradient, kind)
         assert uses_workers(model, kind, sequential_limit=89)
+        assert not uses_workers(gradient, kind, sequential_limit=90)
 
 
 @pytest.mark.parametrize("kind", RECORDS)

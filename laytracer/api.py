@@ -534,15 +534,16 @@ def _trace_batch(tile, src_tile, rcv_tile, kw):
 
     for k in np.flatnonzero(~np.all(list(solved.values()), axis=0)).tolist():
         src, rcv = src_tile[k // len(rcv_tile)], rcv_tile[k % len(rcv_tile)]
+        left = tuple(phase for phase in source_phases if not solved[phase][k])
         if first_arrival:
             per_phase = {
                 phase: _trace_first_arrival(src=src, rcv=rcv, source_phase=phase, **kw)
-                for phase in source_phases
+                for phase in left
             }
         elif return_dict:
             per_phase = _trace_pair(
                 _trace_one_many, nan_if_unreachable,
-                src=src, rcv=rcv, source_phases=source_phases, **kw
+                src=src, rcv=rcv, source_phases=left, **kw
             )
         else:
             per_phase = {
@@ -552,8 +553,7 @@ def _trace_batch(tile, src_tile, rcv_tile, kw):
                 )
             }
         for phase, values in per_phase.items():
-            if not solved[phase][k]:
-                _store_ray(columns[phase], k, values)
+            _store_ray(columns[phase], k, values)
     return tile, columns
 
 
@@ -2271,15 +2271,17 @@ def trace_rays(
 
     A batch solver traces many rays in one calculation (see
     :ref:`batch-solver`). It can trace a call unless the call has an
-    itinerary with a head wave, or uses a velocity with a gradient. A few
-    rays of such a call, for example vertical ones, are traced one by one,
-    like all rays of the other calls. For the travel times of direct waves in
-    10 layers, the batch solver needs about 0.5 microseconds per ray and the
-    other way about 150; with ``sensitivities``, they need about 7 and 350.
-    The fixed cost of a call is about 0.3 ms, or 0.6 ms with
-    ``sensitivities``, so one call with all sources and receivers is much
-    faster than one call for each pair. The results of the two ways agree
-    within rounding, but not always to the last digit.
+    itinerary with a head wave, or requests ``rays``, ``diagnostics`` or
+    ``sensitivities`` for a velocity with a gradient. A few rays of such a
+    call, for example vertical ones, are traced one by one, like all rays of
+    the other calls. For the travel times of direct waves in 10 layers, the
+    batch solver needs about 0.5 microseconds per ray and the other way about
+    150; with ``sensitivities``, they need about 7 and 350, and in 10 layers
+    with a gradient, about 7 and at least 600. The fixed cost of a call is
+    about 0.3 ms, or 0.6 ms with ``sensitivities`` and 1.2 ms with a gradient,
+    so one call with all sources and receivers is much faster than one call
+    for each pair. The results of the two ways agree within rounding, but not
+    always to the last digit.
 
     ``diagnostics`` and ``sensitivities`` are lists with one Python object
     per ray. A worker needs longer to return these objects than the batch
@@ -2293,11 +2295,11 @@ def trace_rays(
     columns are copied into the preallocated output as soon as the task
     finishes. Memory use is therefore the output itself plus a few tiles per
     worker, independent of the number of rays. In a model with velocity
-    gradients, each process also keeps up to about 256 MB for the turning
-    rays of the pairs of depths that it has met. With the ``loky`` backend
-    each worker gets one BLAS/OpenMP thread, because tracing makes no BLAS
-    calls and OpenBLAS on Windows commits a buffer for every thread when
-    NumPy is imported.
+    gradients, each process that traces rays one by one also keeps up to
+    about 256 MB for the turning rays of the pairs of depths that it has met.
+    With the ``loky`` backend each worker gets one BLAS/OpenMP thread, because
+    tracing makes no BLAS calls and OpenBLAS on Windows commits a buffer for
+    every thread when NumPy is imported.
 
     The output size per ray is measured on a probe of up to 64 rays: exactly
     for array outputs and approximately for ray paths, diagnostics and

@@ -278,6 +278,11 @@ The implementation is separated into focused modules with clear responsibilities
     * Runs the same solver for many source-receiver pairs in one NumPy calculation, with one column per pair.
     * Marks the pairs that it has traced, so that the code for one ray traces the others.
 
+* ``laytracer.batch_gradient``
+
+    * Extends the batch solver to layers with a velocity gradient.
+    * Finds all direct rays that turn in a layer with strict limits for the offset, and the first arrivals along interfaces.
+
 * ``laytracer.turning``
 
     * Finds the direct rays that turn in a layer with a velocity gradient, and the waves along interfaces in models with gradients.

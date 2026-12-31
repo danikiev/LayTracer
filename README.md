@@ -716,6 +716,7 @@ Test modules:
 - `test_amplitude.py` — Zoeppritz coefficients, energy-flux normalization, Brewster detection
 - `test_api.py` — multi-ray tracing interface
 - `test_batch.py` — batch solver against the code for one ray, and the same bits for every division of a call
+- `test_batch_gradient.py` — the same for layers with a velocity gradient: turning rays, first arrivals and reflections
 - `test_model.py` — velocity model input and discretized gradient layers
 - `test_head_waves.py` — head waves and first arrivals against closed-form solutions
 - `test_converted_head_waves.py` — head waves that change between P and SV against closed-form solutions
@@ -745,6 +746,7 @@ LayTracer/
 │   ├── model.py             # LayerStack, ModelArrays, LayerDip, build_layer_stack
 │   ├── solver.py            # Core ray tracing solver (q-parameter + Newton)
 │   ├── batch.py             # Batch solver: many source-receiver pairs in one calculation
+│   ├── batch_gradient.py    # Batch solver for layers with a velocity gradient
 │   ├── turning.py           # Direct rays that turn in gradient layers, waves along interfaces
 │   ├── sensitivity.py       # Sparse fixed-topology analytic sensitivities
 │   ├── amplitude.py         # Transmission coefficients, Zoeppritz, Brewster
@@ -773,6 +775,7 @@ LayTracer/
 │   ├── test_amplitude.py
 │   ├── test_api.py
 │   ├── test_batch.py
+│   ├── test_batch_gradient.py
 │   ├── test_model.py
 │   ├── test_head_waves.py
 │   ├── test_converted_head_waves.py

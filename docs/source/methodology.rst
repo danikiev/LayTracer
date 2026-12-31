@@ -435,24 +435,60 @@ of iterations and the final residual of each column.  Each ray then gets its
 own records with these values, and the creation of the records takes most of
 the time.
 
+In layers with a velocity gradient, the paths without a turning point have the
+offset equation of `Legs without a turning point`_, with one row for each layer
+of each leg.  The solution is the same iteration.  An arc in the layer of both
+endpoints has a closed form, and a wave along an interface has one term for the
+source and one for the receiver, like a head wave.
+
+A ray that turns in another layer needs a search, because a branch can reach
+the offset of the receiver several times, or never (see :ref:`turning-rays`).
+Along a branch, the sum over the legs decreases with :math:`u`, and the term of
+the turning layer increases.  Between two turning velocities
+:math:`u_1 < u_2`, the offset therefore has the strict limits
+
+.. math::
+   \sum_k n_k X_k(u_2) + \frac{2\sqrt{u_1^2 - v_e^2}}{|g_m|}
+   \;\le\; X(u) \;\le\;
+   \sum_k n_k X_k(u_1) + \frac{2\sqrt{u_2^2 - v_e^2}}{|g_m|}.
+
+The derivative :math:`\partial X/\partial u` is also the difference of two
+terms, and divided by :math:`u`, both decrease.  Their values at :math:`u_1` and
+:math:`u_2` show whether :math:`X(u)` can have a fold between them.  The solver
+starts with whole branches and uses these limits:
+
+- if they exclude the offset of the receiver, the interval has no ray;
+- if :math:`X(u)` has no fold, the interval has at most one ray, and a Newton
+  iteration that cannot leave the interval finds it;
+- all other intervals are divided into two.
+
+This needs no samples of the branch, and it misses no ray, even close to a
+fold.  In the first and the last layer, which have no far edge, the search ends
+at :math:`u^2 = u_0^2 + (g_m X/2)^2`, because all rays that turn at a higher
+velocity have a larger offset.
+
 The result of a pair does not depend on the pairs that are solved with it, not
 even in the last digit.  A column that meets the tolerance keeps its
 :math:`q_j` while the others iterate, and the sums always add the rows in the
 same order.  A call therefore gives the same numbers for every size of the
 tiles and every number of workers.
 
-The batch solver covers layers of constant velocity, also fluid and dipping
-ones.  LayTracer traces ray by ray
+The batch solver covers all layers, also fluid and dipping ones.  LayTracer
+traces ray by ray
 
 - itineraries with a head wave;
-- paths with a velocity gradient;
+- calls that request ray paths, diagnostics or sensitivities for a velocity
+  with a gradient;
 - special pairs of the other calls: vertical rays, both endpoints at one point,
   pairs without a path, pairs that need the bracketed root of the last section,
-  and head waves from an endpoint on their interface.
+  offsets within rounding of the first or the last ray of a branch, and waves
+  along an interface from an endpoint on it.
 
 Both ways use the same equations.  Their results agree within rounding, with
 relative differences below about :math:`10^{-12}`, or :math:`10^{-11}` for the
-derivative of :math:`p` with respect to the dip, where large terms cancel.
+derivative of :math:`p` with respect to the dip, where large terms cancel.  In
+layers with a gradient, they are below about :math:`10^{-10}`, but the
+coefficients near grazing incidence can differ by :math:`10^{-8}`.
 
 ----
 
@@ -1300,10 +1336,12 @@ spreading.
 Along a branch, :math:`X` usually grows as the turning point moves away
 from the endpoints.  Where it decreases, the branch folds back, and up to
 three rays of the branch reach the same offset: a triplication.  The
-branches of different layers can also overlap.  LayTracer samples
-:math:`dX/du` on each branch to find the folds, solves :math:`X(u) = X` on
-each monotonic piece with a safeguarded Newton iteration, and returns the
-earliest of all rays, the ray without a turning point included.  ``n_rays``
+branches of different layers can also overlap.  LayTracer finds the rays of
+all branches and returns the earliest of all rays, the ray without a turning
+point included.  The :ref:`batch solver <batch-solver>` finds them with strict
+limits for the offset.  Where LayTracer traces ray by ray, it samples
+:math:`dX/du` on each branch to find the folds, and solves :math:`X(u) = X` on
+each monotonic piece with a safeguarded Newton iteration.  ``n_rays``
 in the diagnostics counts the rays, ``turning_layers`` gives the layer in
 which the returned ray turns, and the diagnostics report
 ``method="turning"``.  Where no ray exists, for example in a shadow zone
