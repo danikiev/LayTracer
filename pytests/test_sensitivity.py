@@ -401,32 +401,36 @@ def test_linearized_ray_change_matches_manual_sparse_products():
         )
 
 
-@pytest.mark.parametrize("receiver, gradient, itinerary", [
-    ([1600.0, -200.0, 300.0], 0.0,
+@pytest.mark.parametrize("gradient", [0.0, 0.5])
+@pytest.mark.parametrize("receiver, itinerary", [
+    ([1600.0, -200.0, 300.0],
      laytracer.RayItinerary("P", [laytracer.Interaction(2200.0, "reflect", "SV")])),
-    ([300.0, 100.0, 1900.0], 0.0, None),
-    ([2300.0, -200.0, 200.0], 0.5, None),
-], ids=["reflection", "vertical_ray", "turning_ray"])
-def test_second_order_expansion_at_nearby_endpoints(receiver, gradient, itinerary):
-    """The second-order term of the methodology leaves a remainder of third order."""
+    ([300.0, 100.0, 1900.0], None),
+    ([2300.0, -200.0, 250.0], None),
+], ids=["reflection", "vertical_ray", "direct_ray"])
+def test_second_order_expansion_at_nearby_endpoints(receiver, itinerary, gradient):
+    """The second-order term of the methodology leaves a remainder of third order.
+
+    The direct ray turns if the layers have a gradient.
+    """
     model = pd.DataFrame({
         "Depth": [0.0, 700.0, 1400.0, 2200.0],
         "Vp": [2500.0, 3100.0, 3900.0, 4500.0],
         "Vs": [1300.0, 1700.0, 2200.0, 2600.0],
         "dVp_dz": 4 * [gradient],
+        "dVs_dz": 4 * [0.6 * gradient],
     })
     source, receiver = np.array([300.0, 100.0, 200.0]), np.array(receiver)
     ray = _trace(source, receiver, model, itinerary=itinerary,
                  requested={"travel_times", "sensitivities"})
     record = ray.sensitivities[0]
     x_p, offset = record.doffset_dray_parameter, (receiver - source)[:2]
-    # In a layer with a gradient, the term covers horizontal displacements only.
-    dz = 0.0 if gradient else 1.0
+    receiver_gradient = gradient if itinerary is None else 0.6 * gradient
 
     errors = []
     for scale in (2.0, 1.0):
-        d_source = scale * np.array([12.0, -6.0, 4.0 * dz])
-        d_receiver = scale * np.array([-4.0, 8.0, -2.0 * dz])
+        d_source = scale * np.array([12.0, -6.0, 4.0])
+        d_receiver = scale * np.array([-4.0, 8.0, -2.0])
         change = laytracer.linearized_ray_change(
             record, delta_source=d_source, delta_receiver=d_receiver
         )
@@ -437,6 +441,10 @@ def test_second_order_expansion_at_nearby_endpoints(receiver, gradient, itinerar
                       + record.ray_parameter / np.hypot(*offset) * (across @ across))
         else:
             second = dx @ dx / x_p
+        for g, dt_dz, dz in ((gradient, record.dtravel_time_dsource[2], d_source[2]),
+                             (receiver_gradient, record.dtravel_time_dreceiver[2], d_receiver[2])):
+            velocity = 1.0 / np.hypot(record.ray_parameter, dt_dz)
+            second -= g * dz**2 / (velocity**3 * dt_dz)
         exact = _trace(source + d_source, receiver + d_receiver, model, itinerary=itinerary,
                        requested={"travel_times"}).travel_times[0]
         errors.append(ray.travel_times[0] + change.delta_travel_time + 0.5 * second - exact)

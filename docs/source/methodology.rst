@@ -605,23 +605,29 @@ ray parameter obtained from the endpoint derivatives.  Let
 :math:`\delta\mathbf{x}` be the horizontal part of the relative endpoint
 displacement :math:`(\mathbf{r}-\mathbf{r}_0) - (\mathbf{s}-\mathbf{s}_0)`,
 and :math:`\delta\mathbf{x}_\perp` its component perpendicular to the azimuth
-of the ray.  The directional curvature is
+of the ray.  For each of the two endpoints :math:`e`, let :math:`\delta z_e` be
+its vertical displacement, :math:`v_e` the velocity there and :math:`g_e` the
+velocity gradient of its layer.  The directional curvature is
+(:cite:t:`Cerveny2001`, Eq. 4.9.24)
 
 .. math::
    T'' = X_p(p')^2
-   + \frac{p}{R}\|\delta\mathbf{x}_\perp\|^2,
+   + \frac{p}{R}\|\delta\mathbf{x}_\perp\|^2
+   - \sum_e \frac{g_e\,(\delta z_e)^2}{v_e^3\,\partial T_0/\partial z_e},
 
-and :math:`T''/2` is added to the linear prediction.  At zero offset,
-:math:`T''=\|\delta\mathbf{x}\|^2/X_p`.  If the endpoints move horizontally
-along the azimuth of the ray and change the offset by :math:`\Delta X`, then
+and :math:`T''/2` is added to the linear prediction.  The last term follows
+from the eikonal equation, because a vertical displacement in a layer with a
+gradient changes the velocity at the endpoint.  It is zero in layers of
+constant velocity.  At zero offset, the first two terms become
+:math:`\|\delta\mathbf{x}\|^2/X_p`.  If the endpoints move horizontally along
+the azimuth of the ray and change the offset by :math:`\Delta X`, then
 :math:`p'=\Delta X/X_p` and :math:`T''=(\Delta X)^2/X_p`.  The traveltime curve
 :math:`T(X)` thus has the slope :math:`p` and the curvature :math:`1/X_p`.
 
-This form of :math:`T''` needs a finite :math:`X_p`.  It holds for endpoints in
-layers of constant velocity.  In a layer with a velocity gradient, it holds
-only for horizontal displacements, because a vertical one adds a term with the
-gradient.  In parallel dipping layers, :math:`R` and
-:math:`\delta\mathbf{x}` are those of the frame of the layers.
+This form of :math:`T''` needs a finite :math:`X_p`.  In parallel dipping
+layers, its horizontal and vertical quantities are those of the frame of the
+layers, and :math:`g_e` is the gradient along their normal (see
+:ref:`dipping-layers`).
 
 Both orders are local and describe one ray topology.  They do not hold beyond
 an interface or for another branch.  Their errors are largest where the ray
