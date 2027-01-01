@@ -18,6 +18,7 @@ permissions:
 jobs:
   build-docs:
     runs-on: ubuntu-latest
+    timeout-minutes: 30  # the default is 6 hours
     outputs:
       version: ${{ steps.version.outputs.version }}
     # A newer push to the same branch supersedes a build that is still running. Builds of
@@ -124,6 +125,7 @@ jobs:
     if: github.ref == 'refs/heads/main'
     needs: build-docs
     runs-on: ubuntu-latest
+    timeout-minutes: 30  # the default is 6 hours
     # Deployments run one at a time, and one that has started always completes
     concurrency:
       group: pages
