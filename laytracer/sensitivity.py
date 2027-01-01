@@ -450,7 +450,7 @@ def _horizontal_path_sensitivity(
     """Return the same-layer horizontal-ray limit."""
     delta = np.asarray(receiver, dtype=float) - np.asarray(source, dtype=float)
     horizontal = float(np.hypot(delta[0], delta[1]))
-    if horizontal <= 1e-12:
+    if horizontal < 1e-10:      # one point for the solver, with the time 0
         return _empty_sensitivity(False, "Sensitivity is undefined for coincident endpoints.")
 
     phase = normalize_phase(source_phase)

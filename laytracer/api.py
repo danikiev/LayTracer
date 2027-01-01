@@ -40,6 +40,7 @@ from .sensitivity import (
     compute_turning_ray_sensitivity,
 )
 from .solver import (
+    _TIE_RTOL,
     SolveDiagnostics,
     _head_wave_exists,
     _head_wave_times,
@@ -1103,8 +1104,9 @@ def _direct_rays(
 
     *values* and *q* describe the ray without a turning point, or the arc
     between two endpoints in one layer, which turns if *turned*.  The turning
-    rays of :func:`~laytracer.turning.direct_turning_rays` join it; it comes
-    first on a tie.  Returns ``(values, q)`` for each ray, with the branch
+    rays of :func:`~laytracer.turning.direct_turning_rays` join it.  On a
+    tie, a ray that turns above the endpoints comes last (see ``_TIE_RTOL``).
+    Returns ``(values, q)`` for each ray, with the branch
     (none), the turning layer and the KMAH index appended to the per-ray
     tuple.  Unless *all_rays*, only the earliest ray is returned.  Where no
     ray exists, the list is empty with *all_rays*, and otherwise holds the
@@ -1116,15 +1118,18 @@ def _direct_rays(
     n_rays = int(own) + len(turning)
     runs = direct_runs(ma, sz, rz, source_phase) if needs.diagnostics else None
     channel = needs.diagnostics and direct_channel(ma, sz, rz, source_phase)
+    own_layer = _lone_leg_layer(ma.depths, sz, rz) if turned else -1
+    own_above = turned and ma.gradient(source_phase)[own_layer] < 0.0
     candidates = sorted(
-        ([(values[0], 0, None)] if own else []) + [(ray[0], 1, ray) for ray in turning],
-        key=lambda candidate: candidate[:2],
+        ([(values[0] * (1.0 + own_above * _TIE_RTOL), None)] if own else [])
+        + [(ray[0] * (1.0 + (not ray[1].below) * _TIE_RTOL), ray) for ray in turning],
+        key=lambda candidate: candidate[0],
     )
     if not all_rays:
         candidates = candidates[:1]
 
     rays = []
-    for _, _, ray in candidates:
+    for _, ray in candidates:
         if ray is None:
             diagnostics = values[7]
             if diagnostics is not None:
@@ -1133,8 +1138,7 @@ def _direct_rays(
                     branch_edge_distance=runs.own(epic, diagnostics.branch_edge_distance),
                     channel=channel,
                 )
-            layer = _lone_leg_layer(ma.depths, sz, rz) if turned else -1
-            rays.append((values[:7] + (diagnostics,) + values[8:] + (None, layer, 0), q))
+            rays.append((values[:7] + (diagnostics,) + values[8:] + (None, own_layer, 0), q))
             continue
         _, branch, s, iterations, s_initial, piece = ray
         res = branch.ray(s, epic, sz, rz, needs, transcoef_method, iterations, s_initial)
@@ -1704,7 +1708,8 @@ def _trace_first_arrival(
 
     The per-ray tuple of the earliest branch ends with the branch: -1 for
     the direct wave, or the row of the head-wave interface. The direct wave
-    wins a tie.  For a phase with velocity gradients, the direct wave is the
+    wins a tie, and then the deepest interface (see ``_TIE_RTOL``).  For a
+    phase with velocity gradients, the direct wave is the
     earliest of its rays, and the waves along interfaces of
     :func:`~laytracer.turning.interface_waves` replace the head waves; their
     per-ray tuple then has the branch in its usual position.
@@ -1740,9 +1745,10 @@ def _trace_first_arrival(
     if ma.gradient(source_phase) is not None:
         sz, rz = float(src[2]), float(rcv[2])
         waves = interface_waves(ma, sz, rz, source_phase, np.sqrt(dx * dx + dy * dy))
-        wave = min(waves, key=lambda candidate: candidate.time, default=None)
-        if wave is None or wave.time >= direct[0]:
+        latest = min((wave.time for wave in waves), default=np.inf) * (1.0 + _TIE_RTOL)
+        if not waves or direct[0] <= latest:
             return direct[:13] + (-1,) + direct[14:]
+        wave = [wave for wave in waves if wave.time <= latest][-1]
         head = _trace_head_wave(
             ma=ma,
             src=src,
@@ -1763,9 +1769,10 @@ def _trace_first_arrival(
         ma.depths, velocities, float(src[2]), float(rcv[2]), np.sqrt(dx * dx + dy * dy)
     )
     if times.size:
-        row = int(np.argmin(times))
+        latest = times.min() * (1.0 + _TIE_RTOL)
         # The direct time is NaN for S waves in a fluid.
-        if np.isfinite(times[row]) and not direct[0] <= times[row]:
+        if np.isfinite(latest) and not direct[0] <= latest:
+            row = int(np.flatnonzero(times <= latest)[-1])
             return _trace_head_wave(
                 ma=ma,
                 src=src,
@@ -2097,6 +2104,8 @@ def trace_rays(
         Each phase is traced on its own velocity, without mode conversion.
         It cannot be combined with ``itinerary``, ``reflection`` or
         ``refraction``. The ``branches`` output names the earliest branch.
+        If waves have the same time, the direct wave comes first, and then
+        the wave along the deepest interface.
         In a model with velocity gradients, the direct wave includes the
         rays that turn, and the head waves include the other waves along
         interfaces (see Notes).
@@ -2138,11 +2147,12 @@ def trace_rays(
     ``endpoint_cosines`` does not: a ray that turns leaves a deep source
     downward.
 
-    The direct wave in a model with gradients is the earliest of its rays.
-    These are the ray of the constant-velocity case, which can turn only as
-    an arc in the layer of both endpoints, and the rays that turn in
-    another layer: below the deeper endpoint where :math:`g_k > 0`, or
-    above the shallower endpoint where :math:`g_k < 0`. A turning ray
+    The direct wave in a model with gradients is the earliest of its rays,
+    the first one of :func:`trace_all_direct_rays`. These are the ray of the
+    constant-velocity case, which can turn only as an arc in the layer of
+    both endpoints, and the rays that turn in another layer: below the
+    deeper endpoint where :math:`g_k > 0`, or above the shallower endpoint
+    where :math:`g_k < 0`. A turning ray
     crosses each layer between its endpoints once and each layer between
     them and its turning point twice. More than one ray connects the
     endpoints where the ranges of offsets of two layers overlap, or where
@@ -2165,7 +2175,8 @@ def trace_rays(
     caustic and where a ray grazes an interface. ``branch_edge_distance``
     in the diagnostics gives the offset distance from the ray to the nearest
     such edge of its family of rays; the junction where a turning ray
-    continues the ray without a turning point is not an edge. At a fold,
+    continues the ray without a turning point is an edge only if the ray
+    there is horizontal at two points. At a fold,
     :math:`X_p = 0` and the sensitivity record is invalid; towards it, the
     derivatives of the ray parameter grow without limit.
 
@@ -2174,9 +2185,9 @@ def trace_rays(
     beyond it if the velocity has no jump. This is a head wave, a wave along
     an interface without a velocity jump, or a wave along the largest
     velocity of a gradient layer next to a slower layer. Its legs can cross
-    layers with a gradient, but they stay slower than :math:`v_i`. The
-    interface can also lie between the endpoints, if :math:`v_i` is the
-    largest velocity between them.
+    layers with a gradient, but not where the velocity is larger than
+    :math:`v_i`. The interface can also lie between the endpoints, if
+    :math:`v_i` is the largest velocity between them.
     ``Interaction(depth, "head", phase)`` and ``first_arrival=True`` trace
     these waves as head waves. ``Interaction(depth, "head", phase)`` raises
     a ``ValueError`` where the velocity on the side with :math:`v_i`
@@ -2626,12 +2637,12 @@ def trace_all_direct_rays(
     Returns
     -------
     TraceResult
-        One entry for each ray, sorted by travel time; on a tie, the ray
-        without a turning point comes first. The ``n_rays`` of the
-        diagnostics is the number of entries. Empty where no ray exists, as
-        in a shadow zone: :func:`trace_rays` then gives the reason in its
-        diagnostics. In a model without velocity gradients, the only entry
-        is the ray of :func:`trace_rays`.
+        One entry for each ray, sorted by travel time. If rays have the same
+        time, a ray that turns above the endpoints comes last. The
+        ``n_rays`` of the diagnostics is the number of entries. Empty where
+        no ray exists, as in a shadow zone: :func:`trace_rays` then gives the
+        reason in its diagnostics. In a model without velocity gradients,
+        the only entry is the ray of :func:`trace_rays`.
     """
     source = np.asarray(source, dtype=float).reshape(-1)
     receiver = np.asarray(receiver, dtype=float).reshape(-1)

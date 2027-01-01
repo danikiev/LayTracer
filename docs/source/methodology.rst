@@ -122,12 +122,14 @@ ray-parameter derivatives are zero.
 With ``first_arrival=True``, :func:`~laytracer.trace_rays` traces the direct
 wave, evaluates every head wave that exists, and returns the earliest.  In a
 model with gradients, the direct wave includes its rays that turn, and the
-head waves include all `Waves along interfaces`_.  The ``branches`` output
-is -1 for the direct wave, or the row of the head-wave interface in the
-``Depth`` column.  Each phase is traced on its own velocity, without mode
-conversion.  The result is the first-arrival time that an eikonal solver
-computes on a grid of Vp or Vs, but LayTracer computes it from rays, without
-a grid.
+head waves include all `Waves along interfaces`_.  If waves have the same
+time, as the head waves above and below a symmetric low-velocity channel, the
+direct wave comes first, and then the wave along the deepest interface.  The
+``branches`` output is -1 for the direct wave, or the row of the head-wave
+interface in the ``Depth`` column.  Each phase is traced on its own velocity,
+without mode conversion.  The result is the first-arrival time that an eikonal
+solver computes on a grid of Vp or Vs, but LayTracer computes it from rays,
+without a grid.
 A velocity gradient split into thin layers of constant velocity gives a chain
 of head waves.  As the layers get thinner, their first arrival approaches that
 of the gradient layer, which the columns ``dVp_dz`` and ``dVs_dz`` describe
@@ -1366,15 +1368,20 @@ far edge of the layer.  In the first and the last layer, which continue
 without an edge, it has no end.  If :math:`u_0` is the velocity at an
 endpoint in layer :math:`m`, the branch continues the ray without a turning
 point at :math:`X_\infty`, without a jump in :math:`T`, :math:`p` or the
-spreading.
+spreading, unless the ray there is horizontal at a second point.
 
 Along a branch, :math:`X` usually grows as the turning point moves away
 from the endpoints.  Where it decreases, the branch folds back, and up to
 three rays of the branch reach the same offset: a triplication.  The
 branches of different layers can also overlap.  LayTracer finds the rays of
 all branches and returns the earliest of all rays, the ray without a turning
-point included.  The :ref:`batch solver <batch-solver>` finds them with strict
-limits for the offset.  Where LayTracer traces ray by ray, also in
+point included.  In a symmetric low-velocity channel, a ray that turns above the
+endpoints and its mirror image below them have the same time.  The ray below
+then comes first, because the other one can run above the top of the model.
+Times that agree within a relative tolerance of :math:`10^{-12}` count as the
+same, so that a rounding error does not select one of the two rays.  The
+:ref:`batch solver <batch-solver>` finds the rays with strict limits for the
+offset.  Where LayTracer traces ray by ray, also in
 :func:`~laytracer.trace_all_direct_rays`, it samples :math:`dX/du` on each
 branch to find the folds, and solves :math:`X(u) = X` on each monotonic piece
 with a safeguarded Newton iteration.  ``n_rays``
@@ -1481,7 +1488,9 @@ across them:
 
 - the junction at :math:`X_\infty`, where the ray without a turning point
   is horizontal at an endpoint, and the branch of the layer of that
-  endpoint continues it;
+  endpoint continues it.  If this ray is also horizontal at the other
+  endpoint or at an interface, the spreading goes to zero or has a jump
+  there, and the junction is an edge;
 - an interface without a jump in the velocity or in its gradient, where the
   branch of the next layer continues the branch of a layer, or the arc in
   the layer of both endpoints.
@@ -1511,8 +1520,9 @@ covers all cases:
   is faster at every offset beyond :math:`X_{\mathrm{crit}}`.  The wave along
   the interface is then the tangent to the branch of that layer at its start,
   and it is never first.
-- **Legs**: on each leg from an endpoint to the interface, the velocity
-  stays below :math:`v_i`.  It can reach :math:`v_i` only at the interface.
+- **Legs**: on each leg from an endpoint to the interface, the velocity is
+  not larger than :math:`v_i`.  It can reach :math:`v_i` only at single
+  depths, where the leg is horizontal.
 - **Time**: with the legs of `Legs without a turning point`_ at
   :math:`p = 1/v_i`,
 
@@ -1538,7 +1548,8 @@ The interface can also lie between the endpoints, if :math:`v_i` is the
 largest velocity on the way from one to the other.  The ray without a turning
 point is then horizontal at the interface when it reaches its largest offset
 :math:`X_\infty = X_{\mathrm{crit}}`, and the wave along the interface
-continues it.
+continues it.  If more than one interface on the way has the velocity
+:math:`v_i`, the waves along them have the same time.
 
 LayTracer traces these waves as head waves, with
 ``Interaction(depth, "head", phase)`` or ``first_arrival=True``.  The
@@ -1553,10 +1564,11 @@ with the depths of the interface and of the top of that layer.  Where the
 velocity has no jump, the legs end at the critical angle, and the
 derivatives with respect to the velocities, gradients and top depths of the
 two layers at the interface are one-sided.  They hold for changes that keep
-the wave in the layer beyond the interface.
+the wave in the layer beyond the interface.  The derivatives are also
+one-sided where a leg reaches :math:`v_i` at another depth.
 
 The rule also holds for `Converted head waves`_.  :math:`v_i` then belongs to
-the phase along the interface, and each leg stays below it with the velocity
+the phase along the interface, and no leg is faster than it with the velocity
 of its own phase.  If :math:`v_i` has no jump and the endpoints lie on
 different sides, the wave runs in the layer below the interface.  Without a
 jump, the velocity must not increase away from the interface on either side.

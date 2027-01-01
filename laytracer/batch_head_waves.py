@@ -38,7 +38,7 @@ from .batch import (
 from .batch_gradient import _glides, _leg_times, _Lines, _store_curved_waves
 from .model import velocity_key
 from .sensitivity import _empty_sensitivity
-from .solver import _FLOAT_EPS
+from .solver import _FLOAT_EPS, _can_cross
 
 
 class _Legs(NamedTuple):
@@ -53,7 +53,7 @@ class _Legs(NamedTuple):
         The endpoint lies above the interface.
     offset, time, tstar : numpy.ndarray
         Offset (m), intercept time (s) and t* (s) of the legs.  The offset is
-        infinite if a leg is not slower than the wave along the interface.
+        infinite if a leg cannot cross one of its layers.
     velocity, cosine, in_plane : numpy.ndarray
         Velocity (m/s), cosine and curvature in the ray plane (1/m) at the
         endpoint.
@@ -101,16 +101,7 @@ def _legs_to_interface(
         for values in (layers.g, layers.quality)
     )
 
-    # Only the end of the last leg, at the interface, can reach the velocity of the wave along it.
-    slower = (np.maximum(va, vb) < v_n) | (h == 0.0)
-    last = len(h) - len(layers.tops) + _end_layers(legs[-1][0], ~above)
-    at_top, at_bottom = va[last, ray], vb[last, ray]
-    slower[last, ray] = np.where(
-        above, (at_top < v_n) & (at_bottom <= v_n), (at_top <= v_n) & (at_bottom < v_n)
-    )
-    # A gradient can make the velocity at an endpoint zero or negative.
-    slower &= (np.minimum(va, vb) > 0.0) | (h == 0.0)
-
+    crosses = (_can_cross(va, vb, v_n) | (h == 0.0)).all(axis=0)
     ca, cb = (np.sqrt(np.maximum((v_n - v) * (v_n + v), 0.0)) / v_n for v in (va, vb))
     dx = np.where(h > 0.0, h * (va + vb) / (v_n * (ca + cb)), 0.0)
     dt, tau = _leg_times(h, va, vb, g, ca, cb)
@@ -118,7 +109,7 @@ def _legs_to_interface(
     v_e, c_e = (np.where(above, a[first, ray], b[first, ray]) for a, b in ((va, vb), (ca, cb)))
     g_e = np.where(above, 1.0, -1.0) * g[first, 0]
     return _Legs(
-        usable, above, np.where(slower.all(axis=0), _sum(dx), np.inf), _sum(tau),
+        usable, above, np.where(crosses, _sum(dx), np.inf), _sum(tau),
         _sum(dt / quality), v_e, c_e, np.where(g_e == 0.0, 0.0, v_e * g_e / (v_n * v_n * c_e)),
     )
 

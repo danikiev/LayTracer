@@ -37,6 +37,7 @@ from .solver import (
     _ARC_ANGLE_STEP,
     _ARC_END_ANGLE,
     _FLOAT_EPS,
+    _TIE_RTOL,
     SolveDiagnostics,
     _psv_key_phase,
 )
@@ -529,7 +530,7 @@ def _trace_horizontal(
 
 def _earliest_head_waves(
     tops: np.ndarray, bottoms: np.ndarray, v: np.ndarray, z_s: np.ndarray, z_r: np.ndarray,
-    X: np.ndarray,
+    X: np.ndarray, step: int,
 ) -> tuple[np.ndarray, np.ndarray]:
     r"""Earliest head wave of each pair along an interface below both endpoints.
 
@@ -550,6 +551,9 @@ def _earliest_head_waves(
         Depths of the sources and receivers (m).
     X : numpy.ndarray
         Epicentral distances (m), shape ``(n_src, n_rcv)``.
+    step : int
+        Order of the interfaces, 1 from the first or -1 from the last.  Of
+        waves with the same time (see ``_TIE_RTOL``), the first is returned.
 
     Returns
     -------
@@ -569,13 +573,13 @@ def _earliest_head_waves(
     possible = (z <= tops[1:, None] + _THIN) & (fastest < v_n) & (v_n < np.inf)
     interfaces = np.flatnonzero(
         possible[:, :n_src].any(axis=1) & possible[:, n_src:].any(axis=1)
-    )
+    )[::step]
     reached = X + 64.0 * _FLOAT_EPS * np.maximum(X, 1.0)
 
     size = max(1, _BLOCK // max(h.size, X.size, 1))
     for k in range(0, len(interfaces), size):
         m = interfaces[k:k + size]
-        n_rows = m[-1] + 1
+        n_rows = m.max() + 1
         v_k, v_c = v[:n_rows, None], v[m + 1]
         on_leg = (np.arange(n_rows)[:, None] <= m) & (v_k < v_c)
         root = np.sqrt(np.where(on_leg, (v_c - v_k) * (v_c + v_k), 1.0))
@@ -591,10 +595,10 @@ def _earliest_head_waves(
         )
         time = X / v_c[:, None, None] + (t[:, :n_src, None] + t[:, None, n_src:])
         time = np.where(exists, time, np.inf)
-        first = time.argmin(axis=0)
+        first = (time <= time.min(axis=0) * (1.0 + _TIE_RTOL)).argmax(axis=0)
         time = np.take_along_axis(time, first[None], axis=0)[0]
-        layer = np.where(time < earliest, m[first] + 1, layer)
-        earliest = np.minimum(time, earliest)
+        earlier = time * (1.0 + _TIE_RTOL) < earliest
+        earliest, layer = np.where(earlier, time, earliest), np.where(earlier, m[first] + 1, layer)
     return earliest, layer
 
 
@@ -619,15 +623,18 @@ def _trace_first_arrivals(
     v = layers.v[key]
     size = max(1, _BLOCK // len(v))     # up to _BLOCK numbers for the endpoints of a part
     for pairs, a, b, X in _parts(src, rcv, size):
-        time, layer = _earliest_head_waves(layers.tops, layers.bottoms, v, a[:, 2], b[:, 2], X)
+        # Both from the deepest interface upward, since a deeper one comes first on a tie
+        time, layer = _earliest_head_waves(
+            layers.tops, layers.bottoms, v, a[:, 2], b[:, 2], X, -1
+        )
         # Endpoints below the interface: the same in the model turned upside down
         time_above, layer_above = _earliest_head_waves(
-            -layers.bottoms[::-1], -layers.tops[::-1], v[::-1], -a[:, 2], -b[:, 2], X
+            -layers.bottoms[::-1], -layers.tops[::-1], v[::-1], -a[:, 2], -b[:, 2], X, 1
         )
-        down = time <= time_above
+        down = time <= time_above * (1.0 + _TIE_RTOL)
         layer = np.where(down, layer, len(v) - 1 - layer_above)
-        time = np.minimum(time, time_above)
-        earlier = solved[pairs] & (time < columns["tt"][pairs])
+        time = np.where(down, time, time_above)
+        earlier = solved[pairs] & (time * (1.0 + _TIE_RTOL) < columns["tt"][pairs])
         pairs, X, time, layer, down = (x[earlier] for x in (pairs, X, time, layer, down))
         for k in range(0, len(pairs), size):
             part = slice(k, k + size)

@@ -33,6 +33,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- first arrivals whose head waves along two interfaces have the same time, as in a symmetric low-velocity layer, run along the lower one, where a rounding error selected the interface; and two points at the same depth less than 1e-10 m apart, which count as one point, have no sensitivities instead of those of a horizontal ray (#50)
 - velocities that no layer can have raise a ``ValueError``, where ``Vs`` = -1 gave a negative travel time, and an S wave between two points on the boundary of a fluid gives its sensitivities instead of a ``ZeroDivisionError`` (#41)
 - the DOI badge shows on GitHub again: it uses Zenodo's image of the DOI of all versions, since Zenodo answers GitHub's image proxy with HTTP 406 for the old ``badge/1160026484.svg`` image
 - the documentation pages no longer ask for two files that the build does not have, ``_static/require.js`` and ``_static/css/theme.css``

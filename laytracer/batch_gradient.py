@@ -55,7 +55,13 @@ from .batch import (
 )
 from .model import velocity_key
 from .sensitivity import _asinh_remainder, _empty_sensitivity, _leg_integrals
-from .solver import _FLOAT_EPS, _JUNCTION_RTOL, _atanh_remainder, _gradient_leg_times
+from .solver import (
+    _FLOAT_EPS,
+    _JUNCTION_RTOL,
+    _TIE_RTOL,
+    _atanh_remainder,
+    _gradient_leg_times,
+)
 
 # An offset within this relative distance of the first or the last ray of a
 # family stays for the code that traces one ray.
@@ -665,13 +671,16 @@ def trace_turning_rays(
     )
     solved[pairs[undecided | undecided_above]] = False
 
-    # The earliest ray of each pair; the ray without a turning point wins a tie.
+    # The earliest ray of each pair; on a tie, a ray that turns above the endpoints comes last.
     rays = [np.concatenate(both) for both in zip(found_below, found_above)]
     ray, time = rays[0], rays[-1]
-    n_rays = np.isfinite(columns["tt"][pairs]) + np.bincount(ray, minlength=len(pairs))
+    time = time * (1.0 + (np.arange(len(ray)) >= len(found_below[0])) * _TIE_RTOL)
+    arc_above = (own >= 0) & (lines.g[own] < 0.0)
+    own_time = columns["tt"][pairs] * (1.0 + arc_above * _TIE_RTOL)
+    n_rays = np.isfinite(own_time) + np.bincount(ray, minlength=len(pairs))
     order = np.lexsort((time, ray))
     first = order[np.diff(ray[order], prepend=-1) != 0]
-    first = first[~(columns["tt"][pairs[ray[first]]] <= time[first])]
+    first = first[~(own_time[ray[first]] <= time[first])]
     for part, model, below in (
         (first[first < len(found_below[0])], lines, True),
         (first[first >= len(found_below[0])], above, False),
@@ -1009,7 +1018,7 @@ def _own_edge_distances(
         layer = model.layer(y_2)
         k = np.flatnonzero(
             single & (model.g[layer] > 0.0) & (y_2 - model.tops[layer] > _THIN)
-            & (vmax <= model.at(layer, y_2) * (1.0 + _JUNCTION_RTOL))
+            & (vmax <= model.at(layer, y_2))
         )
         if len(k):
             distance[k] = _edge_distances(model, y_1[k], y_2[k], X[k], layer[k])
@@ -1045,10 +1054,13 @@ def _edge_distances(
     positions = np.full(edges.shape, np.inf)
     edges[0], positions[0], edges[place, b], positions[place, b] = x_start, 0.0, x, s
     edges[count + 1, np.arange(len(m))] = x_end
+    # A branch that starts inside the layer continues the rays without a turning point, unless the
+    # ray at its start is horizontal on more than one leg.
+    horizontal = np.maximum(legs[1], legs[2]) >= u_0 * (1.0 - 64.0 * _FLOAT_EPS)
+    joined = rising & (np.count_nonzero(horizontal, axis=0) <= 1)
     if gw is None:
-        return np.where(rising, edges[1], x_start)[of] - X
-    # A branch that starts inside the layer continues the rays without a turning point.
-    joined = rising & (u_0 == v_edge) & (edge - lines.tops[m] > _THIN)
+        return np.where(joined, edges[1], x_start)[of] - X
+    joined &= (u_0 == v_edge) & (edge - lines.tops[m] > _THIN)
     before = np.sum(positions[:, of] <= np.sqrt(gw / lines.g[layer]), axis=0) - 1
     left = np.where((before == 0) & joined[of], np.inf, np.abs(X - edges[before, of]))
     return np.minimum(left, np.abs(edges[before + 1, of] - X))
@@ -1245,17 +1257,17 @@ def _glides(lines: _Lines) -> tuple[np.ndarray, np.ndarray]:
 def _to_interfaces(lines: _Lines, z: np.ndarray, speeds: np.ndarray) -> np.ndarray:
     """Offsets (m) and intercept times (s) of the legs from the depths *z* down to each interface.
 
-    The wave along interface ``k`` has the velocity ``speeds[k]``, and a leg
-    is slower than it, except at the interface.  Returns an array with the
-    shape ``(2, len(speeds), len(z))``, infinite where there is no such leg.
+    The wave along interface ``k`` has the velocity ``speeds[k]``, and no
+    layer of a leg is faster (see ``_can_cross``).  Returns an array with the
+    shape ``(2, len(speeds), len(z))``.  The offset is infinite where there is
+    no such leg, and in a layer with the constant velocity ``speeds[k]``.
     """
     n = len(speeds)
     h, va, vb = (x[:n] for x in lines.legs(z, np.maximum(z, lines.tops[-1])))
     fastest = np.maximum.accumulate(np.maximum(va, vb), axis=0)
-    fastest = np.vstack([np.zeros(len(z)), fastest[:-1]])
     possible = (z <= lines.tops[1:, None] + _THIN) & (
-        np.maximum(fastest, va) < speeds[:, None]
-    ) & (vb <= speeds[:, None])
+        fastest <= speeds[:, None] * (1.0 + _TIE_RTOL)
+    )
     legs = np.full((2, n, len(z)), np.inf)
     interfaces = np.flatnonzero(possible.any(axis=1))
     size = max(1, batch._BLOCK // max(h.size, 1))
@@ -1313,26 +1325,28 @@ def trace_interface_waves(
         x_r, t_r = np.stack([above, below, under_leg, over_leg], axis=2)[..., len(a):].reshape(
             2, 4 * n, len(b)
         )
+        # From the deepest interface upward, since a deeper one comes first on a tie
         waves = np.flatnonzero(
             np.isfinite(x_s).any(axis=1) & np.isfinite(x_r).any(axis=1)
-        )
+        )[::-1]
         reached = X + 64.0 * _FLOAT_EPS * np.maximum(X, 1.0)
         best, wave = np.full(X.shape, np.inf), np.zeros(X.shape, dtype=np.int64)
         for k in range(0, len(waves), max(1, batch._BLOCK // X.size)):
             w = waves[k:k + max(1, batch._BLOCK // X.size)]
             time = X / speed[w, None, None] + (t_s[w][:, :, None] + t_r[w][:, None])
             time = np.where(x_s[w][:, :, None] + x_r[w][:, None] <= reached, time, np.inf)
-            first = time.argmin(axis=0)
+            first = (time <= time.min(axis=0) * (1.0 + _TIE_RTOL)).argmax(axis=0)
             time = np.take_along_axis(time, first[None], axis=0)[0]
-            wave = np.where(time < best, w[first], wave)
-            best = np.minimum(time, best)
+            earlier = time * (1.0 + _TIE_RTOL) < best
+            best, wave = np.where(earlier, time, best), np.where(earlier, w[first], wave)
 
         on = ~(over | under)
         interface = np.where(on.any(axis=0), on.argmax(axis=0), -1)
         both_on = (interface[:len(a), None] == interface[len(a):]) & (interface[len(a):] >= 0)
         solved[pairs[both_on]] = False
         # The direct time is NaN where no direct ray exists.
-        earlier = solved[pairs] & (best < np.inf) & ~(best >= columns["tt"][pairs])
+        latest = best * (1.0 + _TIE_RTOL)
+        earlier = solved[pairs] & (best < np.inf) & ~(columns["tt"][pairs] <= latest)
         pairs, X, best, wave = (x[earlier] for x in (pairs, X, best, wave))
         for k in range(0, len(pairs), size):
             part = slice(k, k + size)
@@ -1387,7 +1401,7 @@ def _store_interface_waves(
             t_star = t_star + _sum(dt / quality[:, None])
             row = _end_layers(h, at_top)
             v_e, g_e = lines.at(row, z[len(ends)]), lines.g[row]
-            c_e = np.sqrt((v_i - v_e) * (v_i + v_e)) / v_i
+            c_e = np.sqrt(np.maximum((v_i - v_e) * (v_i + v_e), 0.0)) / v_i
             in_plane = np.where(at_top, 1.0, -1.0) * p * p * v_e * g_e / c_e
             ends.append((c_e, np.where(g_e == 0.0, 0.0, in_plane), p * v_e / X))
         length = np.maximum(X - x_legs, 0.0)

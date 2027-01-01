@@ -123,20 +123,31 @@ def test_side_of_the_interface_on_which_the_wave_runs(vp, gradients):
     assert found > 20
 
 
-@pytest.mark.parametrize("depths, vp, gradients, z", [
-    ([0.0, 500.0, 1000.0], [2000.0, 2300.0, 2500.0], [1.0, 0.0, 0.0], [700.0, 100.0]),
-    ([0.0, 1000.0], [2600.0, 2500.0], [-0.25, 0.0], [401.0, 400.0]),
-    ([0.0, 1000.0], [2500.0, 2300.0], [0.0, 0.25], [1799.0, 1800.0]),
-], ids=["at another interface", "at an endpoint above", "at an endpoint below"])
-def test_a_leg_as_fast_as_the_wave(depths, vp, gradients, z):
-    """A leg can reach 2500 m/s, the velocity of the wave, only at the interface of the wave."""
-    model = pd.DataFrame({"Depth": depths, "Vp": vp, "Vs": 1000.0, "dVp_dz": gradients})
+@pytest.mark.parametrize("depths, vp, gradients, z, exists", [
+    ([0.0, 500.0, 1000.0], [2000.0, 2300.0, 2500.0], [1.0, 0.0, 0.0], [700.0, 100.0], True),
+    ([0.0, 500.0, 1000.0], [2000.0 + 1e-12, 2300.0, 2500.0], [1.0, 0.0, 0.0], [700.0, 100.0], True),
+    ([0.0, 500.0, 1000.0], [2000.0 + 1e-6, 2300.0, 2500.0], [1.0, 0.0, 0.0], [700.0, 100.0], False),
+    ([0.0, 1000.0], [2600.0, 2500.0], [-0.25, 0.0], [401.0, 400.0], True),
+    ([0.0, 1000.0], [2600.0 + 1e-12, 2500.0], [-0.25, 0.0], [401.0, 400.0], True),
+    ([0.0, 1000.0], [2600.0, 2500.0], [-0.25, 0.0], [401.0, 399.0], False),
+    ([0.0, 1000.0], [2500.0, 2300.0], [0.0, 0.25], [1799.0, 1800.0], True),
+    ([0.0, 1000.0], [2500.0, 2300.0], [0.0, 0.25], [1799.0, 1801.0], False),
+], ids=["at another interface", "with a rounding error", "faster", "at an endpoint above",
+        "above with a rounding error", "faster above", "at an endpoint below", "faster below"])
+def test_a_leg_as_fast_as_the_wave(depths, vp, gradients, z, exists):
+    """A P leg can reach 2500 m/s, the velocity of the wave, at single depths, but not exceed it."""
+    model = pd.DataFrame({
+        "Depth": depths, "Vp": vp, "Vs": 1000.0, "dVp_dz": gradients, "Rho": 2000.0, "Qp": 100.0,
+        "Qs": 50.0,
+    })
     receivers = [[20000.0, 0.0, depth] for depth in z]
-    result = _assert_agrees_with_one_ray(
-        [0.0, 0.0, z[0]], receivers, model, itinerary=_itinerary(["P", (1000.0, "P"), "P"]),
-        requested=["travel_times"],
-    )
-    assert np.isfinite(result.travel_times).tolist() == [True, False]
+    for phase in ("P", "SV"):
+        result = _assert_agrees_with_one_ray(
+            [0.0, 0.0, z[0]], receivers, model, requested=TRACE_OUTPUTS,
+            itinerary=_itinerary([phase, (1000.0, "P"), "P"]),
+        )
+        assert np.isfinite(result.travel_times).tolist() == [True, exists]
+        assert np.isfinite(result.endpoint_cosines[1]).all() == exists
 
 
 def test_records_with_a_gradient_only_along_the_interface():

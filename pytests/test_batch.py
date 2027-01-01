@@ -334,6 +334,38 @@ def test_first_arrivals_from_endpoints_on_their_interface():
     _assert_agree(results, _one_by_one(*call, **kw), names)
 
 
+@pytest.mark.parametrize("vs, gradient", [(0.0, 0.0), (1200.0, 0.0), (1200.0, 0.5)],
+                         ids=["fluid", "solid", "gradient"])
+def test_two_points_that_count_as_one_have_no_derivatives(vs, gradient):
+    """Their time and their ray parameter are 0, which are not those of a horizontal ray."""
+    model = pd.DataFrame({"Depth": [0.0], "Vp": [1500.0], "Vs": [vs], "dVp_dz": [0.0],
+                          "dVs_dz": [gradient]})
+    receivers = [[offset, 0.0, 100.0] for offset in (0.0, 5e-13, 5e-11)]
+    kw = dict(source_phase="SV", requested=["travel_times", "ray_parameters", "sensitivities"])
+    for trace in (_trace, _one_by_one):
+        result = trace([0.0, 0.0, 100.0], receivers, model, **kw)["SV"]
+        assert not result.travel_times.any() and not result.ray_parameters.any()
+        assert not any(record.valid for record in result.sensitivities)
+
+
+def test_two_head_waves_with_the_same_time():
+    """In a symmetric channel, the first arrival runs along the lower interface.
+
+    In this one, a rounding error makes some waves along the upper interface earlier.
+    """
+    rng = np.random.default_rng(3)
+    h, v = rng.uniform(50.0, 400.0, 4), rng.uniform(1500.0, 3500.0, 4)
+    vp = np.array([5000.0, *v, *v[::-1], 5000.0])
+    model = pd.DataFrame({"Depth": np.cumsum([0.0, 500.0, *h, *h[::-1]]), "Vp": vp, "Vs": vp / 1.8})
+    middle, x = 500.0 + h.sum(), np.linspace(3000.0, 10000.0, 200)
+    for half in (0.0, 30.0, 300.0):
+        receivers = np.column_stack([x, np.zeros(200), np.full(200, middle + half)])
+        for trace in (_trace, _one_by_one):
+            result = trace([0.0, 0.0, middle - half], receivers, model, first_arrival=True,
+                           requested=["travel_times", "branches"])["P"]
+            assert result.branches.tolist() == [9] * 200
+
+
 def test_default_sequential_limit(monkeypatch):
     """It is higher for the calls of the batch solver, and an explicit number holds for all."""
     model = _model(12)

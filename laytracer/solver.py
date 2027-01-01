@@ -25,6 +25,12 @@ _FLOAT_EPS = np.finfo(float).eps
 # the next layer continue a family of rays without an edge.
 _JUNCTION_RTOL = 1e-12
 
+# Two arrivals have the same time if they differ by less than this part of it.  Their order is then
+# fixed, so that a rounding error does not select one of them: the direct wave comes before a wave
+# along an interface, and a deeper interface before a shallower one.  Of the rays of the direct
+# wave, one that turns above both endpoints comes last.
+_TIE_RTOL = 1e-12
+
 SOLVE_OUTPUTS = frozenset({
     "travel_times",
     "rays",
@@ -505,9 +511,9 @@ class SolveDiagnostics:
         :func:`~laytracer.trace_all_direct_rays` know its turning rays and
         do not count a junction where a turning ray continues the family
         smoothly, as at :math:`X_\infty` where the ray is horizontal at an
-        endpoint.  Infinite where the family has no edge, as in a model
-        without velocity gradients, and for head waves.  NaN where no ray
-        exists.
+        endpoint and at no other point.  Infinite where the family has no
+        edge, as in a model without velocity gradients, and for head waves.
+        NaN where no ray exists.
     channel : bool
         Whether the endpoints of the direct wave lie in a low-velocity
         channel: one ray parameter turns a ray both above and below them, so
@@ -2143,14 +2149,24 @@ def _leg_velocities(leg: list[dict]) -> tuple[np.ndarray, np.ndarray, np.ndarray
     return v_bottom, v_top, gradients
 
 
+def _can_cross(v_a: np.ndarray, v_b: np.ndarray, v_n: float) -> np.ndarray:
+    """Return which layers a leg of the wave with the velocity *v_n* along an interface can cross.
+
+    The velocity in a layer is linear between *v_a* and *v_b*.  It can reach
+    *v_n* only at one end, where the leg is horizontal, with the tolerance
+    ``_TIE_RTOL``.  An S wave does not cross a fluid, where its velocity is 0.
+    """
+    slowest, fastest = np.minimum(v_a, v_b), np.maximum(v_a, v_b)
+    return (slowest > 0.0) & (slowest < v_n) & (fastest <= v_n * (1.0 + _TIE_RTOL))
+
+
 def _head_wave_exists(path: _HeadWavePath, glide_velocity: float, epicentral_dist: float) -> bool:
     r"""Return whether the head wave of *path* exists at the offset :math:`X`.
 
-    Every layer of the legs must be slower than :math:`v_n`, the velocity
-    along the interface, for the phase that the wave has there, and no leg
-    may have zero velocity (S waves in a fluid).  Only the end of a leg at
-    the interface can reach :math:`v_n`.  The same holds for the phase of an
-    endpoint without a leg of its own.  The offset must reach
+    The legs must be able to cross their layers with :math:`v_n`, the
+    velocity along the interface (see :func:`_can_cross`), for the phase that
+    the wave has there.  An endpoint without a leg of its own must not be
+    faster than :math:`v_n` either.  The offset must reach
     :math:`X_{\mathrm{crit}}`, the offset of both legs at :math:`p = 1/v_n`.
     """
     v_n = glide_velocity
@@ -2161,14 +2177,11 @@ def _head_wave_exists(path: _HeadWavePath, glide_velocity: float, epicentral_dis
                 return False
             continue
         v_in, v_out, _ = _leg_velocities(leg)
-        if end == 0:
-            at_interface, elsewhere = v_out[-1], np.append(v_in, v_out[:-1])
-        else:
-            at_interface, elsewhere = v_in[0], np.append(v_in[1:], v_out)
-        if not (0.0 < at_interface <= v_n and np.all((elsewhere > 0.0) & (elsewhere < v_n))):
+        if not np.all(_can_cross(v_in, v_out, v_n)):
             return False
-        c_in = np.sqrt((v_n - v_in) * (v_n + v_in)) / v_n
-        c_out = np.sqrt((v_n - v_out) * (v_n + v_out)) / v_n
+        c_in, c_out = (
+            np.sqrt(np.maximum((v_n - v) * (v_n + v), 0.0)) / v_n for v in (v_in, v_out)
+        )
         x_crit += float(np.sum(_in_ray_order(leg, "h") * (v_in + v_out) / (v_n * (c_in + c_out))))
     outgoing = _outgoing_wave(path.receiver_leg, path.interactions)
     if outgoing is not None and not 0.0 < outgoing[0] < v_n:
@@ -2232,7 +2245,7 @@ def _solve_head_wave(
         Velocity :math:`v_n` of the wave along the interface (m/s): the
         larger velocity of its phase at the interface (see
         :func:`~laytracer.turning.interface_glide`).  A leg can reach it
-        only at the interface.
+        only at single depths.
     glide_q : float or None
         Quality factor :math:`Q_n` of the layer that carries the wave,
         needed for t*.
@@ -2292,8 +2305,9 @@ def _solve_head_wave(
         g_ends[end] = seg_g[0 if end == 0 else -1] if gradient else 0.0
         directions[end] = 1.0 if going_down else -1.0
         if gradient:
-            c_in = np.sqrt((v_n - v_in) * (v_n + v_in)) / v_n
-            c_out = np.sqrt((v_n - v_out) * (v_n + v_out)) / v_n
+            c_in, c_out = (
+                np.sqrt(np.maximum((v_n - v) * (v_n + v), 0.0)) / v_n for v in (v_in, v_out)
+            )
             dx = seg_h * (v_in + v_out) / (v_n * (c_in + c_out))
             if going_down:
                 dt, dtau = _gradient_leg_times(seg_h, v_in, v_out, seg_g, c_in, c_out)
@@ -2371,7 +2385,7 @@ def _solve_head_wave(
         outgoing = _outgoing_wave(path.receiver_leg, path.interactions)
         if outgoing is not None:
             v_ends[1], _, g_ends[1] = outgoing
-        cosines_val = np.sqrt((v_n - v_ends) * (v_n + v_ends)) / v_n
+        cosines_val = np.sqrt(np.maximum((v_n - v_ends) * (v_n + v_ends), 0.0)) / v_n
         across = p * v_ends / epicentral_dist if epicentral_dist > 0.0 else np.full(2, np.inf)
         # The ray is horizontal at an endpoint on the interface whose phase has v_n there.
         with np.errstate(divide="ignore", invalid="ignore"):

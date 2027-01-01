@@ -751,13 +751,17 @@ def _earliest_path_time(model, z1, z2, offset, n=60):
     (_model([0, 1000, 3000], [2000, 2200, 5000], [0.5, 0.0, 0.0]), 0.0, 1500.0, 4000.0, 1),
     (_model([0, 800, 1500], [2000, 3500, 3000], [0.2, -0.5, 0.0]), 1700.0, 300.0, 6000.0, 1),
     (_model([0, 700, 1500], [2000, 2400, 2500], [0.8, 0.0, 0.0]), 1200.0, 200.0, 5000.0, 1),
+    # Two interfaces have the largest velocity, and the source lies between them, or on one of them.
+    (_model([0, 1000, 2000], [2000, 2000, 2000], [1.0, 1.0, 0.0]), 300.0, 2400.0, 7000.0, 2),
+    (_model([0, 1000, 1500, 2000], [2000, 3000, 2500, 3000], [1.0, -1.0, 1.0, -1.0]),
+     1000.0, 2400.0, 8000.0, 3),
     # Endpoints above the first row, where the first layer continues.
     (_model([0, 500], [2000, 3500], [0.5, 0.0]), -300.0, -300.0, 2500.0, -1),
     (_model([0, 500], [2000, 3500], [0.5, 0.0]), -300.0, -300.0, 4000.0, 1),
     # A low-velocity channel.
     (_model([0, 400, 600], [3000, 2500, 2600], [-1.0, 0.0, 1.0]), 500.0, 450.0, 3000.0, -1),
-], ids=["maximum above", "maximum below", "maximum, receiver above", "above the first row",
-        "above the first row, far", "channel"])
+], ids=["maximum above", "maximum below", "maximum, receiver above", "two maxima",
+        "source on a maximum", "above the first row", "above the first row, far", "channel"])
 def test_first_arrival_is_the_earliest_of_all_paths(model, z1, z2, offset, branch):
     result = _trace([0.0, 0.0, z1], _line([offset], z2), model, first_arrival=True)
     expected = _earliest_path_time(model, z1, z2, offset)
@@ -781,6 +785,48 @@ def test_wave_between_the_endpoints_continues_the_ray_without_a_turning_point():
     path = wave.rays[2]
     np.testing.assert_allclose(path[[0, -1]], [source, receivers[2]])
     assert np.count_nonzero(np.abs(path[:, 2] - 1000.0) < 1e-9) >= 2 and np.all(np.diff(path[:, 2]) >= 0.0)
+
+
+@pytest.mark.parametrize("error", [-1e-12, 0.0, 1e-12])
+@pytest.mark.parametrize("depths, vp, gradients, z, row", [
+    ([0, 1000, 2000], [2000, 2000, 2000], [1.0, 1.0, 0.0], 300.0, 2),
+    ([0, 1000, 1500, 2000], [2000, 3000, 2500, 3000], [1.0, -1.0, 1.0, -1.0], 1000.0, 3),
+], ids=["between the endpoints", "one at the source"])
+def test_waves_along_two_equal_maxima(depths, vp, gradients, z, row, error):
+    """They have the same time, and the first arrival runs along the deeper one.
+
+    A rounding error makes the velocity of one of them larger.
+    """
+    model = _model(depths, np.add(vp, [0.0, error, 0.0, 0.0][:len(vp)]), gradients)
+    source, receivers = [0.0, 0.0, z], _line([7000.0], 2400.0)
+    first = _trace(source, receivers, model, first_arrival=True,
+                   requested=["travel_times", "branches", "endpoint_cosines"])
+    waves = [_trace(source, receivers, model, itinerary=_head(z)) for z in (1000.0, 2000.0)]
+    times = [wave.travel_times[0] for wave in waves]
+    np.testing.assert_allclose(times, first.travel_times[0], rtol=1e-14)
+    assert [wave.branches[0] for wave in waves] == [1, row] and first.branches[0] == row
+    assert np.isfinite(first.endpoint_cosines).all()
+
+
+@pytest.mark.parametrize("seed", range(4))
+def test_every_pair_of_points_has_a_first_arrival(seed):
+    """Its time is the least time of all paths, so that it is continuous in the velocities.
+
+    The layers begin and end with one of four velocities, or differ a little from them.
+    """
+    rng = np.random.default_rng(seed)
+    for _ in range(5):
+        n = int(rng.integers(3, 8))
+        depths = np.append(0.0, np.cumsum(rng.choice([100.0, 250.0, 500.0], n - 1)))
+        ends = rng.choice([2000.0, 2500.0, 3000.0, 3500.0], (2, n))
+        ends[1, -1] = max(ends[:, -1])
+        source = [0.0, 0.0, rng.choice(depths)]
+        receivers = _line(10.0 ** rng.uniform(2.0, 4.3, 60))
+        receivers[:, 2] = rng.choice(np.append(depths, depths[1:] - 30.0), 60)
+        times = [_trace(source, receivers, _model(depths, top, (bottom - top) / np.append(
+            np.diff(depths), 1000.0)), first_arrival=True, requested=["travel_times"]).travel_times
+            for top, bottom in (ends, ends * (1.0 + rng.uniform(-1e-9, 1e-9, (2, n))))]
+        np.testing.assert_allclose(*times, rtol=1e-8, equal_nan=False)
 
 
 def test_no_wave_before_its_critical_offset_above_the_first_row():

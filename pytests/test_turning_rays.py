@@ -501,6 +501,20 @@ def test_a_turning_ray_that_ends_a_rounding_error_from_an_interface(error):
         expected.diagnostics[0].branch_edge_distance, rel=1e-4)
 
 
+@pytest.mark.parametrize("error", [5e-10, -5e-10, 2e-9, -2e-9])
+@pytest.mark.parametrize("distance", [-1.0, -0.01, 0.01, 1.0])
+def test_a_ray_that_is_almost_horizontal_next_to_an_interface(distance, error):
+    """Its time is that of a receiver on the interface, also if a leg is too thin to be traced.
+
+    The ray to the receiver on the interface is horizontal there at the offset 3000 m.
+    """
+    model = _model([0, 1000], [2000, 2500], [0.5, 0.8])
+    near, on = (_all_rays([0.0, 0.0, 0.0], [3000.0 + distance, 0.0, depth], model)
+                for depth in (1000.0 + error, 1000.0))
+    assert len(near.travel_times) == len(on.travel_times) == 1
+    np.testing.assert_allclose(near.travel_times, on.travel_times, rtol=0.0, atol=1e-12)
+
+
 @pytest.mark.parametrize("model, depth, offset, rays", TABLE_RAYS)
 def test_all_rays_of_the_tables(model, depth, offset, rays):
     """All rays of Tables 2 and 3, sorted by time; the first is the ray of trace_rays."""
@@ -941,6 +955,21 @@ def test_line_split_with_rounded_velocities_has_no_edge(seed):
             np.testing.assert_allclose(getattr(parts, name), getattr(whole, name), rtol=1e-9)
         np.testing.assert_allclose(parts.sensitivities[0].dtravel_time_dsource,
                                    whole.sensitivities[0].dtravel_time_dsource, rtol=1e-9, atol=1e-15)
+
+
+@pytest.mark.parametrize("offset", [5000.0, 6000.0])
+def test_line_split_with_rounded_velocities_has_no_fold(offset):
+    """The cuts do not change the edges of a branch that runs backward."""
+    whole, parts = (
+        _all_rays([0.0, 0.0, 50.0], [offset, 0.0, 0.0], _model(*columns)) for columns in (
+            ([0, 1000, 1400], [2000, 2300, 3200], [0.3, 1.7, 0.3]),
+            ([0, 1000, 1018, 1054, 1400], [2000, 2300, 2300 + 1.7 * 18, 2300 + 1.7 * 54, 3200],
+             [0.3, 1.7, 1.7, 1.7, 0.3]),
+        )
+    )
+    assert parts.kmah_indices.tolist() == whole.kmah_indices.tolist() and whole.kmah_indices.any()
+    np.testing.assert_allclose([d.branch_edge_distance for d in parts.diagnostics],
+                               [d.branch_edge_distance for d in whole.diagnostics], rtol=1e-6)
 
 
 def test_caches_of_the_model_have_a_limit(monkeypatch):

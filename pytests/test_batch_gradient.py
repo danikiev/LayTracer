@@ -206,8 +206,140 @@ def test_a_branch_whose_offsets_are_all_equal(height):
     result = _trace([0.0, 0.0, height], receivers, model)["P"]
     grazing = 2.0 * np.sqrt(3000.0**2 - 2500.0**2) / 0.5
     edges = [record.branch_edge_distance for record in result.diagnostics]
-    np.testing.assert_allclose(edges, [*(grazing - x[:3]), np.inf], atol=1e-3)
+    np.testing.assert_allclose(edges, np.abs(grazing - x), atol=1e-3)
     assert result.turning_layers.tolist() == [-1, -1, -1, 0]
+
+
+@pytest.mark.parametrize("depths, vp, gradients, z_s, height, earliest", [
+    ([0.0, 1000.0], [3000.0, 2500.0], [-0.5, 0.5], 200.0, 800.0, True),
+    ([0.0, 1000.0], [3000.1, 2500.2], [-0.7, 0.7], 200.0, (359.9 + 1e-12) / 0.7, True),
+    ([0.0, 1000.0], [3000.1, 2500.2], [-0.3, 0.7], 200.0, (439.9 - 1e-12) / 0.7, False),
+    ([0.0, 500.0, 1000.0], [2000.0, 3000.0, 2750.0], [0.0, -0.5, 0.5], 100.0, 500.0, True),
+], ids=["endpoints", "slower source", "slower receiver", "endpoint and interface"])
+def test_a_ray_that_is_horizontal_at_two_points_is_an_edge(
+    depths, vp, gradients, z_s, height, earliest
+):
+    """The rays without a turning point and the branches end there, and the spreading has a jump.
+
+    The receiver has a *height* in the last layer, and the velocity *v_0* at the source, exactly or
+    with a rounding error of 1e-12 m/s, or at an interface.  The rays next to this edge are the
+    *earliest* ones, or another ray is.
+    """
+    model, z_r, source = _frame(depths, vp, gradients), depths[-1] + height, [0.0, 0.0, z_s]
+    v_0, offset = vp[-1] + gradients[-1] * height, 0.0
+    for z_a, z_b, v, g, top in zip([z_s, *depths[1:]], [*depths[1:], z_r], vp, gradients, depths):
+        ends = v + g * (z_a - top), v + g * (z_b - top)
+        roots = [np.sqrt(max((v_0 - v_e) * (v_0 + v_e), 0.0)) for v_e in ends]
+        offset += (z_b - z_a) * sum(ends) / sum(roots)
+    for distance in (-10.0, -1.0, -0.1, 0.1, 1.0, 10.0):
+        receiver = [offset + distance, 0.0, z_r]
+        results = [laytracer.trace_all_direct_rays(source, receiver, model, tol=1e-9, requested=[
+            "travel_times", "ray_parameters", "diagnostics"
+        ])]
+        results += [trace(source, [receiver], model, tol=1e-9)["P"]
+                    for trace in (_trace, _one_by_one)][:2 * earliest]
+        for result in results:
+            near = np.flatnonzero(np.abs(result.ray_parameters * v_0 - 1.0) < 2e-3)
+            edges = [result.diagnostics[k].branch_edge_distance for k in near]
+            np.testing.assert_allclose(edges, abs(distance), atol=1e-3)
+            assert len(edges)
+
+
+@pytest.mark.parametrize("error, faster", [(-1e-9, 0), (1e-9, 1)])
+def test_the_rays_turn_at_the_faster_endpoint_without_an_edge(error, faster):
+    """Without equal velocities, the first turning ray is horizontal at only one endpoint."""
+    model, source = _frame([0.0, 1000.0], [3000.0, 2500.0], [-0.5, 0.5]), [0.0, 0.0, 200.0]
+    offset = 2.0 * np.sqrt(2900.0**2 - 2500.0**2) / 0.5
+    before, after = ([offset + distance, 0.0, 1800.0 + error] for distance in (-100.0, 100.0))
+    for trace in (_trace, _one_by_one):
+        assert trace(source, [before], model)["P"].diagnostics[0].branch_edge_distance == np.inf
+    rays = laytracer.trace_all_direct_rays(
+        source, after, model, requested=["travel_times", "diagnostics", "turning_layers"])
+    edges = dict(zip(rays.turning_layers, (d.branch_edge_distance for d in rays.diagnostics)))
+    assert edges == {faster: np.inf, 1 - faster: pytest.approx(100.0, abs=1e-2)}
+
+
+@pytest.mark.parametrize("trace", [_trace, _one_by_one])
+def test_two_rays_with_the_same_time(trace):
+    """In a symmetric channel, the ray that turns below the endpoints comes before its twin.
+
+    Rounding errors of the depths put an endpoint on the axis into the upper or the lower layer.
+    """
+    model = _frame([0.0, 1000.0], [3000.0, 2600.0], [-0.4, 0.4])
+    x, names = np.linspace(3000.0, 8000.0, 300), ["travel_times", "turning_layers"]
+    errors = np.resize([-1e-12, 0.0, 1e-12], 300)
+    for half in (0.0, 150.0):
+        receivers = np.column_stack([x, np.zeros(300), 1000.0 + half + errors])
+        for error in errors[:3]:
+            source = [0.0, 0.0, 1000.0 - half + error]
+            result = trace(source, receivers, model, requested=names)["P"]
+            assert result.turning_layers.tolist() == [1] * 300
+            for receiver in receivers[::50]:
+                rays = laytracer.trace_all_direct_rays(source, receiver, model, requested=names)
+                assert rays.turning_layers.tolist() == [1, 0]
+
+
+@pytest.mark.parametrize("trace", [_trace, _one_by_one])
+def test_the_order_of_rays_does_not_change_their_time(trace):
+    """A ray that turns above the endpoints has the time of its mirror image below them."""
+    x, rays = np.linspace(8000.0, 15000.0, 50), []
+    for vp, gradients, z in (([3000.0, 2600.0], [-0.4, 0.0], 1200.0),
+                             ([2600.0, 2600.0], [0.0, 0.4], 800.0)):
+        receivers = np.column_stack([x, np.zeros(50), np.full(50, z)])
+        rays.append(trace([0.0, 0.0, z], receivers, _frame([0.0, 1000.0], vp, gradients),
+                          requested=["travel_times", "turning_layers"])["P"])
+    assert [ray.turning_layers.tolist() for ray in rays] == [[0] * 50, [1] * 50]
+    np.testing.assert_allclose(*(ray.travel_times for ray in rays), rtol=1e-14)
+
+
+@pytest.mark.parametrize("trace, numbers", [
+    (_trace, 20_000), (_trace, 400), (_one_by_one, 20_000)
+], ids=["batch", "small parts", "one ray"])
+def test_two_waves_along_interfaces_with_the_same_time(trace, numbers, monkeypatch):
+    """The first arrival runs along the deeper one of them, and a direct wave comes before both."""
+    monkeypatch.setattr(laytracer.batch, "_BLOCK", numbers)
+    x, kw = np.arange(20.0), dict(first_arrival=True, requested=["travel_times", "branches"])
+    h, v = np.array([180.1, 250.2, 310.3]), np.array([3100.3, 2900.4, 2700.7])
+    g = np.array([-0.7, -0.3, -0.9])
+    channel = _frame(
+        np.cumsum([0.0, 500.0, *h, *h[::-1]]), [5000.0, *v, *(v + g * h)[::-1], 5000.0],
+        [0.0, *g, *-g[::-1], 0.0],
+    )
+    # Both endpoints are a rounding error above an interface where the velocity has such an error.
+    models = [_frame([0.0, 1000.0], [2600.1, 2600.1 + 1e-11], [0.0, g]) for g in (0.0, -0.5)]
+    depth = np.nextafter(1000.0, 0.0)
+    for model, z_s, z_r, branch in [
+        *((channel, 1240.6 - half, 1240.6 + half, 7) for half in (0.0, 30.0, 300.0)),
+        *((model, depth, depth, -1) for model in models),
+    ]:
+        sources = np.column_stack([-10.0 * x, np.zeros(20), np.full(20, z_s)])
+        receivers = np.column_stack([3000.0 + 371.0 * x, np.zeros(20), np.full(20, z_r)])
+        result = trace(sources, receivers, model, **kw)["P"]
+        assert result.branches.tolist() == [branch] * 400
+
+
+@pytest.mark.parametrize("gradient", [0.0, 0.1], ids=["constant layers", "gradient"])
+@pytest.mark.parametrize("trace, numbers", [
+    (_trace, 20_000), (_trace, 1), (_one_by_one, 20_000)
+], ids=["batch", "small parts", "one ray"])
+def test_waves_that_have_the_same_time_at_one_offset(trace, numbers, gradient, monkeypatch):
+    """The direct wave comes before a head wave, and the deeper head wave before the other one."""
+    monkeypatch.setattr(laytracer.batch, "_BLOCK", numbers)
+    p, h = 1.0 / np.array([2000.0, 3000.0, 5000.0]), np.array([500.0, 1000.0])
+    tau = [2.0 * h[:n] @ np.sqrt(p[:n] ** 2 - p[n] ** 2) for n in range(3)]
+    below = _frame([0.0, 500.0, 1500.0, 9500.0], [*(1.0 / p), 5500.0], [0.0, 0.0, 0.0, gradient])
+    above = _frame(
+        [0.0, 100.0, 8100.0, 9100.0], [5500.0 + 100.0 * gradient, *(1.0 / p[::-1])],
+        [-gradient, 0.0, 0.0, 0.0],
+    )
+    for model, z, deeper in ((below, 0.0, 2), (above, 9600.0, 3)):
+        for n, branch in ((0, -1), (1, deeper)):
+            x = (tau[n + 1] - tau[n]) / (p[n] - p[n + 1]) + 1e-10 * np.arange(-4.0, 5.0)
+            receivers = np.column_stack([x, np.zeros(9), np.full(9, z)])
+            result = trace([0.0, 0.0, z], receivers, model, first_arrival=True,
+                           requested=["travel_times", "branches"])["P"]
+            np.testing.assert_allclose(result.travel_times, x * p[n] + tau[n], rtol=1e-12)
+            assert result.branches.tolist() == [branch] * 9
 
 
 def test_a_branch_whose_offsets_decrease_from_its_start():

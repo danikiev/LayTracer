@@ -36,7 +36,8 @@ the offset decreases as the turning point moves away, so that
 between the pieces and the ends of the branches where the ray grazes an
 interface.  Two branches that meet at an interface without a jump in the
 velocity or its gradient continue each other, as does a branch that starts
-at the endpoint where the ray without a turning point is horizontal.
+at the endpoint where the ray without a turning point is horizontal, unless
+this ray is horizontal at a second point.
 
 Between the branches and beyond them, the first arrival can run along an
 interface (:func:`interface_waves`): as a head wave, along an interface without
@@ -69,6 +70,7 @@ from .solver import (
     SolveDiagnostics,
     _Needs,
     _arc_points,
+    _can_cross,
     _gradient_coefficients,
     _gradient_leg_times,
     _normalize_transcoef_method,
@@ -128,6 +130,11 @@ class TurningBranch:
         The family of rays that ends at the start of the branch without an
         edge: the index of another branch, or ``"own"`` for the ray without a
         turning point, or the arc, between the two endpoints.
+    two_horizontal : bool
+        Whether the ray at the start of the branch is horizontal on more than
+        one of its legs: at both endpoints, or at an endpoint and at an
+        interface.  This ray is an edge, also if the branch *continues*
+        another family.
     """
 
     def __init__(self, ma, phase, layer, below, once, twice, far, z_edge, z_end):
@@ -183,6 +190,8 @@ class TurningBranch:
         else:
             self.u0, self.d_edge, self.z_start = self.v_edge, 0.0, z_edge
         self.da, self.db = self.u0 - self.va, self.u0 - self.vb
+        horizontal = np.maximum(self.va, self.vb) >= self.u0 * (1.0 - 64.0 * _FLOAT_EPS)
+        self.two_horizontal = np.count_nonzero(horizontal) > 1
         self._lam = self.mult * self.h * (self.va + self.vb)
         w_end = z_end - self.z_start if below else self.z_start - z_end
         self.bounded = math.isfinite(w_end)
@@ -471,7 +480,8 @@ class TurningBranch:
         dt[is_turn] = math.log1p((self.d_edge + gw + r_edge) / self.v_edge) / self.g
         xp_legs[is_turn] = 0.0
         xp = float(np.sum(xp_legs)) - 2.0 * u * u / (self.g * c_edge)
-        tt = float(np.sum(dt))
+        # The segments can leave out a leg that is too thin, and the offset X is that of the search.
+        tt = self.time(s)
 
         sizes = [len(seg["h"]) for seg in segments]
         # The turning point can round to the depth of the edge, so the side of
@@ -790,7 +800,7 @@ def direct_runs(ma: ModelArrays, z_src: float, z_rcv: float, phase: str) -> Dire
 
 def _build_runs(branches) -> DirectRuns:
     successor = {}
-    for branch in branches:
+    for branch in sorted(branches, key=lambda branch: branch.two_horizontal):
         if branch.continues is not None:
             successor.setdefault(branch.continues, branch.index)
 
@@ -805,9 +815,16 @@ def _build_runs(branches) -> DirectRuns:
                 end, key = "end", successor.get("own")
                 continue
             branch = branches[key]
-            for j, (s_a, s_b, x_a, x_b) in enumerate(branch.pieces()):
+            pieces = branch.pieces()
+            rounding = math.sqrt(8.0 * _JUNCTION_RTOL) * branch.u0 / branch.g
+            if len(pieces) > 1 and abs(pieces[0][3] - pieces[0][2]) <= rounding:
+                # Velocities that differ from u0 only by rounding give a false fold here.
+                pieces = [(0.0, pieces[1][1], pieces[0][2], pieces[1][3])] * 2 + pieces[2:]
+            for j, (s_a, s_b, x_a, x_b) in enumerate(pieces):
                 # A fold starts every piece but the first and the tail beyond s_end.
-                edge = (not chain) if j == 0 else (s_a > 0.0 and math.isfinite(s_b))
+                edge = s_a > 0.0 and math.isfinite(s_b)
+                if j == 0:
+                    edge = not chain or branch.two_horizontal
                 chain.append([(key, j), x_a, x_b, x_b > x_a, edge])
             end = chain[-1][2] if branch.bounded else None
             key = successor.get(key) if branch.end_smooth else None
@@ -972,8 +989,9 @@ def interface_waves(
     :math:`v_i` is the largest velocity on the way.  The latter wave
     continues the ray without a turning point beyond its largest offset,
     where that ray is horizontal at the interface.  The legs from the
-    endpoints to the interface must stay slower than :math:`v_i`, and they
-    can reach :math:`v_i` only at the interface.  With the legs of
+    endpoints to the interface must not be faster than :math:`v_i`, and they
+    can reach :math:`v_i` only at single depths, for example at another
+    interface.  With the legs of
     :func:`~laytracer.solver._gradient_leg_times` at :math:`p = 1/v_i`,
 
     .. math::
@@ -1028,21 +1046,11 @@ def interface_waves(
                 continue
             x_crit = tau = 0.0
             for (k, h, va, vb, g), side in zip(legs, sides):
-                near = (
-                    _layer_with_thickness(depths, j - 1, -1) if side
-                    else _layer_with_thickness(depths, j, 1)
-                )
                 on_leg = k < j if side else k >= j
                 if not np.any(on_leg):
                     continue
-                k, h, va, vb, g = k[on_leg], h[on_leg], va[on_leg], vb[on_leg], g[on_leg]
-                # Only the end of the near layer at the interface can reach v_i.
-                at_interface = k == near
-                slower = (va < v_i) & (vb < v_i)
-                slower |= at_interface & ((va < v_i) if side else (vb < v_i)) & (
-                    (vb <= v_i) if side else (va <= v_i))
-                # Zero velocity: S waves do not cross a fluid.
-                if not np.all(slower & (va > 0.0) & (vb > 0.0)):
+                h, va, vb, g = h[on_leg], va[on_leg], vb[on_leg], g[on_leg]
+                if not np.all(_can_cross(va, vb, v_i)):
                     break
                 ca = np.sqrt(np.maximum((v_i - va) * (v_i + va), 0.0)) / v_i
                 cb = np.sqrt(np.maximum((v_i - vb) * (v_i + vb), 0.0)) / v_i
