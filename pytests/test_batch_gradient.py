@@ -153,7 +153,7 @@ def test_velocities_without_steps_at_the_interfaces(kind):
     ([0.0, 500.0, 1500.0], [2500.0, 3000.0, 3000.0], [0.0, 0.0, 0.5]),
     ([0.0, 800.0, 2000.0], [2000.0, 2600.0, 2500.0], [0.5, 0.0, 0.8]),
     ([0.0, 800.0, 2000.0], [2000.0, 3000.0, 2600.0], [-0.1, -0.5, -0.2]),
-    ([0.0, 1000.0, 2500.0], [3000.0, 2600.0, 3200.0], [-0.4, 0.4, 0.4]),
+    ([0.0, 1000.0, 2500.0], [3100.0, 2600.0, 3200.0], [-0.5, 0.4, 0.4]),
 ], ids=["constant layer as fast as the next top", "first layer", "above", "channel"])
 @pytest.mark.parametrize("kind", ["direct", "first arrivals"])
 def test_turning_rays_of_simple_models(kind, depths, vp, gradients):

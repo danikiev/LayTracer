@@ -140,7 +140,9 @@ def _assert_records_agree(actual, expected, rtol=1e-11):
             atol = 1e-8
         elif "_d" in field.name or field.name == "ray_parameter":
             # Terms of a derivative can cancel, and the ray parameter of a vertical ray is 0.
-            atol = 0.1 * rtol * np.max(np.abs(wanted[np.isfinite(wanted)]), initial=1e-9)
+            # Those for the azimuth, up to about 0.1 s per degree, cancel if the dip is small.
+            scale = 1e-3 if field.name == "dtravel_time_dazimuth" else 1e-9
+            atol = 0.1 * rtol * np.max(np.abs(wanted[np.isfinite(wanted)]), initial=scale)
         np.testing.assert_allclose(values, wanted, rtol=rtol, atol=atol, err_msg=field.name)
 
 
