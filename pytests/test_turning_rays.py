@@ -953,15 +953,18 @@ def test_all_rays_need_finite_coordinates():
         laytracer.trace_all_direct_rays([0.0, 0.0, np.nan], [1000.0, 0.0, 0.0], TRANSITION)
 
 
+@pytest.mark.parametrize("below", [True, False], ids=["below", "above"])
 @pytest.mark.parametrize("seed", range(3))
-def test_line_split_with_rounded_velocities_has_no_edge(seed):
+def test_line_split_with_rounded_velocities_has_no_edge(seed, below):
     """A jump of one rounding unit at a cut is not an edge."""
     rng = np.random.default_rng(seed)
     for _ in range(40):
         v0, g = rng.uniform(1500.0, 2500.0), rng.uniform(0.3, 0.9)
         cuts = np.sort(rng.uniform(300.0, 2500.0, 3))
-        split = _model([0.0, *cuts], [v0, *(v0 + g * cuts)], [g] * 4)
         z1, z2, offset = rng.uniform(0.0, 300.0), rng.uniform(0.0, 300.0), rng.uniform(1500.0, 9000.0)
+        if not below:       # the model turned upside down
+            v0, g, cuts, z1, z2 = v0 + 3000.0 * g, -g, 3000.0 - cuts[::-1], 3000.0 - z1, 3000.0 - z2
+        split = _model([0.0, *cuts], [v0, *(v0 + g * cuts)], [g] * 4)
         whole, parts = (
             _trace([0.0, 0.0, z1], [offset, 0.0, z2], model, requested=ALL_OUTPUTS + ["sensitivities"])
             for model in (_model([0.0], [v0], [g]), split)

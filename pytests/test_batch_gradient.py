@@ -286,6 +286,77 @@ def test_two_rays_with_the_same_time(trace):
                 assert rays.turning_layers.tolist() == [1, 0]
 
 
+@pytest.mark.parametrize("g", [0.001, 0.05])
+@pytest.mark.parametrize("trace", [_trace, _one_by_one])
+def test_no_ray_beyond_the_largest_offset_of_a_channel(trace, g):
+    """One ray turns above the points and one below them, or no ray connects them.
+
+    The boundaries of the channel are 20 m from its axis at 100.1 m.  The points are on the axis or
+    up to 1.5e-6 m from it, the error of this depth in single precision.  Their velocities are
+    almost equal to the velocity at the axis there, but no ray is horizontal between them.
+    """
+    model = _frame(
+        [0.0, 80.1, 100.1, 120.1], [1500.0, 3000.0 + 20.0 * g, 3000.0, 1500.0], [0.0, -g, g, 0.0]
+    )
+    largest = 2.0 / g * np.sqrt((3000.0 + 20.0 * g) ** 2 - 3000.0**2)
+    depths = 100.1 + np.array([-1.5e-6, -1e-7, -2e-9, 0.0, 2e-9, 1e-7, 1.5e-6])
+    x = np.repeat([0.4 * largest, 0.8 * largest, 1.1 * largest], 7)
+    receivers = np.column_stack([x, np.zeros(21), np.tile(depths, 3)])
+    times = np.where(x < largest, 2.0 / g * np.arcsinh(g * x / 6000.0), np.nan)
+    for depth in depths:
+        source = [0.0, 0.0, depth]
+        result = trace(source, receivers, model, requested=["travel_times", "diagnostics"])["P"]
+        assert [record.n_rays for record in result.diagnostics] == [2] * 14 + [0] * 7
+        np.testing.assert_allclose(result.travel_times, times, rtol=0.0, atol=1e-8)
+        for receiver, layers in zip(receivers[3::7], ([1, 2], [1, 2], [])):
+            rays = laytracer.trace_all_direct_rays(
+                source, receiver, model, requested=["travel_times", "turning_layers"])
+            assert sorted(rays.turning_layers) == layers
+
+
+@pytest.mark.parametrize("trace", [_trace, _one_by_one])
+@pytest.mark.parametrize("side", [-1, 1], ids=["above", "below"])
+@pytest.mark.parametrize("legs", [1, 2], ids=["receiver on the axis", "points at one depth"])
+def test_edge_of_rays_between_points_next_to_the_axis_of_a_channel(legs, side, trace):
+    """The first ray turns on the other side of the axis, where the gradient is larger.
+
+    With the gradient a on the *side* of the source and b on the other side, its offset is
+    legs (A - t) / a + 2 A / b, where A^2 = t^2 + v^2 - v_0^2 and v is the velocity at the source.
+    The minimum of this offset is the edge, and not the value at the start, t = 0.
+    """
+    a, b, v_0, x = 0.03, 0.06, 3000.0, np.array([100.0, 1000.0, 10000.0])
+    above, below = (a, b) if side < 0 else (b, a)
+    model = _frame([0.0, 1000.0], [v_0 + 1000.0 * above, v_0], [-above, below])
+    for height in (2e-9, 1e-7, 1.5e-6, 1e-4):
+        step, depth = a * height, 1000.0 + side * height
+        edge = np.sqrt(step * (2.0 * v_0 + step) * ((legs / a + 2.0 / b) ** 2 - (legs / a) ** 2))
+        receivers = np.column_stack([x, np.zeros(3), np.full(3, depth if legs == 2 else 1000.0)])
+        result = trace([0.0, 0.0, depth], receivers, model)["P"]
+        assert result.turning_layers.tolist() == [int(side < 0)] * 3
+        distances = [record.branch_edge_distance for record in result.diagnostics]
+        np.testing.assert_allclose(distances, x - edge, rtol=0.0, atol=2e-3)
+
+
+@pytest.mark.parametrize("trace", [_trace, _one_by_one])
+def test_a_small_step_of_the_velocity_is_no_rounding_error(trace):
+    """The offset of the rays that turn below a relative step of 1e-9 has a minimum, their edge."""
+    g, v_s, v_1 = 0.5, 2000.0, 2500.0       # at the endpoints, and above the interface at 1000 m
+    v_2 = v_1 * (1.0 - 1e-9)
+
+    def offset(t):
+        """Offset of the ray with the turning velocity sqrt(v_1^2 + t^2)."""
+        roots = [np.sqrt((v_1 - v) * (v_1 + v) + t * t) for v in (v_s, v_1, v_2)]
+        return 2.0 * (roots[0] - roots[1] + roots[2]) / g
+
+    edge = minimize_scalar(offset, bounds=(0.0, 100.0), method="bounded").fun
+    receivers = [[edge + distance, 0.0, 0.0] for distance in (1.0, 1000.0)]
+    model = _frame([0.0, 1000.0], [v_s, v_2], [g, g])
+    result = trace([0.0, 0.0, 0.0], receivers, model)["P"]
+    assert result.turning_layers.tolist() == [1, 1]
+    distances = [record.branch_edge_distance for record in result.diagnostics]
+    np.testing.assert_allclose(distances, [1.0, 1000.0], rtol=0.0, atol=1e-5)
+
+
 @pytest.mark.parametrize("trace", [_trace, _one_by_one])
 def test_the_order_of_rays_does_not_change_their_time(trace):
     """A ray that turns above the endpoints has the time of its mirror image below them."""

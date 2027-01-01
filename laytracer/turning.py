@@ -174,16 +174,18 @@ class TurningBranch:
         self.h, self.va, self.vb, self.gl = (_stack(key) for key in ("h", "v", "v_bottom", "g"))
         self.mult = np.concatenate([np.full(len(seg["h"]), mult) for seg, mult in parts]
                                    + [np.zeros(0)])
+        if parts:
+            # The last leg ends at the edge.  A tiny jump of the velocity there is only rounding, as
+            # in _smooth_interface.
+            speeds, last = (self.vb, -1) if below else (self.va, -len(parts[-1][0]["h"]))
+            if abs(speeds[last] - self.v_edge) <= 1e-12 * self.v_edge:
+                speeds[last] = self.v_edge
         ends = np.concatenate((self.va, self.vb, [self.v_edge]))
         if np.any(ends <= 0.0):
             raise ValueError(
                 "A velocity gradient makes the velocity zero or negative on the path of the ray."
             )
         v_max = float(np.max(ends))
-        if self.v_edge < v_max <= self.v_edge * (1.0 + 1e-12):
-            # No faster leg, only rounding, as in _smooth_interface.
-            self.va, self.vb = np.minimum(self.va, self.v_edge), np.minimum(self.vb, self.v_edge)
-            v_max = self.v_edge
         if v_max > self.v_edge:
             self.u0, self.d_edge = v_max, v_max - self.v_edge
             self.z_start = z_edge + self.d_edge / self.g_signed
@@ -800,7 +802,7 @@ def direct_runs(ma: ModelArrays, z_src: float, z_rcv: float, phase: str) -> Dire
 
 def _build_runs(branches) -> DirectRuns:
     successor = {}
-    for branch in sorted(branches, key=lambda branch: branch.two_horizontal):
+    for branch in branches:
         if branch.continues is not None:
             successor.setdefault(branch.continues, branch.index)
 
@@ -815,12 +817,7 @@ def _build_runs(branches) -> DirectRuns:
                 end, key = "end", successor.get("own")
                 continue
             branch = branches[key]
-            pieces = branch.pieces()
-            rounding = math.sqrt(8.0 * _JUNCTION_RTOL) * branch.u0 / branch.g
-            if len(pieces) > 1 and abs(pieces[0][3] - pieces[0][2]) <= rounding:
-                # Velocities that differ from u0 only by rounding give a false fold here.
-                pieces = [(0.0, pieces[1][1], pieces[0][2], pieces[1][3])] * 2 + pieces[2:]
-            for j, (s_a, s_b, x_a, x_b) in enumerate(pieces):
+            for j, (s_a, s_b, x_a, x_b) in enumerate(branch.pieces()):
                 # A fold starts every piece but the first and the tail beyond s_end.
                 edge = s_a > 0.0 and math.isfinite(s_b)
                 if j == 0:

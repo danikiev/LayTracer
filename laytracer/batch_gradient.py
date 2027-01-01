@@ -752,7 +752,7 @@ def _find_turning_rays(
     )[layer]
     edge = np.maximum(z_2, lines.tops[layer, None])
     v_edge = lines.at(layer[:, None], edge)
-    u_0 = np.where(fastest <= v_edge * (1.0 + _JUNCTION_RTOL), v_edge, fastest)
+    u_0 = _smallest_turning_velocity(lines, z_1, fastest, v_edge)
     bottom, possible = lines.bottoms[layer, None], layer[:, None] >= lines.layer(z_2)
     speeds = (
         np.where(possible & (bottom - edge > _THIN), np.maximum(fastest, v_edge), np.inf),
@@ -785,6 +785,19 @@ def _find_turning_rays(
         undecided[pair[failed]] = True
         found.append((pair[b], layer[k[b]], u_0[k, pair][b], *ray))
     return [np.concatenate(parts) for parts in zip(*found)], undecided, has_branch, speeds
+
+
+def _smallest_turning_velocity(
+    lines: _Lines, z_1: np.ndarray, fastest: np.ndarray, v_edge: np.ndarray,
+) -> np.ndarray:
+    """Smallest turning velocity of each branch, the :math:`u_0` of ``TurningBranch``.
+
+    *fastest* is the largest velocity between the shallower endpoint, at the
+    depth *z_1*, and the edge of the turning layer.  At an interface, it can
+    exceed *v_edge* by a rounding error.  The velocity at the endpoint is exact.
+    """
+    v_1 = lines.at(lines.layer(z_1), z_1)
+    return np.where(fastest <= v_edge * (1.0 + _JUNCTION_RTOL), np.maximum(v_1, v_edge), fastest)
 
 
 def _search_branches(
@@ -1040,7 +1053,7 @@ def _edge_distances(
     edge = np.maximum(y_2, lines.tops[m])
     legs = [np.concatenate(both) for both in zip(lines.legs(y_1, y_2), lines.legs(y_2, edge))]
     v_edge, fastest = lines.at(m, edge), np.maximum(legs[1], legs[2]).max(axis=0)
-    u_0 = np.where(fastest <= v_edge * (1.0 + _JUNCTION_RTOL), v_edge, fastest)
+    u_0 = _smallest_turning_velocity(lines, y_1, fastest, v_edge)
     w_end = lines.bottoms[m] - (edge + (u_0 - v_edge) / lines.g[m])
     number = np.repeat([[1.0], [2.0]], len(lines.v), axis=0)
     b, s, x, x_start, x_end, rising = _find_folds(*legs, number, u_0, v_edge, w_end, lines.g[m])
