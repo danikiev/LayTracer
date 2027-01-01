@@ -35,7 +35,7 @@ from .batch import (
     _sum,
     _thickness,
 )
-from .batch_gradient import _glides, _leg_times, _Lines
+from .batch_gradient import _glides, _leg_times, _Lines, _store_curved_waves
 from .model import velocity_key
 from .sensitivity import _empty_sensitivity
 from .solver import _FLOAT_EPS
@@ -204,11 +204,12 @@ def trace_head_waves(
         if columns["rays"] is None and columns["sensitivities"] is None:
             continue
         down = [source.above[i]] * (head + 1) + [~receiver.above[j]] * (len(keys) - head - 1)
+        row = np.where(above[found], *rows)
         size = max(1, batch._BLOCK // (len(keys) * len(layers.tops)))
         for m in range(0, len(pairs), size):
             part = slice(m, m + size)
             _store_paths_and_sensitivities(
-                pairs[part], start[part], end[part], X[part], glide[part], layer[part],
+                pairs[part], start[part], end[part], X[part], glide[part], layer[part], row[part],
                 [going_down[part] for going_down in down], keys, key, stops, head, below, v_n,
                 layers, columns,
             )
@@ -216,13 +217,13 @@ def trace_head_waves(
 
 def _store_paths_and_sensitivities(
     pairs: np.ndarray, start: np.ndarray, end: np.ndarray, X: np.ndarray, glide: np.ndarray,
-    layer: np.ndarray, down: list[np.ndarray], keys: list[str], key: str, stops: list[float],
-    head: int, below: int, v_n: float, layers: _Layers, columns: dict,
+    layer: np.ndarray, row: np.ndarray, down: list[np.ndarray], keys: list[str], key: str,
+    stops: list[float], head: int, below: int, v_n: float, layers: _Layers, columns: dict,
 ) -> None:
     """Write the ray paths and sensitivities of the head waves of *pairs*.
 
-    All layers have constant velocities.  The wave runs the length *glide*
-    along the interface in *layer*, with the velocity *key*.
+    The wave runs the length *glide* along the interface, which has the *row*
+    in the model, in *layer* with the velocity *key*.
     """
     n = len(pairs)
     depths = [start[:, 2], *(np.full(n, stop) for stop in stops), end[:, 2]]
@@ -230,15 +231,21 @@ def _store_paths_and_sensitivities(
         *depths, layers.tops[below - 1:below], layers.bottoms[below:below + 1]
     ])
     tops, bottoms = layers.tops[rows], layers.bottoms[rows]
-    legs = [_thickness(tops, bottoms, z_a, z_b) for z_a, z_b in zip(depths, depths[1:])]
     families = list(dict.fromkeys([*keys, key]))
+    if any(layers.g[family].any() for family in families):
+        _store_curved_waves(
+            pairs, start, end, X, np.full(n, v_n), depths, keys, down, layers, rows,
+            (key, layer, glide, row, layer >= below, head), columns,
+        )
+        return
+    legs = [_thickness(tops, bottoms, z_a, z_b) for z_a, z_b in zip(depths, depths[1:])]
     v = np.array([layers.v[family][rows] for family in families])[:, :, None]
     slower = v < v_n
     root = np.sqrt(np.where(slower, (v_n - v) * (v_n + v), 1.0))
     slope = np.where(slower, v / root, 0.0)
     if columns["sensitivities"] is not None:
         _store_sensitivities(
-            columns["sensitivities"], pairs, start, end, X, depths, legs, keys, down, layers, rows,
+            columns["sensitivities"], pairs, start, end, depths, legs, keys, down, layers, rows,
             np.broadcast_to(v_n / root, (*v.shape[:2], n)),
             np.broadcast_to(slope, (*v.shape[:2], n)),
             np.full(n, 1.0 / v_n), np.full(n, np.inf), (key, layer, glide, below),

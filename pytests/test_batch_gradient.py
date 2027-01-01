@@ -1,7 +1,9 @@
 """Batch solver in layers with velocity gradients: the results of the code that traces one ray.
 
-Issues #46 and #47.
+Issues #46, #47 and #49.
 """
+
+from dataclasses import replace
 
 import numpy as np
 import pandas as pd
@@ -10,8 +12,10 @@ from scipy.optimize import minimize_scalar
 from test_batch import (
     ARRAYS,
     KINDS,
+    RECORDS,
     _assert_agree,
     _assert_same,
+    _bits,
     _call,
     _endpoints,
     _one_by_one,
@@ -20,6 +24,7 @@ from test_batch import (
 )
 
 import laytracer
+from laytracer.api import TRACE_OUTPUTS
 
 pytestmark = pytest.mark.filterwarnings("error::RuntimeWarning")
 
@@ -57,14 +62,35 @@ def _case(kind, seed=3):
     model = _model(seed=seed)
     if kind == "dip":       # the endpoints reach far above the first interface and below the last
         model.loc[[0, 11], ["dVp_dz", "dVs_dz"]] = 0.0
-    return *_endpoints(model), model, dict(_call(kind, model), requested=ARRAYS)
+    return *_endpoints(model), model, _call(kind, model)
+
+
+def _without_search(results):
+    """The results without the numbers of the search for a turning ray.
+
+    The batch solver and the code for one ray find these rays in different ways.
+    """
+    for result in results.values():
+        result.diagnostics = result.diagnostics and [
+            replace(record, iterations=0, initial_ray_parameter=np.nan)
+            if record.method == "turning" else record for record in result.diagnostics
+        ]
+    return results
 
 
 def _assert_agrees_with_one_ray(sources, receivers, model, rtol=1e-9, **kw):
-    """Compare a call with the code that traces one ray, and return its results."""
-    kw = {"requested": ARRAYS, "tol": 1e-9, **kw}
-    results = _trace(sources, receivers, model, **kw)
-    _assert_agree(results, _one_by_one(sources, receivers, model, **kw), kw["requested"], rtol)
+    """Compare a call with the code that traces one ray, and return its results.
+
+    Without a list of outputs, a second call has no ray paths and no records.
+    """
+    call, kw = (sources, receivers, model), {"tol": 1e-9, **kw}
+    names = sorted(set(ARRAYS) & set(kw.get("requested", ARRAYS)))
+    results, expected = (_without_search(trace(*call, **kw)) for trace in (_trace, _one_by_one))
+    _assert_agree(results, expected, names, rtol)
+    if "requested" not in kw:
+        for result in expected.values():
+            result.rays = result.diagnostics = result.sensitivities = None
+        _assert_agree(_trace(*call, requested=ARRAYS, **kw), expected, rtol=rtol)
     return results
 
 
@@ -92,12 +118,35 @@ def test_vertical_rays_agree_with_the_code_for_one_ray(kind):
             assert np.nanmin(result.endpoint_cosines[vertical]) == 1.0
 
 
+def test_vertical_rays_that_end_next_to_an_interface():
+    """The edge of their family is the arc that turns at the boundary of their layer."""
+    model = _frame([0.0, 1000.0, 2500.0], [2000.0, 2600.0, 3000.0], [0.5, -0.4, 0.0])
+    receivers = [[0.0, 0.0, 1000.0 + error] for error in (-1e-4, -5e-10, 0.0, 5e-10)]
+    result = _assert_agrees_with_one_ray([0.0, 0.0, 300.0], receivers, model)["P"]
+    edges = np.array([record.branch_edge_distance for record in result.diagnostics])
+    largest = np.sqrt((2500.0 - 2150.0) * (2500.0 + 2150.0)) / 0.5
+    np.testing.assert_allclose(edges, largest, atol=1.0)
+
+
+@pytest.mark.parametrize("column", ["dVp_dz", "dVs_dz"])
+@pytest.mark.parametrize("kind", ["direct", "PS", "first arrivals"])
+def test_gradient_of_one_velocity(kind, column):
+    """The coefficients of P and SV waves depend on both velocities, also on their gradients."""
+    model = _model()
+    model[column] = 0.0
+    _assert_agrees_with_one_ray(*_endpoints(model), model, **_call(kind, model))
+
+
 @pytest.mark.parametrize("kind", ["direct", "first arrivals"])
 def test_velocities_without_steps_at_the_interfaces(kind):
-    """The S velocities on both sides of an interface can differ by a rounding error."""
+    """The S velocities on both sides of an interface can differ by a rounding error.
+
+    With diagnostics, the code for one ray would trace the models where a gradient continues.
+    """
     for seed in range(4):
         model = _model(seed=seed, steps=False)
-        _assert_agrees_with_one_ray(*_endpoints(model), model, **_call(kind, model))
+        _assert_agrees_with_one_ray(*_endpoints(model), model, **_call(kind, model),
+                                    requested=TRACE_OUTPUTS - {"diagnostics"})
 
 
 @pytest.mark.parametrize("depths, vp, gradients", [
@@ -120,22 +169,61 @@ def test_turning_rays_of_simple_models(kind, depths, vp, gradients):
     assert np.count_nonzero(results["P"].turning_layers >= 0) > 10
 
 
-def test_no_ray_is_missed_next_to_a_caustic():
-    """Two rays appear at the smallest offset of the lower layer, beyond a shadow zone."""
-    model = _frame([0.0, 1000.0], [2000.0, 2200.0], [0.5, 0.8])
-
+def _caustic():
+    """A model and the smallest offset of the rays that turn in its lower layer."""
     def offset(u):
         r = [np.sqrt((u - v) * (u + v)) for v in (2000.0, 2500.0, 2200.0)]
         return 2.0 * (r[0] - r[1]) / 0.5 + 2.0 * r[2] / 0.8
 
     caustic = minimize_scalar(offset, bounds=(2500.0, 4000.0), method="bounded",
                               options={"xatol": 1e-9}).fun
+    return _frame([0.0, 1000.0], [2000.0, 2200.0], [0.5, 0.8]), caustic
+
+
+def test_no_ray_is_missed_next_to_a_caustic():
+    """Two rays appear at the smallest offset of the lower layer, beyond a shadow zone."""
+    model, caustic = _caustic()
     distance = np.array([-1e-3, -1e-6, -1e-9, 1e-9, 1e-6, 1e-3])
     receivers = np.column_stack([caustic * (1.0 + distance), np.zeros((6, 2))])
-    names = ["travel_times", "ray_parameters", "turning_layers", "kmah_indices"]
+    names = ["travel_times", "ray_parameters", "turning_layers", "kmah_indices", "diagnostics"]
     results = _assert_agrees_with_one_ray([0.0, 0.0, 0.0], receivers, model, requested=names)
     assert np.isfinite(results["P"].travel_times).tolist() == [False] * 3 + [True] * 3
     assert results["P"].turning_layers.tolist() == [-1] * 3 + [1] * 3
+    edges = [record.branch_edge_distance for record in results["P"].diagnostics[3:]]
+    np.testing.assert_allclose(edges, caustic * distance[3:], atol=1e-8)
+
+
+@pytest.mark.parametrize("height", [5e-10, 5e-12])
+def test_a_branch_whose_offsets_are_all_equal(height):
+    """Its turning layer ends at this *height* (m) below the receiver.
+
+    The source has the velocity of the receiver.  The slope of the offset is zero within rounding
+    on this branch, so a search for the sign of the slope has no result.
+    """
+    model = _frame([0.0, 1000.0, 2000.0], [3000.0, 2500.0, 2800.0], [-0.5, 0.5, 0.0])
+    x = np.array([10.0, 3000.0, 6000.0, 20000.0])
+    receivers = np.column_stack([x, np.zeros(4), np.full(4, 2000.0 - height)])
+    result = _trace([0.0, 0.0, height], receivers, model)["P"]
+    grazing = 2.0 * np.sqrt(3000.0**2 - 2500.0**2) / 0.5
+    edges = [record.branch_edge_distance for record in result.diagnostics]
+    np.testing.assert_allclose(edges, [*(grazing - x[:3]), np.inf], atol=1e-3)
+    assert result.turning_layers.tolist() == [-1, -1, -1, 0]
+
+
+def test_a_branch_whose_offsets_decrease_from_its_start():
+    """The largest offset of a ray without a turning point is then an edge of its family.
+
+    The velocity at the receivers is that at the top of the layer in the middle.
+    """
+    model = _frame([0.0, 1000.0, 2000.0], [2000.0, 3000.0, 2500.0], [0.0, -0.5, 1.0])
+    x = np.array([10.0, 2000.0, 4000.0, 7000.0])
+    receivers = np.column_stack([x, np.zeros(4), np.full(4, 2500.0)])
+    result = _assert_agrees_with_one_ray([0.0, 0.0, 0.0], receivers, model)["P"]
+    assert result.turning_layers.tolist() == [-1, -1, -1, 2]
+    largest = 1000.0 * 2000.0 / np.sqrt(3000.0**2 - 2000.0**2)
+    largest += (1.0 / 0.5 + 1.0 / 1.0) * np.sqrt(3000.0**2 - 2500.0**2)
+    edges = [record.branch_edge_distance for record in result.diagnostics[:3]]
+    np.testing.assert_allclose(edges, largest - x[:3])
 
 
 @pytest.mark.parametrize("v_0, g", [(1800.0, 0.7), (6500.0, -0.7)], ids=["below", "above"])
@@ -204,6 +292,50 @@ def test_batch_solver_traces_the_ordinary_pairs(kind, monkeypatch):
         assert np.isfinite(result.travel_times).all()
 
 
+def test_pairs_that_stay_for_the_code_for_one_ray(monkeypatch):
+    """Diagnostics if a velocity line continues across an interface, and the record of a fold."""
+    traced, trace = [], laytracer.api._trace_one
+    monkeypatch.setattr(laytracer.api, "_trace_one",
+                        lambda **kw: traced.append(kw["rcv"][0]) or trace(**kw))
+
+    def left(model, x, *names):
+        traced.clear()
+        receivers = np.column_stack([x, np.zeros((len(x), 2))])
+        result = _trace([0.0, 0.0, 0.0], receivers, model, requested={"travel_times", *names})
+        return traced, result["P"]
+
+    x = np.array([1000.0, 9000.0])
+    continued = _frame([0.0, 1000.0, 2000.0], [2000.0, 2500.0, 2800.0], [0.5, 0.5, 0.0])
+    assert left(continued, x, "rays", "sensitivities")[0] == []
+    assert left(continued, x, "diagnostics")[0] == x.tolist()
+
+    model, caustic = _caustic()
+    x = caustic * (1.0 + np.array([1e-14, 1e-6]))
+    pairs, result = left(model, x, "sensitivities")
+    assert pairs == x[:1].tolist()
+    assert [record.valid for record in result.sensitivities] == [False, True]
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_each_output_alone(kind):
+    """Ray paths and records do not depend on the other outputs of a call.
+
+    Only the reason why no ray exists says more with the diagnostics.
+    """
+    *call, kw = _case(kind)
+    expected = _trace(*call, **kw)
+    for name in ("rays", *RECORDS):
+        for phase, result in _trace(*call, requested={"travel_times", name}, **kw).items():
+            found = np.flatnonzero(np.isfinite(result.travel_times))
+            assert len(found) > 5
+            values, wanted = getattr(result, name), getattr(expected[phase], name)
+            for k in found:
+                if name == "rays":
+                    np.testing.assert_array_equal(values[k], wanted[k])
+                else:
+                    assert _bits(values[k]) == _bits(wanted[k])
+
+
 @pytest.mark.parametrize("kind", KINDS)
 def test_results_do_not_depend_on_the_division_of_a_call(kind, monkeypatch):
     *call, kw = _case(kind)
@@ -254,10 +386,11 @@ def test_s_waves_along_the_boundary_of_a_fluid():
 @pytest.mark.parametrize("vp, z, row", [
     ([2000.0, 3000.0, 4000.0, 3500.0], 100.0, 2),       # endpoints above the interface
     ([4000.0, 3000.0, 2000.0, 2500.0], 900.0, 1),       # and below it
+    ([2000.0, 3000.0, 4000.0, 2500.0], 900.0, 1),       # the wave too
 ])
 def test_waves_along_a_repeated_depth(vp, z, row):
-    """The branch is the row of the interface that belongs to the layer of the wave."""
-    model = _frame([0.0, 500.0, 500.0, 1000.0], vp, [0.1, 0.0, -0.1, 0.0])
+    """The branch is the row of the interface next to the layer on its other side."""
+    model = _frame([0.0, 500.0, 500.0, 1000.0], vp, [0.1, 0.0, -0.4, 0.0])
     results = _assert_agrees_with_one_ray([0.0, 0.0, z], [[6000.0, 0.0, z], [-9000.0, 0.0, z]],
                                           model, first_arrival=True)
     assert results["P"].branches.tolist() == [row, row]

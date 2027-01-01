@@ -32,8 +32,14 @@ from .amplitude import (
     sh_rt_coefficients,
 )
 from .model import ModelArrays, velocity_key
-from .sensitivity import RaySensitivity, _horizontal_path_sensitivity
-from .solver import _FLOAT_EPS, SolveDiagnostics, _psv_key_phase
+from .sensitivity import RaySensitivity, _empty_sensitivity, _horizontal_path_sensitivity
+from .solver import (
+    _ARC_ANGLE_STEP,
+    _ARC_END_ANGLE,
+    _FLOAT_EPS,
+    SolveDiagnostics,
+    _psv_key_phase,
+)
 
 # A leg part of this thickness (m) or less does not count, as for one ray.
 _THIN = 1e-9
@@ -47,13 +53,12 @@ _BLOCK = 20_000
 
 
 def can_trace(source_phase: str, kw: dict) -> bool:
-    """Return whether the batch solver has the waves and the outputs of a call.
+    """Return whether the batch solver can trace a call.
 
-    *kw* has the arguments of the functions that trace one ray.  If a velocity
-    that the outputs depend on has a gradient, the batch solver has no ray
-    paths, diagnostics and sensitivities.  It leaves a model without valid
-    densities, or with a gradient that makes a velocity zero or negative in a
-    layer, to the checks of the code that traces one ray.
+    *kw* has the arguments of the functions that trace one ray.  The batch
+    solver leaves a model without valid densities, or with a gradient that
+    makes a velocity zero or negative in a layer, to the checks of the code
+    that traces one ray.
     """
     interactions = kw["ordered_interactions"] or ()
     phases = {source_phase, *(item.outgoing_phase for item in interactions)}
@@ -66,8 +71,6 @@ def can_trace(source_phase: str, kw: dict) -> bool:
         if source_phase != "SH":
             phases.update(("P", "SV"))  # their coefficients depend on both velocities
     curved = [phase for phase in phases if ma.gradient(phase) is not None]
-    if curved and (kw["need_rays"] or kw["need_diagnostics"] or kw["need_sensitivities"]):
-        return False
     for phase in curved:
         v, g = ma.vp if phase == "P" else ma.vs, ma.gradient(phase)
         end = v + g * np.diff(ma.depths, append=ma.depths[-1])
@@ -119,6 +122,9 @@ def trace_tile(
     solved = {}
     for source_phase in source_phases:
         out, done = columns[source_phase], np.zeros(len(src) * len(rcv), dtype=bool)
+        records = out["diagnostics"]
+        if records is not None:
+            out = {**out, "diagnostics": np.zeros(len(done), dtype=_DIAGNOSTICS)}
         for pairs, interactions in groups:
             phases = [source_phase, *(item.outgoing_phase for item in interactions)]
             if any(item.kind == "head" for item in interactions):
@@ -144,6 +150,11 @@ def trace_tile(
             )
         # The code that traces one ray writes no turning layer and KMAH index for a head wave.
         _store(out, np.flatnonzero(~done), {"turning": -1, "kmah": 0})
+        if records is not None:
+            found = np.flatnonzero(done)
+            for pair, values in zip(found.tolist(), out["diagnostics"][found].tolist()):
+                if values[1]:       # the method; a head wave that does not exist has no record
+                    records[pair] = SolveDiagnostics(*values)
         solved[source_phase] = done
     return solved
 
@@ -452,8 +463,8 @@ def _trace_block(
         )
     if columns["sensitivities"] is not None:
         _store_sensitivities(
-            columns["sensitivities"], pairs, start, end, np.where(X > 1e-12, X, np.inf), depths,
-            legs, keys, down, layers, rows, root_q * root, q * lmd * root, p, dXdp,
+            columns["sensitivities"], pairs, start, end, depths, legs, keys, down, layers, rows,
+            root_q * root, q * lmd * root, p, dXdp,
         )
     if columns["rays"] is not None:
         slopes = dict(zip(families, np.split(q * lmd * root, len(families))))
@@ -679,8 +690,8 @@ def _trace_head_waves(
         values["directions"] = np.where([down, ~down], 1.0, -1.0).T
         if columns["sensitivities"] is not None:
             _store_sensitivities(
-                columns["sensitivities"], pairs, start, end, X, [start[:, 2], z, end[:, 2]],
-                legs, [key, key], [down, ~down], layers, rows, v_n / root, slope, 1.0 / v_n,
+                columns["sensitivities"], pairs, start, end, [start[:, 2], z, end[:, 2]], legs,
+                [key, key], [down, ~down], layers, rows, v_n / root, slope, 1.0 / v_n,
                 np.full(len(pairs), np.inf), (key, layer, glide, layer + ~down),
             )
         if columns["rays"] is not None:
@@ -789,24 +800,35 @@ def _coefficients(
 #  Diagnostics and sensitivities
 # =======================================================================
 
+# The fields of SolveDiagnostics, for an array with the values of many rays
+_DIAGNOSTICS = np.dtype([
+    ("converged", bool), ("method", object), ("iterations", np.int64), ("initial_q", float),
+    ("final_q", float), ("initial_ray_parameter", float), ("ray_parameter", float),
+    ("signed_offset_residual", float), ("absolute_offset_residual", float),
+    ("conditioning", float), ("criticality_margin", float), ("fallback_iterations", np.int64),
+    ("failure_reason", object), ("n_rays", np.int64), ("branch_edge_distance", float),
+    ("channel", bool),
+])
+
+
 def _store_diagnostics(
-    column: list, pairs: np.ndarray, method: str, p_initial: np.ndarray, p: np.ndarray,
+    column: np.ndarray, pairs: np.ndarray, method: str, p_initial: np.ndarray, p: np.ndarray,
     iterations=0, q_initial=np.inf, q=np.inf, residual=0.0, conditioning=0.0, margin=0.0,
+    edge=np.inf,
 ) -> None:
-    """Write one record per pair; the defaults are those of a ray without iterations."""
-    values = np.broadcast_arrays(
-        pairs, iterations, q_initial, q, p_initial, p, residual, np.abs(residual), conditioning,
-        margin,
+    """Write the diagnostics of *pairs*; the defaults are those of a ray without iterations."""
+    values = (
+        True, method, iterations, q_initial, q, p_initial, p, residual, np.abs(residual),
+        conditioning, margin, 0, None, 1, edge,
     )
-    for pair, *numbers in zip(*(value.tolist() for value in values)):
-        column[pair] = SolveDiagnostics(True, method, *numbers)
+    for name, value in zip(column.dtype.names, values):
+        column[name][pairs] = value
 
 
 def _store_sensitivities(
-    column: list, pairs: np.ndarray, start: np.ndarray, end: np.ndarray, X: np.ndarray,
-    depths: list, legs: list, keys: list, down: list, layers: _Layers, rows: slice,
-    secant: np.ndarray, tangent: np.ndarray, p: np.ndarray, dXdp: np.ndarray,
-    glide: tuple | None = None,
+    column: list, pairs: np.ndarray, start: np.ndarray, end: np.ndarray, depths: list,
+    legs: list, keys: list, down: list, layers: _Layers, rows: slice, secant: np.ndarray,
+    tangent: np.ndarray, p: np.ndarray, dXdp: np.ndarray, glide: tuple | None = None,
 ) -> None:
     """Write one record per pair, with the formulas of ``compute_ray_sensitivity``.
 
@@ -882,10 +904,32 @@ def _store_sensitivities(
         interfaces[:, row, everyone] = total
 
     # A deeper endpoint makes its leg shorter if the ray is below it.
-    ux, uy = (end[:, :2] - start[:, :2]).T / X
     signs = np.where([down[0], ~down[-1]], -1.0, 1.0)
-    time_s, time_r = signs * np.array([dtime_dh[source], dtime_dh[receiver]])
-    p_s, p_r = signs * np.array([dp_dh[source], dp_dh[receiver]])
+    _store_records(
+        column, pairs, start, end, families, layer_rows, crossed, velocities, moved, interfaces,
+        signs * np.array([dtime_dh[source], dtime_dh[receiver]]),
+        signs * np.array([dp_dh[source], dp_dh[receiver]]), p, dXdp,
+    )
+
+
+def _store_records(
+    column: list, pairs: np.ndarray, start: np.ndarray, end: np.ndarray, families: list,
+    layer_rows: np.ndarray, crossed: np.ndarray, velocities: np.ndarray, moved: np.ndarray,
+    interfaces: np.ndarray, dtime_dz: np.ndarray, dp_dz: np.ndarray, p: np.ndarray,
+    dXdp: np.ndarray,
+) -> None:
+    """Write one sensitivity record per pair.
+
+    The layers *crossed* of each velocity of *families* have four derivatives
+    in *velocities*: those of the time and of the ray parameter with respect
+    to the velocity, and the same with respect to its gradient.  The
+    interfaces *moved* have two in *interfaces*.  *dtime_dz* and *dp_dz* are
+    the derivatives with respect to the depths of the source and the receiver.
+    """
+    interface_rows = np.arange(layer_rows[0], layer_rows[0] + len(moved))
+    (time_s, time_r), (p_s, p_r) = dtime_dz, dp_dz
+    X = np.sqrt((end[:, 0] - start[:, 0]) ** 2 + (end[:, 1] - start[:, 1]) ** 2)
+    ux, uy = (end[:, :2] - start[:, :2]).T / np.where(X > 1e-12, X, np.inf)
     endpoints = np.array([
         [-p * ux, -p * uy, time_s], [p * ux, p * uy, time_r],
         [-ux / dXdp, -uy / dXdp, p_s], [ux / dXdp, uy / dXdp, p_r],
@@ -925,15 +969,34 @@ def _store(columns: dict, pairs: np.ndarray, values: dict) -> None:
             columns[name][pairs] = value
 
 
+def _store_no_ray(columns: dict, pairs: np.ndarray, reasons) -> None:
+    """Write an empty path and the reason for each of the *pairs* that no ray connects."""
+    if all(columns[name] is None for name in ("rays", "sensitivities", "diagnostics")):
+        return
+    reasons = [reason for _, reason in zip(pairs, reasons)]
+    if columns["diagnostics"] is not None:
+        nan, column = np.nan, columns["diagnostics"]
+        _store_diagnostics(column, pairs, "none", nan, nan, 0, nan, nan, nan, nan, nan, nan)
+        column["converged"][pairs], column["n_rays"][pairs] = False, 0
+        column["failure_reason"][pairs] = reasons
+    for pair, reason in zip(pairs.tolist(), reasons):
+        if columns["rays"] is not None:
+            columns["rays"][pair] = np.empty((0, 3))
+        if columns["sensitivities"] is not None:
+            columns["sensitivities"][pair] = _empty_sensitivity(False, reason)
+
+
 def _leg_points(
     tops: np.ndarray, bottoms: np.ndarray, h: np.ndarray, dx: np.ndarray, z_a, z_b, down,
-    vertical=False,
+    vertical=False, bend: np.ndarray | None = None,
 ) -> list[np.ndarray]:
     """Points where each ray leaves the layers of a leg from *z_a* to *z_b*.
 
     Returns one row per layer, in the order of the ray: the offset *dx* in
     the layer, the depth of the point, and whether the path has the point.  A
-    *vertical* ray has only the last point of the leg.
+    *vertical* ray has only the last point of the leg.  For layers with a
+    gradient, *bend* adds the change of the ray angle for each metre of the
+    path, which is 0 on a straight part.
     """
     on_path = h > 0.0
     if np.any(vertical):
@@ -943,29 +1006,76 @@ def _leg_points(
         np.minimum(bottoms[:, None], np.maximum(z_a, z_b)),
         np.maximum(tops[:, None], np.minimum(z_a, z_b)),
     )
-    return [np.where(down, rows, rows[::-1]) for rows in (dx, z, on_path)]
+    return [
+        np.where(down, rows, rows[::-1]) for rows in (dx, z, on_path, bend) if rows is not None
+    ]
 
 
 def _store_paths(
     pairs: np.ndarray, start: np.ndarray, end: np.ndarray, X: np.ndarray,
-    parts: list[list[np.ndarray]], column: list,
+    parts: list[list[np.ndarray]], column: list, near_ends: bool = True,
 ) -> None:
     """Write the ray paths from *start* to *end*, each with the shape ``(M, 3)``.
 
     *parts* has the rows of :func:`_leg_points` for each part of the paths.
+    With *near_ends*, an arc at the source or the receiver gets a point near it.
     """
     first = np.zeros((1, len(pairs)))
-    dx, z, crossed = (np.concatenate(rows) for rows in zip(
-        [first, start[:, 2][None], first == 0.0], *parts
+    dx, z, crossed, *bend = (np.concatenate(rows) for rows in zip(
+        [first, start[:, 2][None], first == 0.0, first][:len(parts[0])], *parts
     ))
     on_ray = crossed.T
-    x = np.cumsum(dx, axis=0).T[on_ray]
+    x, z = np.cumsum(dx, axis=0).T[on_ray], z.T[on_ray]
     counts = on_ray.sum(axis=1)
+    if bend:
+        x, z, counts = _add_arc_points(x, z, counts, bend[0].T[on_ray], near_ends)
     direction = (end[:, :2] - start[:, :2]) / X[:, None]
     points = np.column_stack([
-        start[:, :2].repeat(counts, axis=0) + x[:, None] * direction.repeat(counts, axis=0),
-        z.T[on_ray],
+        start[:, :2].repeat(counts, axis=0) + x[:, None] * direction.repeat(counts, axis=0), z,
     ])
     stops = np.cumsum(counts).tolist()
     for pair, a, b in zip(pairs.tolist(), [0, *stops], stops):
         column[pair] = points[a:b].copy()
+
+
+def _add_arc_points(
+    x: np.ndarray, z: np.ndarray, counts: np.ndarray, bend: np.ndarray, near_ends: bool,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    r"""Put the points of ``_arc_points`` between the ends of each arc of many paths.
+
+    *x* and *z* have the points of all paths, one path after the other, and
+    *counts* their numbers.  The part of a path that ends at a point is an arc
+    if its *bend* :math:`\mathrm{d}\psi/\mathrm{d}s = p\,g` is not 0.  The chord
+    of an arc has the mean :math:`\bar\psi` of the angles at its ends, and the
+    length :math:`2 \sin(\Delta\psi/2)/(p\,g)`.
+    """
+    arc = np.flatnonzero(bend)
+    dx, dz, bend = x[arc] - x[arc - 1], z[arc] - z[arc - 1], bend[arc]
+    half = np.arcsin(0.5 * bend * np.sqrt(dx * dx + dz * dz))
+    psi, span = np.arctan2(dx, dz) - half, 2.0 * half   # at the start of the arc, and its change
+    steps = np.maximum(np.ceil(np.abs(span) / _ARC_ANGLE_STEP), 1.0).astype(np.int64)
+    stops = np.cumsum(counts)
+    near = np.zeros((2, len(x)), dtype=bool)
+    if near_ends:
+        near[0, stops - counts + 1] = near[1, stops - 1] = True
+    near = near[:, arc] & (np.abs(span) > 4.0 * _ARC_END_ANGLE)
+
+    # Points inside each arc, and their numbers on it: 0 and the last one are near its ends
+    inside = steps - 1 + near[0] + near[1]
+    of = np.repeat(np.arange(len(arc)), inside)
+    place = np.arange(len(of)) - (np.cumsum(inside) - inside)[of]
+    number, span, steps = place + 1 - near[0][of], span[of], steps[of]
+    turned = span * number / steps
+    end = np.copysign(_ARC_END_ANGLE, span)
+    turned = np.where(number == 0, end, np.where(number == steps, span - end, turned))
+    chord = 2.0 * np.sin(0.5 * turned) / bend[of]
+    mean = psi[of] + 0.5 * turned
+
+    points = np.ones(len(x), dtype=np.int64)
+    points[arc] += inside
+    last = np.cumsum(points) - 1
+    place += (last[arc] - inside)[of]
+    path = np.empty((2, last[-1] + 1))
+    path[:, last] = x, z
+    path[:, place] = x[arc - 1][of] + chord * np.sin(mean), z[arc - 1][of] + chord * np.cos(mean)
+    return *path, np.add.reduceat(points, stops - counts)

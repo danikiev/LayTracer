@@ -802,16 +802,16 @@ def compute_turning_ray_sensitivity(
     )
 
 
-def _asinh_remainder(s: float) -> float:
+def _asinh_remainder(s: np.ndarray) -> np.ndarray:
     r"""Return :math:`(1/\sqrt{1+s^2} - \operatorname{asinh}(s)/s)/s^2` without cancellation."""
-    if abs(s) < 0.1:
-        # sum over n >= 1 of (-1)^n binom(2n, n) / 4^n * 2n / (2n + 1) * s^(2n - 2)
-        total, a_n, s2 = 0.0, 1.0, s * s
-        for n in range(1, 10):
-            a_n *= (2 * n - 1) / (2 * n)
-            total += (-1) ** n * a_n * (2 * n) / (2 * n + 1) * s2 ** (n - 1)
-        return total
-    return (1.0 / math.sqrt(1.0 + s * s) - math.asinh(s) / s) / (s * s)
+    small = np.abs(s) < 0.1
+    # sum over n >= 1 of (-1)^n binom(2n, n) / 4^n * 2n / (2n + 1) * s^(2n - 2)
+    total, a_n, s2 = 0.0, 1.0, np.where(small, s * s, 0.0)
+    for n in range(1, 10):
+        a_n *= (2 * n - 1) / (2 * n)
+        total += (-1) ** n * a_n * (2 * n) / (2 * n + 1) * s2 ** (n - 1)
+    s = np.where(small, 1.0, s)
+    return np.where(small, total, (1.0 / np.sqrt(1.0 + s * s) - np.arcsinh(s) / s) / (s * s))
 
 
 def _arc_sensitivity(

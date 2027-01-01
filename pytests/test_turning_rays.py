@@ -1,12 +1,12 @@
 """Turning rays of the direct wave in layers with velocity gradients (#29)."""
 
-import dataclasses
 import math
 from decimal import Decimal, getcontext
 
 import numpy as np
 import pandas as pd
 import pytest
+from test_batch import _assert_records_agree
 
 import laytracer
 from laytracer import turning
@@ -521,9 +521,12 @@ def test_all_rays_of_the_tables(model, depth, offset, rays):
     first = _trace([0.0, 0.0, depth], [offset, 0.0, 0.0], model)
     for name in ("travel_times", "ray_parameters", "spreading", "tstar", "turning_layers",
                  "kmah_indices", "doffset_dray_parameter", "endpoint_directions"):
-        np.testing.assert_array_equal(getattr(first, name)[0], getattr(result, name)[0])
-    np.testing.assert_array_equal(first.rays[0], result.rays[0])
-    assert first.diagnostics[0] == result.diagnostics[0]
+        # The batch solver traces the single ray.
+        np.testing.assert_allclose(getattr(first, name)[0], getattr(result, name)[0], rtol=1e-12)
+    np.testing.assert_allclose(first.rays[0], result.rays[0], rtol=0.0, atol=1e-9)
+    ours, other = first.diagnostics[0], result.diagnostics[0]
+    assert (ours.method, ours.n_rays, ours.channel) == (other.method, other.n_rays, other.channel)
+    assert ours.branch_edge_distance == pytest.approx(other.branch_edge_distance, rel=1e-9)
 
 
 def test_all_rays_without_gradients():
@@ -651,10 +654,14 @@ def test_kmah_and_edges_match_a_dense_scan():
                  tuple(rng.uniform(depths[-3], depths[-1], 2))]
         for z1, z2 in pairs:
             curves = {curve["layer"]: curve for curve in _dense_turning_offsets(model, z1, z2)}
-            for X in np.linspace(50.0, 12000.0, 60):
-                result = _all_rays([0.0, 0.0, z1], [X, 0.0, z2], model,
-                                   requested=["travel_times", "ray_parameters", "diagnostics",
-                                              "turning_layers", "kmah_indices"])
+            offsets = np.linspace(50.0, 12000.0, 60)
+            names = ["travel_times", "ray_parameters", "diagnostics", "turning_layers",
+                     "kmah_indices"]
+            # The batch solver traces the earliest ray of each pair.
+            earliest = _trace([0.0, 0.0, z1], np.column_stack(
+                [offsets, np.zeros(60), np.full(60, z2)]), model, requested=names)
+            for n, X in enumerate(offsets):
+                result = _all_rays([0.0, 0.0, z1], [X, 0.0, z2], model, requested=names)
                 for k in np.flatnonzero(result.turning_layers >= 0):
                     if result.diagnostics[k].method != "turning":
                         continue
@@ -670,6 +677,9 @@ def test_kmah_and_edges_match_a_dense_scan():
                     left = math.inf if lo == 0 and curve["junction"] else abs(X - x_lo)
                     expected = min(left, abs(X - x[hi]))
                     assert abs(result.diagnostics[k].branch_edge_distance - expected) < 1e-3
+                    if k == 0:
+                        assert earliest.kmah_indices[n] == result.kmah_indices[0]
+                        assert abs(earliest.diagnostics[n].branch_edge_distance - expected) < 1e-3
                     checked += 1
     assert checked > 100
 
@@ -759,12 +769,10 @@ def test_sensitivities_match_differences(model, source, receiver, phase, layers)
                 check(getattr(record, f"dtravel_time_d{name}")[axis],
                       getattr(record, f"dray_parameter_d{name}")[axis],
                       endpoint_change(end, axis), 0.01, (name, axis))
-    # trace_rays returns the record of the earliest ray.
+    # trace_rays returns the record of the earliest ray, from the batch solver.
     first = _trace(source, receiver, model, source_phase=phase,
-                   requested=["travel_times", "sensitivities"]).sensitivities[0]
-    for field in dataclasses.fields(first):
-        np.testing.assert_array_equal(getattr(first, field.name),
-                                      getattr(base.sensitivities[0], field.name))
+                   requested=["travel_times", "sensitivities"]).sensitivities
+    _assert_records_agree(first, base.sensitivities[:1])
 
 
 def test_sensitivities_satisfy_the_scaling_laws():

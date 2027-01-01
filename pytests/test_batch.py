@@ -113,12 +113,12 @@ def _assert_agree(actual, expected, names=ARRAYS, rtol=1e-12):
                 atol=1e-15 if small else 0.0, err_msg=f"{phase} {name}",
             )
         for path, expected_path in zip(actual[phase].rays or [], result.rays or []):
-            np.testing.assert_allclose(path, expected_path, rtol=0.0, atol=1e-9)
+            np.testing.assert_allclose(path, expected_path, rtol=0.0, atol=1e3 * rtol)
         for kind in RECORDS:
-            _assert_records_agree(getattr(actual[phase], kind), getattr(result, kind))
+            _assert_records_agree(getattr(actual[phase], kind), getattr(result, kind), 10.0 * rtol)
 
 
-def _assert_records_agree(actual, expected):
+def _assert_records_agree(actual, expected, rtol=1e-11):
     """The same shapes, types, indices and texts, and the same numbers within rounding."""
     assert [x is None for x in actual or []] == [x is None for x in expected or []]
     actual, expected = ([x for x in y or [] if x is not None] for y in (actual, expected))
@@ -126,6 +126,8 @@ def _assert_records_agree(actual, expected):
         values, wanted = (
             [getattr(record, field.name) for record in records] for records in (actual, expected)
         )
+        for x in (values, wanted):      # a NumPy number is a float too
+            x[:] = [float(value) if isinstance(value, float) else value for value in x]
         assert [type(value) for value in values] == [type(value) for value in wanted], field.name
         if not isinstance(wanted[0], (float, np.ndarray)):
             assert values == wanted, field.name
@@ -134,11 +136,12 @@ def _assert_records_agree(actual, expected):
         values, wanted = (np.concatenate([np.ravel(x) for x in y]) for y in (values, wanted))
         assert values.dtype == wanted.dtype
         atol = 0.0
-        if "residual" in field.name:    # the rounding of the offset (m)
+        if "residual" in field.name or "distance" in field.name:    # the rounding of the offset (m)
             atol = 1e-8
-        elif "_d" in field.name:        # terms of a derivative can cancel
-            atol = 1e-12 * np.max(np.abs(wanted[np.isfinite(wanted)]), initial=0.0)
-        np.testing.assert_allclose(values, wanted, rtol=1e-11, atol=atol, err_msg=field.name)
+        elif "_d" in field.name or field.name == "ray_parameter":
+            # Terms of a derivative can cancel, and the ray parameter of a vertical ray is 0.
+            atol = 0.1 * rtol * np.max(np.abs(wanted[np.isfinite(wanted)]), initial=1e-9)
+        np.testing.assert_allclose(values, wanted, rtol=rtol, atol=atol, err_msg=field.name)
 
 
 def _bits(record):
@@ -264,31 +267,6 @@ def test_pairs_without_convergence_use_the_fallback(tol, max_iter):
     _assert_agree(_trace(sources, receivers, model, **kw), expected)
 
 
-@pytest.mark.parametrize("case", ["gradient", "other gradient"])
-def test_calls_outside_the_batch_solver(case, monkeypatch):
-    """Ray paths and records of rays in layers with a gradient.
-
-    The coefficients of P and SV waves depend on both velocities, also on their gradients.
-    """
-    model = _model(12)
-    sources, receivers = _endpoints(model)
-    model["dVp_dz" if case == "gradient" else "dVs_dz"] = 0.05
-
-    def refuse(*args, **kwargs):
-        raise AssertionError("traced by the batch solver")
-
-    monkeypatch.setattr(laytracer.api, "trace_tile", refuse)
-    for kind in ("rays", *RECORDS):
-        _trace(sources[4:], receivers[5:7], model,
-               requested={"travel_times", "trans_product", kind})
-    if case == "gradient":
-        with pytest.raises(AssertionError, match="batch solver"):
-            _trace(sources, receivers, model, requested={"travel_times", "trans_product"})
-    if case == "other gradient":
-        with pytest.raises(AssertionError, match="batch solver"):
-            _trace(sources, receivers, model, requested={"travel_times", "rays"})
-
-
 @pytest.mark.parametrize("value", [None, np.nan, 0.0])
 @pytest.mark.parametrize("kind, column, row, output", [
     ("PP", "Rho", 8, "trans_product"),              # beyond the reflector
@@ -357,7 +335,10 @@ def test_first_arrivals_from_endpoints_on_their_interface():
 def test_default_sequential_limit(monkeypatch):
     """It is higher for the calls of the batch solver, and an explicit number holds for all."""
     model = _model(12)
-    gradient = model.assign(dVp_dz=0.05)            # its records come from the code for one ray
+    gradient = model.assign(dVp_dz=0.05)
+    # The code for one ray traces a model with a velocity below zero, here in a layer without rays.
+    negative = gradient.copy()
+    negative.loc[10:, "dVp_dz"] = [-100.0, 0.0]
     sources, receivers = _endpoints(model)          # 90 pairs
     monkeypatch.setattr(laytracer.api, "_SEQUENTIAL_LIMIT_BATCH", 90)
     monkeypatch.setattr(laytracer.api, "_SEQUENTIAL_LIMIT", 89)
@@ -371,14 +352,12 @@ def test_default_sequential_limit(monkeypatch):
                backend="threading", **kw)
         return started == [2]
 
-    for case in (model, gradient):
-        assert not uses_workers(case)
-        assert uses_workers(case, sequential_limit=89)
-    for kind in RECORDS:        # the batch solver needs less time than their transfer
-        assert not uses_workers(model, kind)
-        assert uses_workers(gradient, kind)
-        assert uses_workers(model, kind, sequential_limit=89)
-        assert not uses_workers(gradient, kind, sequential_limit=90)
+    for kinds in ((), *((kind,) for kind in RECORDS)):
+        for case in (model, gradient):
+            assert not uses_workers(case, *kinds)
+            assert uses_workers(case, *kinds, sequential_limit=89)
+        assert uses_workers(negative, *kinds)
+        assert not uses_workers(negative, *kinds, sequential_limit=90)
 
 
 @pytest.mark.parametrize("kind", RECORDS)

@@ -1,12 +1,13 @@
 """Batch solver for itineraries with a head wave: the results of the code that traces one ray.
 
-Issue #48.  ``test_converted_head_waves.py`` has the closed forms and the plans of the waves.
+Issues #48 and #49.  ``test_converted_head_waves.py`` has the closed forms and the plans of the
+waves.
 """
 
 import numpy as np
 import pandas as pd
 import pytest
-from test_batch import ARRAYS, RECORDS, _assert_agree, _assert_same, _one_by_one, _trace
+from test_batch import ARRAYS, RECORDS, _assert_agree, _assert_same, _bits, _one_by_one, _trace
 from test_converted_head_waves import _itinerary
 
 import laytracer
@@ -90,10 +91,9 @@ def _refuse(*args, **kwargs):
 @pytest.mark.parametrize("dip", [None, DIP], ids=["horizontal", "dipping"])
 @pytest.mark.parametrize("case", CASES)
 def test_results_agree_with_the_code_for_one_ray(case, dip):
-    """All outputs in layers of constant velocity, and those with numbers in the others."""
     sources, receivers, kw = _case(case, dip)
-    for model, requested in ((MODEL, TRACE_OUTPUTS), (_with_gradients(case), ARRAYS)):
-        result = _assert_agrees_with_one_ray(sources, receivers, model, requested=requested, **kw)
+    for model in (MODEL, _with_gradients(case)):
+        result = _assert_agrees_with_one_ray(sources, receivers, model, **kw)
         found = np.isfinite(result.travel_times)
         assert found.sum() > 20 and (~found).sum() > 10
 
@@ -117,7 +117,7 @@ def test_side_of_the_interface_on_which_the_wave_runs(vp, gradients):
     for plan in (["P", (1000.0, "P"), "P"], ["SV", (1000.0, "P"), "SV"]):
         for kw in ({}, {"dip": LayerDip(1e-3, 40.0)}):
             result = _assert_agrees_with_one_ray(
-                sources, receivers, model, itinerary=_itinerary(plan), requested=ARRAYS, **kw
+                sources, receivers, model, itinerary=_itinerary(plan), **kw
             )
             found += np.count_nonzero(np.isfinite(result.travel_times))
     assert found > 20
@@ -140,7 +140,7 @@ def test_a_leg_as_fast_as_the_wave(depths, vp, gradients, z):
 
 
 def test_records_with_a_gradient_only_along_the_interface():
-    """The code for one ray writes them, because the velocity of the wave depends on its depth."""
+    """The velocity of the wave depends on the depth of its interface."""
     model = MODEL.assign(dVp_dz=[0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.1, 0.0])
     sources, receivers, kw = _case("P from below")
     kw["itinerary"] = _itinerary(["SV", (2600.0, "P"), "SV"])
@@ -164,16 +164,18 @@ def test_s_wave_along_the_boundary_of_a_fluid():
     assert str(actual.value) == str(expected.value)
 
 
+@pytest.mark.parametrize("gradient", [0.0, 0.1])
 @pytest.mark.parametrize("plan, z_s, z_r, row", [
     (["P", (500.0, "P"), "P"], 100.0, 300.0, 2),    # the last row if an endpoint is above it
     (["SV", (500.0, "P"), "SV"], 700.0, 900.0, 1),  # the first row if both are below it
     (["P", (500.0, "P"), "SV"], 100.0, 700.0, 2),
     (["SV", (500.0, "P"), "P"], 700.0, 100.0, 2),
 ])
-def test_waves_along_a_repeated_depth(plan, z_s, z_r, row):
+def test_waves_along_a_repeated_depth(plan, z_s, z_r, row, gradient):
     vp = np.array([2000.0, 9000.0, 4000.0, 3500.0])
+    g = gradient * np.array([1.0, 0.0, -1.0, 0.0])
     model = pd.DataFrame({"Depth": [0.0, 500.0, 500.0, 1000.0], "Vp": vp, "Vs": vp / 1.8,
-                          "Qp": vp / 40.0, "Qs": vp / 80.0})
+                          "Qp": vp / 40.0, "Qs": vp / 80.0, "dVp_dz": g, "dVs_dz": g / 1.8})
     receivers = [[4000.0, 500.0, z_r], [-6000.0, 0.0, z_r], [1.0, 0.0, z_r]]
     result = _assert_agrees_with_one_ray(
         [0.0, 0.0, z_s], receivers, model, itinerary=_itinerary(plan), requested=TRACE_OUTPUTS
@@ -189,7 +191,7 @@ def test_batch_solver_traces_the_ordinary_pairs(case, monkeypatch):
     sources, receivers, kw = _case(case)
     monkeypatch.setattr(laytracer.api, "_trace_pair", _refuse)
     _trace(sources, receivers, MODEL, **kw)
-    _trace(sources, receivers, _with_gradients(case), requested=ARRAYS, **kw)
+    _trace(sources, receivers, _with_gradients(case), **kw)
     receivers[-1, 2] = 2600.0 if case == "P from below" else 2000.0
     with pytest.raises(AssertionError, match="one by one"):
         _trace(sources, receivers, MODEL, **kw)
@@ -205,10 +207,7 @@ def test_other_pairs_of_a_call_with_an_endpoint_on_the_interface():
 def test_results_do_not_depend_on_the_division_of_a_call(case, monkeypatch):
     sources, receivers, kw = _case(case)
     gradients = _with_gradients(case)
-    for model, requested in (
-        (MODEL, TRACE_OUTPUTS), (gradients, ARRAYS), (_in_thin_layers(gradients), ARRAYS)
-    ):
-        kw["requested"] = requested
+    for model in (MODEL, gradients, _in_thin_layers(gradients)):
         expected = _trace(sources, receivers, model, **kw)
         for size in (1, 9):
             _assert_same(_trace(sources, receivers, model, n_jobs=2, backend="threading",
@@ -219,16 +218,22 @@ def test_results_do_not_depend_on_the_division_of_a_call(case, monkeypatch):
                 _assert_same(_trace(sources, receivers, model, **kw), expected)
 
 
-def test_each_output_alone():
+@pytest.mark.parametrize("gradients", [False, True])
+def test_each_output_alone(gradients):
     """An output does not depend on the other outputs of a call."""
-    sources, receivers, kw = _case("more conversions")
-    expected = _trace(sources, receivers, MODEL, **kw)["SV"]
+    case = "more conversions"
+    sources, receivers, kw = _case(case)
+    call = sources, receivers, _with_gradients(case) if gradients else MODEL
+    expected = _trace(*call, **kw)["SV"]
     for name in TRACE_OUTPUTS:
-        result = _trace(sources, receivers, MODEL, requested={"travel_times", name}, **kw)["SV"]
-        if name in RECORDS or name == "rays":
-            assert [np.size(x) for x in getattr(result, name)] == [
-                np.size(x) for x in getattr(expected, name)
+        result = _trace(*call, requested={"travel_times", name}, **kw)["SV"]
+        if name in RECORDS:
+            assert [_bits(x) for x in getattr(result, name)] == [
+                _bits(x) for x in getattr(expected, name)
             ]
+        elif name == "rays":
+            for path, expected_path in zip(result.rays, expected.rays, strict=True):
+                np.testing.assert_array_equal(path, expected_path)
         else:
             np.testing.assert_array_equal(getattr(result, name), getattr(expected, name))
 
