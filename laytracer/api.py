@@ -2270,12 +2270,11 @@ def trace_rays(
     the origin of the dip.
 
     A batch solver traces many rays in one calculation (see
-    :ref:`batch-solver`). It can trace a call unless the call has an
-    itinerary with a head wave, or requests ``rays``, ``diagnostics`` or
-    ``sensitivities`` for a velocity with a gradient. A few rays of such a
-    call, for example those that need more than ``max_iter`` iterations, are
-    traced one by one, like all rays of the other calls. For the travel times
-    of direct waves in 10 layers, the batch solver needs about 0.5
+    :ref:`batch-solver`). It can trace a call unless the call requests
+    ``rays``, ``diagnostics`` or ``sensitivities`` for a velocity with a
+    gradient. The other calls are traced ray by ray, like a few special rays,
+    for example those that need more than ``max_iter`` iterations. For the
+    travel times of direct waves in 10 layers, the batch solver needs about 0.5
     microseconds per ray and the other way about 150; with ``sensitivities``,
     they need about 7 and 350, and in 10 layers with a gradient, about 7 and
     at least 600. The fixed cost of a call is about 0.3 ms, or 0.6 ms with

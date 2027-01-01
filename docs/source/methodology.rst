@@ -422,10 +422,11 @@ the sections below.  A vertical ray needs no iteration, because its solution is
 :math:`q_j = 0`.  Its outputs that depend on :math:`p/X` use the limit
 :math:`1/X_p` of this ratio (see :ref:`wavefront-at-endpoints`).
 
-For first arrivals, the time of a head wave is :math:`X/v_n` plus one term for
-the source and one for the receiver (see `Head waves and first arrivals`_).
-The batch solver computes these terms once for each endpoint and interface,
-and keeps the earliest wave of each pair.
+The time of a head wave is :math:`X/v_n` plus one term for the source and one
+for the receiver (see `Head waves and first arrivals`_).  For an itinerary with
+a head wave, the batch solver computes these terms once for each different
+depth of the endpoints.  For first arrivals, it computes them once for each
+endpoint and interface, and keeps the earliest wave of each pair.
 
 The derivatives of `Fixed-topology analytic sensitivities`_ need no further
 solution.  They are products of :math:`h_{kj}` with functions of :math:`v_k`,
@@ -478,7 +479,6 @@ tiles and every number of workers.
 The batch solver covers all layers, also fluid and dipping ones.  LayTracer
 traces ray by ray
 
-- itineraries with a head wave;
 - calls that request ray paths, diagnostics or sensitivities for a velocity
   with a gradient;
 - special pairs of the other calls: pairs without a path, pairs that need the

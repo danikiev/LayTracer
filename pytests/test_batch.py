@@ -1,6 +1,6 @@
 """Batch solver: the results of the code that traces one ray, for every division of a call.
 
-Issues #43, #44 and #47.
+Issues #43, #44, #47 and #48.
 """
 
 import pickle
@@ -120,6 +120,8 @@ def _assert_agree(actual, expected, names=ARRAYS, rtol=1e-12):
 
 def _assert_records_agree(actual, expected):
     """The same shapes, types, indices and texts, and the same numbers within rounding."""
+    assert [x is None for x in actual or []] == [x is None for x in expected or []]
+    actual, expected = ([x for x in y or [] if x is not None] for y in (actual, expected))
     for field in fields(expected[0]) if expected else ():
         values, wanted = (
             [getattr(record, field.name) for record in records] for records in (actual, expected)
@@ -140,9 +142,9 @@ def _assert_records_agree(actual, expected):
 
 
 def _bits(record):
-    """The values of all fields, from which any changed bit can be seen."""
-    return [value.tobytes() if isinstance(value, np.ndarray) else repr(value)
-            for value in vars(record).values()]
+    """The values of all fields, from which any changed bit can be seen; *None* without a record."""
+    return record and [value.tobytes() if isinstance(value, np.ndarray) else repr(value)
+                       for value in vars(record).values()]
 
 
 def _assert_same(actual, expected):
@@ -262,29 +264,23 @@ def test_pairs_without_convergence_use_the_fallback(tol, max_iter):
     _assert_agree(_trace(sources, receivers, model, **kw), expected)
 
 
-@pytest.mark.parametrize("case", ["gradient", "other gradient", "head wave"])
+@pytest.mark.parametrize("case", ["gradient", "other gradient"])
 def test_calls_outside_the_batch_solver(case, monkeypatch):
-    """Head-wave itineraries, and ray paths and records of rays in layers with a gradient.
+    """Ray paths and records of rays in layers with a gradient.
 
     The coefficients of P and SV waves depend on both velocities, also on their gradients.
     """
     model = _model(12)
     sources, receivers = _endpoints(model)
-    if case == "head wave":
-        model["Vp"] = np.sort(model["Vp"])
-        head = Interaction(float(model["Depth"][8]), "head", "P")
-        calls = [dict(requested={"travel_times"}, itinerary=RayItinerary("P", [head]))]
-    else:
-        model["dVp_dz" if case == "gradient" else "dVs_dz"] = 0.05
-        calls = [dict(requested={"travel_times", "trans_product", kind})
-                 for kind in ("rays", *RECORDS)]
+    model["dVp_dz" if case == "gradient" else "dVs_dz"] = 0.05
 
     def refuse(*args, **kwargs):
         raise AssertionError("traced by the batch solver")
 
     monkeypatch.setattr(laytracer.api, "trace_tile", refuse)
-    for kw in calls:
-        _trace(sources[4:], receivers[5:7], model, **kw)
+    for kind in ("rays", *RECORDS):
+        _trace(sources[4:], receivers[5:7], model,
+               requested={"travel_times", "trans_product", kind})
     if case == "gradient":
         with pytest.raises(AssertionError, match="batch solver"):
             _trace(sources, receivers, model, requested={"travel_times", "trans_product"})

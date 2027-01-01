@@ -283,6 +283,11 @@ The implementation is separated into focused modules with clear responsibilities
     * Extends the batch solver to layers with a velocity gradient.
     * Finds all direct rays that turn in a layer with strict limits for the offset, and the first arrivals along interfaces.
 
+* ``laytracer.batch_head_waves``
+
+    * Extends the batch solver to itineraries with a head wave, also with conversions.
+    * Computes the closed-form terms once for each different depth of the endpoints, and adds them for each pair.
+
 * ``laytracer.turning``
 
     * Finds the direct rays that turn in a layer with a velocity gradient, and the waves along interfaces in models with gradients.

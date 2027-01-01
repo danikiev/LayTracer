@@ -8,10 +8,11 @@ rays at once, with arrays of one row per layer and one column per ray.
 
 They trace direct waves, reflections, transmissions and conversions in layers
 of constant velocity, and the head waves of first arrivals.  Rays in layers
-with a velocity gradient go to :mod:`laytracer.batch_gradient`.  A ray that the
-two modules do not solve, for example one that needs the bracketed root, stays
-for the code that traces one ray.  The result of a ray never depends on the
-other rays in the arrays.
+with a velocity gradient go to :mod:`laytracer.batch_gradient`, and itineraries
+with a head wave to :mod:`laytracer.batch_head_waves`.  A ray that the three
+modules do not solve, for example one that needs the bracketed root, stays for
+the code that traces one ray.  The result of a ray never depends on the other
+rays in the arrays.
 """
 
 from __future__ import annotations
@@ -48,18 +49,19 @@ _BLOCK = 20_000
 def can_trace(source_phase: str, kw: dict) -> bool:
     """Return whether the batch solver has the waves and the outputs of a call.
 
-    *kw* has the arguments of the functions that trace one ray.  The batch
-    solver has no head-wave itineraries.  If a velocity that the outputs
-    depend on has a gradient, it has no ray paths, diagnostics and
-    sensitivities.  It leaves a model without valid densities, or with a
-    gradient that makes a velocity zero or negative in a layer, to the checks
-    of the code that traces one ray.
+    *kw* has the arguments of the functions that trace one ray.  If a velocity
+    that the outputs depend on has a gradient, the batch solver has no ray
+    paths, diagnostics and sensitivities.  It leaves a model without valid
+    densities, or with a gradient that makes a velocity zero or negative in a
+    layer, to the checks of the code that traces one ray.
     """
     interactions = kw["ordered_interactions"] or ()
     phases = {source_phase, *(item.outgoing_phase for item in interactions)}
+    phases.update(item.interface_phase for item in interactions if item.interface_phase)
     phases.update(phase for _, phase in kw["refl_list"] + kw["refr_list"])
     ma, valid_density = kw["ma"], True
-    if kw["need_trans_product"] or kw["need_complex_coefficient_product"]:
+    head = any(item.kind == "head" for item in interactions)
+    if not head and (kw["need_trans_product"] or kw["need_complex_coefficient_product"]):
         valid_density = ma.rho is not None and np.all(np.isfinite(ma.rho) & (ma.rho > 0.0))
         if source_phase != "SH":
             phases.update(("P", "SV"))  # their coefficients depend on both velocities
@@ -71,7 +73,7 @@ def can_trace(source_phase: str, kw: dict) -> bool:
         end = v + g * np.diff(ma.depths, append=ma.depths[-1])
         if not np.all((g == 0.0) | ((v > 0.0) & (end > 0.0))):
             return False
-    return bool(valid_density and all(item.kind != "head" for item in interactions))
+    return bool(valid_density)
 
 
 def trace_tile(
@@ -111,6 +113,7 @@ def trace_tile(
         path, or are special cases of the functions that trace one ray.
     """
     from .batch_gradient import trace_curved_block, trace_interface_waves, trace_turning_rays
+    from .batch_head_waves import trace_head_waves
 
     layers = _thick_layers(kw["ma"], kw["need_tstar"])
     solved = {}
@@ -118,6 +121,9 @@ def trace_tile(
         out, done = columns[source_phase], np.zeros(len(src) * len(rcv), dtype=bool)
         for pairs, interactions in groups:
             phases = [source_phase, *(item.outgoing_phase for item in interactions)]
+            if any(item.kind == "head" for item in interactions):
+                trace_head_waves(src, rcv, phases, interactions, layers, out, done)
+                continue
             families = {velocity_key(phase) for phase in phases}
             curved = any(layers.g[key].any() for key in families)
             n_rows = len(layers.tops) * len(phases if curved else families)
@@ -675,7 +681,7 @@ def _trace_head_waves(
             _store_sensitivities(
                 columns["sensitivities"], pairs, start, end, X, [start[:, 2], z, end[:, 2]],
                 legs, [key, key], [down, ~down], layers, rows, v_n / root, slope, 1.0 / v_n,
-                np.full(len(pairs), np.inf), (layer, glide),
+                np.full(len(pairs), np.inf), (key, layer, glide, layer + ~down),
             )
         if columns["rays"] is not None:
             _store_paths(pairs, start, end, X, [
@@ -807,15 +813,16 @@ def _store_sensitivities(
     *depths*, *legs*, *keys* and *down* are those of the legs in
     :func:`_trace_block`.  *secant* and *tangent* belong to the angle between
     the ray and the vertical, with one row for each layer of *rows* and each
-    of the different *keys*.  A head wave gives in *glide* the layer that
-    carries it and the length of its path there.  Its *p* depends only on the
-    velocity of this layer, so its *dXdp* is infinite.
+    of the different *keys*.  A head wave gives in *glide* the key of its
+    velocity along the interface, the layer that carries it, the length of its
+    path there, and the layer below the interface.  Its *p* depends only on
+    the velocity of this layer, so its *dXdp* is infinite.
 
     The arrays of the records are views of arrays with the values of all pairs.
     """
     n = len(pairs)
     everyone = np.arange(n)
-    families = list(dict.fromkeys(keys))
+    families = list(dict.fromkeys([*keys, *(glide or ())[:1]]))
     v = np.array([layers.v[key][rows] for key in families])[:, :, None]
     secant, tangent = (x.reshape(len(families), -1, n) for x in (secant, tangent))
     # Derivatives with respect to the thickness of a layer, and to its velocity for each
@@ -855,19 +862,24 @@ def _store_sensitivities(
         interfaces[:, row] += sign * np.sum([number * dtime_dh, number * dp_dh], axis=1)
 
     if glide is not None:
-        layer, length = glide
-        lever = depths[1] - layers.depths[layer]
-        crossed[0, layer - rows.start, everyone] = True
-        velocities[:, 0, layer - rows.start, everyone] = -p * p * np.array(
+        key, layer, length, below = glide
+        k = families.index(key)
+        lever = layers.tops[below] - layers.depths[layer]
+        crossed[k, layer - rows.start, everyone] = True
+        velocities[:, k, layer - rows.start, everyone] = -p * p * np.array(
             [length, np.ones(n), lever * length, lever]
         )
-        # The row of the interface is that of this layer, also where the model repeats a depth.
-        neighbour = layers.rows[np.where(down[0], layer - 1, layer + 1)]
-        old = neighbour + down[0] - layer_rows[0]
-        new = layers.rows[layer] + ~down[0] - layer_rows[0]
-        moved[old, everyone] = False
-        moved[new, everyone] = True
-        interfaces[:, new, everyone] = interfaces[:, old, everyone]
+        # A repeated depth gives the interface several rows: the last one for a wave with an
+        # endpoint above it, else the first one.
+        first = layers.rows[below - 1] + 1 - layer_rows[0]
+        last = layers.rows[below] - layer_rows[0]
+        total = interfaces[:, first, everyone] + np.where(
+            first == last, 0.0, interfaces[:, last, everyone]
+        )
+        moved[first, everyone] = moved[last, everyone] = False
+        row = np.where(down[0] | ~down[-1], last, first)
+        moved[row, everyone] = True
+        interfaces[:, row, everyone] = total
 
     # A deeper endpoint makes its leg shorter if the ray is below it.
     ux, uy = (end[:, :2] - start[:, :2]).T / X
