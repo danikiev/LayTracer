@@ -221,10 +221,8 @@ Run time
 Table 4 gives the run time per ray in one process.
 
 - **LayTracer:** one call of ``trace_rays`` traces the 960 rays of a model and
-  wave.  The run time is the median of 50 calls.  The
-  :ref:`batch solver <batch-solver>` traces 896 of the rays in one
-  calculation.  The other 64 rays are vertical or have both endpoints at one
-  point.  LayTracer traces them one by one, which takes most of the time.
+  wave in one calculation (see :ref:`batch-solver`).  The run time is the
+  median of 50 calls.
 - **cake:** one call traces all the offsets of one pair of depths.
 - **TauPy:** one call computes one ray, with the model already loaded.  The
   run time is the mean over 150 rays of each model and wave.  For a receiver
@@ -233,9 +231,9 @@ Table 4 gives the run time per ray in one process.
 
 .. csv-table:: **Table 4.** Run time per ray (ms) in one process, and the time
    to build the TauP models of the four models.  LayTracer needs about the
-   same time with both tolerances.  cake is about 300 to 900 times slower
+   same time with both tolerances.  cake is about 1200 to 2300 times slower
    than LayTracer with its default tolerance, and TauPy with its default
-   model sampling about 1900 to 10000 times.  All codes need more time per
+   model sampling about 7000 to 27000 times.  All codes need more time per
    ray in the model with thin layers.
    :file: direct_waves/cost.csv
    :header-rows: 1
@@ -253,10 +251,10 @@ Result
   1e-6 s/rad for errors of 2.5e-7 s or less.  With its default tolerance, its
   errors reach 6.8e-4 s.  Below a fast layer, it has no ray that is flatter
   than a ray in that layer can be: this is 8 % of the rays of this page.
-- Per ray, LayTracer is about 300 to 900 times faster than cake and
-  1900 to 10000 times faster than TauPy with its default model sampling, if
+- Per ray, LayTracer is about 1200 to 2300 times faster than cake and
+  7000 to 27000 times faster than TauPy with its default model sampling, if
   one call has many rays.  A call of LayTracer has a fixed cost of about
-  0.3 ms.
+  0.35 ms.
 
 Run
 ---

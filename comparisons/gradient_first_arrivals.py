@@ -52,7 +52,7 @@ import laytracer as lt  # noqa: E402
 PAGE = "gradient_first_arrivals"
 STORED_FILE = "stored.npz"   # solver errors and error maps of the last full run
 TOLERANCES = (1e-4, 1e-9)    # offset tolerances of LayTracer (m): the default and a tight one
-TIMING_REPEATS = 3
+TIMING_REPEATS = 50
 FTEIKPY_SWEEPS = 2
 SKFMM_START_CELLS = 5        # radius of the starting circle of scikit-fmm, in cells
 EXCLUDED_CELLS = 6           # points closer to the source are left out, in coarsest cells
@@ -217,7 +217,7 @@ def laytracer_first_arrivals(model, points, tol=1e-4, n_jobs=1,
 def laytracer_results(model, points, reference):
     """LayTracer at each tolerance: the rows of Table 2, the largest error at the default
     tolerance, and the outputs of the first of the timed runs."""
-    laytracer_first_arrivals(model, points[:10])  # warm-up
+    laytracer_first_arrivals(model, points)  # warm-up
     rows, outputs = [], {}
     for tol in TOLERANCES:
         runs = [laytracer_first_arrivals(model, points, tol) for _ in range(TIMING_REPEATS)]
@@ -231,7 +231,7 @@ def laytracer_results(model, points, reference):
             value = check_pages.statistic(kind, outputs[tol][output], reference[ref],
                                           reference[mask] if mask else None)
             row[label] = fmt.format(value)
-        row["Run time (s)"] = f"{np.median([run[1] for run in runs]):.2f}"
+        row["Run time (ms)"] = f"{1e3 * np.median([run[1] for run in runs]):.1f}"
         rows.append(row)
     largest = float(np.max(np.abs(outputs[TOLERANCES[0]]["travel_times"]
                                   - reference["exact_time"])))

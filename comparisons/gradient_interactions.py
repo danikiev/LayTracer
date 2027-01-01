@@ -64,12 +64,12 @@ import laytracer as lt  # noqa: E402
 import turning_rays as tr  # noqa: E402
 from turning_rays import (CAKE_RADII_M, EARTH_RADIUS_M, MATCH_P, MATCH_TIME,  # noqa: E402
                           PACKAGES, RAY_MARKER, SAMPLINGS, SOLVER_PACKAGES, TAUPY_TILT,
-                          TAUPY_TOL, TIMING_REPEATS, TOLERANCES, format_error, format_power,
-                          format_seconds)
+                          TAUPY_TOL, TOLERANCES, format_error, format_power, format_seconds)
 
 PAGE = "gradient_interactions"
 STORED_FILE = "stored.npz"  # results of cake and TauPy of the last full run
 REQUESTED = ("travel_times", "ray_parameters")
+TIMING_REPEATS = 50
 TIME_FLOOR = 1e-16          # Figure 3 draws smaller errors at this value
 
 

@@ -101,6 +101,11 @@ Table 2 compares LayTracer with the exact reference at all offsets.
   ``tol``.
 - **Rays:** LayTracer gives a time at every offset that an exact ray
   reaches, and NaN at every other offset.
+- **Run time:** the median of 50 calls with all offsets of a wave.  The
+  :ref:`batch solver <batch-solver>` traces the reflections and the conversion
+  in one calculation.  LayTracer traces the head waves and the waves along an
+  interface one by one, so they take more time, although they have closed
+  forms.
 
 .. tabularcolumns:: \Y{0.22}\Y{0.09}\Y{0.09}\Y{0.10}\Y{0.10}\Y{0.13}\Y{0.13}\Y{0.14}
 
