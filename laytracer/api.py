@@ -320,6 +320,19 @@ def _normalize_points(points, name: str) -> np.ndarray:
     return array
 
 
+def _snap_to_interfaces(points: np.ndarray, depths: np.ndarray) -> np.ndarray:
+    """Return *points*, with those within 1e-9 m of an interface at one of *depths* on it.
+
+    They then belong to the layer below it, where a rounding error of their
+    depth could select the layer above.
+    """
+    # Rounding may swap two rows of the model.
+    tops = np.append(-np.inf, np.maximum.accumulate(depths))
+    z = points[:, 2]
+    top = tops[np.searchsorted(tops, z + 1e-9, side="right") - 1]
+    return np.column_stack([points[:, :2], np.where(z - top <= 1e-9, top, z)])
+
+
 def _normalize_source_phases(source_phase) -> tuple[tuple[str, ...], bool]:
     """Normalize source_phase while preserving list order and de-duplicating."""
     if isinstance(source_phase, str):
@@ -1119,9 +1132,8 @@ def _direct_rays(
     runs = direct_runs(ma, sz, rz, source_phase) if needs.diagnostics else None
     channel = needs.diagnostics and direct_channel(ma, sz, rz, source_phase)
     own_layer = _lone_leg_layer(ma.depths, sz, rz) if turned else -1
-    own_above = turned and ma.gradient(source_phase)[own_layer] < 0.0
     candidates = sorted(
-        ([(values[0] * (1.0 + own_above * _TIE_RTOL), None)] if own else [])
+        ([(values[0], None)] if own else [])
         + [(ray[0] * (1.0 + (not ray[1].below) * _TIE_RTOL), ray) for ray in turning],
         key=lambda candidate: candidate[0],
     )
@@ -2124,6 +2136,12 @@ def trace_rays(
     cannot be connected in the prescribed order, for example a receiver below
     the reflector of a reflected wave from above.
 
+    An interface belongs to the layer below it. A point within 1e-9 m of an
+    interface counts as a point on it, so that a rounding error of its depth
+    does not select its layer. If both points lie on the same interface, a
+    horizontal ray between them therefore runs in the layer below. For the
+    ray in the layer above, move both points up, for example by 1 mm.
+
     A layer with ``Vs`` = 0 is a fluid, such as water. It carries only P
     waves, so a wave that is an S wave in a solid needs a conversion to P
     where it enters the fluid. An itinerary, or a ``reflection`` or
@@ -2458,6 +2476,8 @@ def trace_rays(
                 replace(interaction, depth=interaction.depth * cos_dip)
                 for interaction in ordered_interactions
             )
+    sources = _snap_to_interfaces(sources, ma.depths)
+    receivers = _snap_to_interfaces(receivers, ma.depths)
 
     def _finish(columns):
         results = _column_results(columns)
@@ -2654,8 +2674,10 @@ def trace_all_direct_rays(
     phase = normalize_phase(source_phase)
     _check_velocities(velocity_df, [phase])
     requested_set = _normalize_requested(requested)
+    ma = ModelArrays.from_dataframe(velocity_df)
+    source, receiver = _snap_to_interfaces(np.array([source, receiver]), ma.depths)
     rays = _trace_one(
-        ma=ModelArrays.from_dataframe(velocity_df),
+        ma=ma,
         src=source,
         rcv=receiver,
         source_phase=phase,

@@ -23,6 +23,13 @@ where :math:`p` is the **horizontal slowness** (ray parameter) and :math:`\theta
 is the ray angle from vertical in layer :math:`k`.  A layer can also have a
 velocity that changes linearly with depth; see :ref:`gradient-layers`.
 
+An interface belongs to the layer below it.  A point within :math:`10^{-9}` m
+of an interface counts as a point on it, so that a rounding error of its depth
+does not select its layer.  If S and R lie on the same interface, a horizontal
+ray between them therefore runs in the layer below.  For the ray in the layer
+above, move both points up, for example by 1 mm.  If the layer above is faster,
+``first_arrival=True`` gives the wave that runs in it along the interface.
+
 ----
 
 Phase and polarization convention

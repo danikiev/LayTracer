@@ -327,6 +327,20 @@ def test_first_arrival_takes_the_head_wave_along_the_dipping_interface():
     assert np.any(result.branches == 1) and np.any(result.branches == -1)
 
 
+@pytest.mark.parametrize("phase, velocity", [("P", V2), ("SV", V2 / 1.8)])
+@pytest.mark.parametrize("angle, azimuth", [(5.0, 0.0), (17.0, 130.0), (35.0, -60.0)])
+def test_points_along_a_dipping_interface_lie_in_the_layer_below(angle, azimuth, phase, velocity):
+    """The rounding errors of the rotation put none of them in the water above it."""
+    model = _two_layers().assign(Vs=[0.0, V2 / 1.8])
+    dip = laytracer.LayerDip(angle, azimuth, (100.0, -50.0))
+    x, y = 70.0 * np.arange(60), 30.0 * np.arange(60)
+    points = np.column_stack([x, y, dip.vertical_depth(500.0, x, y)])
+    sources, receivers = points[:20], points[20:]
+    result = _trace(sources, receivers, model, dip, source_phase=phase)
+    distance = np.linalg.norm(receivers - sources[:, None], axis=2).ravel()
+    assert _relative(result.travel_times, distance / velocity) < 1e-14
+
+
 # -- Outputs ------------------------------------------------------------------
 
 

@@ -964,6 +964,48 @@ def test_coordinates_need_three_columns(points):
         laytracer.trace_rays(points, [600.0, 0.0, 50.0], _simple_model())
 
 
+def _around_an_interface(depths, vp, gradients=None):
+    """A model with an interface at 1000 m, where its rows from the second one on lie."""
+    model = pd.DataFrame({"Depth": depths, "Vp": vp, "Vs": np.array(vp) / 1.8})
+    model["Rho"], model["Qp"], model["Qs"] = 2400.0, 100.0, 50.0
+    return model if gradients is None else model.assign(dVp_dz=gradients)
+
+
+@pytest.mark.parametrize("first_arrival", [False, True])
+@pytest.mark.parametrize("batch", [True, False], ids=["batch", "one ray"])
+@pytest.mark.parametrize("model", [
+    _around_an_interface([0.0, 1000.0], [2000.0, 3000.0]),
+    _around_an_interface([0.0, 1000.0], [3500.0, 3000.0]),
+    _around_an_interface([0.0, 1000.0], [2000.0, 3000.0], [0.0, 0.8]),
+    # A layer of 1e-9 m or less does not count, and rounding may swap two rows.
+    _around_an_interface([0.0, 1000.0, 1000.0 + 2e-10], [2000.0, 4000.0, 3000.0]),
+    _around_an_interface([0.0, 1000.0 + 2e-10, 1000.0], [2000.0, 4000.0, 3000.0]),
+], ids=["slow over fast", "fast over slow", "gradient", "thin layer", "swapped rows"])
+def test_rounding_errors_of_points_on_an_interface(model, batch, first_arrival, monkeypatch):
+    """The points still belong to the layer below it, so no output changes."""
+    if not batch:
+        monkeypatch.setattr(laytracer.api, "can_trace", lambda *args: False)
+    errors = np.array([-7e-10, -np.spacing(1000.0), 0.0, np.spacing(1000.0), 7e-10])
+
+    def trace(depths):
+        sources = np.column_stack([np.zeros(5), np.zeros(5), depths])
+        return laytracer.trace_rays(
+            sources, sources + [4000.0, 0.0, 0.0], model, first_arrival=first_arrival,
+            requested=TRACE_OUTPUTS, verbose=False,
+        )
+
+    expected, result = trace(np.full(5, model["Depth"].max())), trace(1000.0 + errors)
+    _assert_same_trace(result, expected)
+    np.testing.assert_array_equal(result.branches, expected.branches)
+    if "dVp_dz" not in model:
+        fastest = max(3000.0, model["Vp"][0]) if first_arrival else 3000.0
+        np.testing.assert_allclose(result.travel_times, 4000.0 / fastest, rtol=1e-12)
+        # A point farther away belongs to the layer above.
+        if not first_arrival:
+            above = trace(np.full(5, 1000.0 - 2e-9)).travel_times
+            np.testing.assert_allclose(above, 4000.0 / model["Vp"][0], rtol=1e-12)
+
+
 def test_reflector_at_or_above_depth_zero():
     """Only the top of the model is the surface, wherever its depth is."""
     model = _simple_model()

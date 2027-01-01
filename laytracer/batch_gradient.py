@@ -134,8 +134,7 @@ def _own_layers(lines: _Lines, z_a: np.ndarray, z_b: np.ndarray, h: np.ndarray) 
 
     *h* has the thickness of the layers between the endpoints.
     """
-    z = np.where(np.abs(z_a - z_b) <= _THIN, np.minimum(z_a, z_b), 0.5 * (z_a + z_b))
-    return np.where(np.count_nonzero(h, axis=0) > 1, -1, lines.layer(z))
+    return np.where(np.count_nonzero(h, axis=0) > 1, -1, lines.layer(0.5 * (z_a + z_b)))
 
 
 def _leg_times(h, va, vb, g, ca, cb) -> list[np.ndarray]:
@@ -675,8 +674,7 @@ def trace_turning_rays(
     rays = [np.concatenate(both) for both in zip(found_below, found_above)]
     ray, time = rays[0], rays[-1]
     time = time * (1.0 + (np.arange(len(ray)) >= len(found_below[0])) * _TIE_RTOL)
-    arc_above = (own >= 0) & (lines.g[own] < 0.0)
-    own_time = columns["tt"][pairs] * (1.0 + arc_above * _TIE_RTOL)
+    own_time = columns["tt"][pairs]
     n_rays = np.isfinite(own_time) + np.bincount(ray, minlength=len(pairs))
     order = np.lexsort((time, ray))
     first = order[np.diff(ray[order], prepend=-1) != 0]

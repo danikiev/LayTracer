@@ -138,7 +138,7 @@ def test_endpoint_a_rounding_error_beyond_an_interface(beyond, phase, end):
     (300.0, np.nextafter(300.0, 0.0)), (np.nextafter(300.0, 0.0), 300.0),
 ])
 def test_horizontal_ray_between_both_sides_of_an_interface(z_src, z_rcv, phase):
-    """Rounding puts one endpoint above the interface: the ray runs in the upper layer."""
+    """Rounding puts one endpoint above the interface: the ray runs in the lower layer."""
     model = pd.DataFrame({
         "Depth": [0.0, 300.0], "Vp": [2000.0, 5000.0], "Vs": [1100.0, 2800.0],
     })
@@ -146,14 +146,14 @@ def test_horizontal_ray_between_both_sides_of_an_interface(z_src, z_rcv, phase):
                     source_phase=phase, requested={"travel_times", "sensitivities"})
     sensitivity = result.sensitivities[0]
     if phase == "P":
-        velocity, layers = 2000.0, sensitivity.vp_layer_indices
+        velocity, layers = 5000.0, sensitivity.vp_layer_indices
         derivative = sensitivity.dtravel_time_dvp
     else:
-        velocity, layers = 1100.0, sensitivity.vs_layer_indices
+        velocity, layers = 2800.0, sensitivity.vs_layer_indices
         derivative = sensitivity.dtravel_time_dvs
     assert sensitivity.valid
     np.testing.assert_allclose(result.travel_times, [1000.0 / velocity], rtol=1e-14)
-    np.testing.assert_array_equal(layers, [0])
+    np.testing.assert_array_equal(layers, [1])
     np.testing.assert_allclose(derivative, [-1000.0 / velocity**2], rtol=1e-14)
     assert sensitivity.ray_parameter == pytest.approx(1.0 / velocity, rel=1e-14)
     np.testing.assert_allclose(

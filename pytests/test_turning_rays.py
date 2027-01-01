@@ -485,6 +485,16 @@ def test_a_ray_that_ends_at_an_interface_is_found_once(model, z_src, layer, erro
     np.testing.assert_allclose(rays.travel_times, inside.travel_times, atol=1e-6)
 
 
+def test_all_rays_between_points_a_rounding_error_above_an_interface():
+    """One runs along the top of the layer below it, and one turns in the layer above it."""
+    model = _model([0, 1000], [3000, 2700], [-0.5, 0.0])
+    on, above = (_all_rays([0.0, 0.0, depth], [3000.0, 0.0, depth], model)
+                 for depth in (1000.0, np.nextafter(1000.0, 0.0)))
+    assert on.turning_layers.tolist() == above.turning_layers.tolist() == [-1, 0]
+    assert on.travel_times[0] == pytest.approx(3000.0 / 2700.0, rel=1e-14)
+    np.testing.assert_array_equal(above.travel_times, on.travel_times)
+
+
 @pytest.mark.parametrize("error", [2e-10, -2e-10])
 def test_a_turning_ray_that_ends_a_rounding_error_from_an_interface(error):
     """Its outputs are those of a ray that ends on the interface."""
@@ -504,15 +514,22 @@ def test_a_turning_ray_that_ends_a_rounding_error_from_an_interface(error):
 @pytest.mark.parametrize("error", [5e-10, -5e-10, 2e-9, -2e-9])
 @pytest.mark.parametrize("distance", [-1.0, -0.01, 0.01, 1.0])
 def test_a_ray_that_is_almost_horizontal_next_to_an_interface(distance, error):
-    """Its time is that of a receiver on the interface, also if a leg is too thin to be traced.
-
-    The ray to the receiver on the interface is horizontal there at the offset 3000 m.
-    """
+    """Its time is that of a receiver on the interface, where the ray at 3000 m is horizontal."""
     model = _model([0, 1000], [2000, 2500], [0.5, 0.8])
     near, on = (_all_rays([0.0, 0.0, 0.0], [3000.0 + distance, 0.0, depth], model)
                 for depth in (1000.0 + error, 1000.0))
     assert len(near.travel_times) == len(on.travel_times) == 1
     np.testing.assert_allclose(near.travel_times, on.travel_times, rtol=0.0, atol=1e-12)
+
+
+@pytest.mark.parametrize("offset", [1.0, 10.0, 100.0])
+def test_time_in_a_leg_that_is_too_thin_for_the_path(offset):
+    """An almost horizontal ray runs far between two depths that differ by 8e-10 m."""
+    model = _model([0, 1000], [2000, 2500], [0.5, 0.8])
+    near, level = (_all_rays([0.0, 0.0, 999.999999], [offset, 0.0, depth], model)
+                   for depth in (999.999999 + 8e-10, 999.999999))
+    assert near.turning_layers.tolist() == level.turning_layers.tolist() == [1]
+    np.testing.assert_allclose(near.travel_times, level.travel_times, rtol=0.0, atol=1e-13)
 
 
 @pytest.mark.parametrize("model, depth, offset, rays", TABLE_RAYS)

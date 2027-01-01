@@ -586,9 +586,9 @@ def test_endpoint_a_rounding_error_from_an_interface_of_gradient_layers(error, z
 
 
 @pytest.mark.parametrize("reverse", [False, True])
-@pytest.mark.parametrize("gradient, method", [(-1.0, "arc"), (0.0, "q_newton")])
+@pytest.mark.parametrize("gradient, method", [(-1.0, "turning"), (0.0, "arc")])
 def test_level_endpoints_on_both_sides_of_an_interface(gradient, method, reverse):
-    """Rounding puts one endpoint above the interface: the ray runs in the upper layer."""
+    """Rounding puts one endpoint above the interface: both count as on it."""
     model = pd.DataFrame({
         "Depth": [0.0, 300.0], "Vp": [3000.0, 2200.0], "Vs": [1700.0, 1250.0],
         "dVp_dz": [gradient, 0.5], "dVs_dz": [0.5 * gradient, 0.3],
@@ -602,7 +602,7 @@ def test_level_endpoints_on_both_sides_of_an_interface(gradient, method, reverse
                       requested=names + ["sensitivities", "diagnostics"])
 
     result = trace(above, 300.0 + 2e-10) if reverse else trace(300.0 + 2e-10, above)
-    expected = trace(above, above)
+    expected = trace(300.0, 300.0)
     assert result.diagnostics[0].method == expected.diagnostics[0].method == method
     assert result.diagnostics[0].n_rays == expected.diagnostics[0].n_rays
     for name in names:

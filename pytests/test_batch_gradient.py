@@ -118,9 +118,16 @@ def test_vertical_rays_agree_with_the_code_for_one_ray(kind):
             assert np.nanmin(result.endpoint_cosines[vertical]) == 1.0
 
 
-def test_vertical_rays_that_end_next_to_an_interface():
-    """The edge of their family is the arc that turns at the boundary of their layer."""
-    model = _frame([0.0, 1000.0, 2500.0], [2000.0, 2600.0, 3000.0], [0.5, -0.4, 0.0])
+@pytest.mark.parametrize("thin", [0.0, 5e-10])
+def test_vertical_rays_that_end_next_to_an_interface(thin):
+    """The edge of their family is the arc that turns at the boundary of their layer.
+
+    The thickness *thin* (m) of the next layer is so small that the layer does not count.
+    """
+    model = _frame(
+        [0.0, 1000.0, 1000.0 + thin, 2500.0], [2000.0, 2600.0, 2600.0, 3000.0],
+        [0.5, 0.0, -0.4, 0.0],
+    )
     receivers = [[0.0, 0.0, 1000.0 + error] for error in (-1e-4, -5e-10, 0.0, 5e-10)]
     result = _assert_agrees_with_one_ray([0.0, 0.0, 300.0], receivers, model)["P"]
     edges = np.array([record.branch_edge_distance for record in result.diagnostics])
@@ -193,7 +200,7 @@ def test_no_ray_is_missed_next_to_a_caustic():
     np.testing.assert_allclose(edges, caustic * distance[3:], atol=1e-8)
 
 
-@pytest.mark.parametrize("height", [5e-10, 5e-12])
+@pytest.mark.parametrize("height", [2e-9, 1e-7])
 def test_a_branch_whose_offsets_are_all_equal(height):
     """Its turning layer ends at this *height* (m) below the receiver.
 
@@ -263,7 +270,7 @@ def test_the_rays_turn_at_the_faster_endpoint_without_an_edge(error, faster):
 def test_two_rays_with_the_same_time(trace):
     """In a symmetric channel, the ray that turns below the endpoints comes before its twin.
 
-    Rounding errors of the depths put an endpoint on the axis into the upper or the lower layer.
+    An endpoint on the axis belongs to the lower layer, also with a rounding error of its depth.
     """
     model = _frame([0.0, 1000.0], [3000.0, 2600.0], [-0.4, 0.4])
     x, names = np.linspace(3000.0, 8000.0, 300), ["travel_times", "turning_layers"]
@@ -305,9 +312,9 @@ def test_two_waves_along_interfaces_with_the_same_time(trace, numbers, monkeypat
         np.cumsum([0.0, 500.0, *h, *h[::-1]]), [5000.0, *v, *(v + g * h)[::-1], 5000.0],
         [0.0, *g, *-g[::-1], 0.0],
     )
-    # Both endpoints are a rounding error above an interface where the velocity has such an error.
+    # Both endpoints are just above an interface where the velocity has a rounding error.
     models = [_frame([0.0, 1000.0], [2600.1, 2600.1 + 1e-11], [0.0, g]) for g in (0.0, -0.5)]
-    depth = np.nextafter(1000.0, 0.0)
+    depth = 1000.0 - 2e-9
     for model, z_s, z_r, branch in [
         *((channel, 1240.6 - half, 1240.6 + half, 7) for half in (0.0, 30.0, 300.0)),
         *((model, depth, depth, -1) for model in models),
