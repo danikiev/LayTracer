@@ -1385,6 +1385,9 @@ all branches and returns the earliest of all rays, the ray without a turning
 point included.  In a symmetric low-velocity channel, a ray that turns above the
 endpoints and its mirror image below them have the same time.  The ray below
 then comes first, because the other one can run above the top of the model.
+Close to an interface or a fold, a ray that touches a caustic (see
+:ref:`caustics`) can have almost the same time as a ray that touches none.  The
+ray that touches none is the earlier one, and it comes first.
 Times that agree within a relative tolerance of :math:`10^{-12}` count as the
 same, so that a rounding error does not select one of the two rays.  The
 :ref:`batch solver <batch-solver>` finds the rays with strict limits for the

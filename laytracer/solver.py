@@ -28,7 +28,9 @@ _JUNCTION_RTOL = 1e-12
 # Two arrivals have the same time if they differ by less than this part of it.  Their order is then
 # fixed, so that a rounding error does not select one of them: the direct wave comes before a wave
 # along an interface, and a deeper interface before a shallower one.  Of the rays of the direct
-# wave, one that turns above both endpoints comes last.
+# wave, the one without a turning point, or the arc in the layer of both endpoints, comes first,
+# then those that touch no caustic, and then the others.  In both groups, a ray that turns below
+# both endpoints comes before one above them, and a nearer turning point before a farther one.
 _TIE_RTOL = 1e-12
 
 SOLVE_OUTPUTS = frozenset({

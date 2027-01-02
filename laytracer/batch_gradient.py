@@ -670,15 +670,19 @@ def trace_turning_rays(
     )
     solved[pairs[undecided | undecided_above]] = False
 
-    # The earliest ray of each pair; on a tie, a ray that turns above the endpoints comes last.
+    # The earliest ray of each pair; on a tie, the one of the block, then the first one in the lists
+    # that touches no caustic, and then the first of the others
     rays = [np.concatenate(both) for both in zip(found_below, found_above)]
-    ray, time = rays[0], rays[-1]
-    time = time * (1.0 + (np.arange(len(ray)) >= len(found_below[0])) * _TIE_RTOL)
+    ray, falling, time = rays[0], rays[4], rays[-1]
     own_time = columns["tt"][pairs]
     n_rays = np.isfinite(own_time) + np.bincount(ray, minlength=len(pairs))
-    order = np.lexsort((time, ray))
-    first = order[np.diff(ray[order], prepend=-1) != 0]
-    first = first[~(own_time[ray[first]] <= time[first])]
+    latest = own_time.copy()
+    np.fmin.at(latest, ray, time)
+    latest *= 1.0 + _TIE_RTOL
+    order = np.lexsort((falling, ray))
+    early = order[time[order] <= latest[ray[order]]]
+    first = early[np.diff(ray[early], prepend=-1) != 0]
+    first = first[~(own_time[ray[first]] <= latest[ray[first]])]
     for part, model, below in (
         (first[first < len(found_below[0])], lines, True),
         (first[first >= len(found_below[0])], above, False),
@@ -721,10 +725,11 @@ def _find_turning_rays(
     Returns
     -------
     rays : list of numpy.ndarray
-        One entry for each ray: its pair, its turning layer, the velocity
-        :math:`u_0`, the product :math:`g w`, whether the offset decreases
-        along the branch there, the number of iterations, the initial ray
-        parameter (s/m), and the travel time (s).
+        One entry for each ray, from the nearest turning point to the
+        farthest: its pair, its turning layer, the velocity :math:`u_0`, the
+        product :math:`g w`, whether the offset decreases along the branch
+        there, the number of iterations, the initial ray parameter (s/m), and
+        the travel time (s).
     undecided : numpy.ndarray of bool
         The pairs that stay for the code that traces one ray.
     has_branch : numpy.ndarray of bool
@@ -827,10 +832,10 @@ def _search_branches(
     Returns
     -------
     rays : tuple of numpy.ndarray
-        One entry for each ray, in the order of the branches: its branch, the
-        product :math:`g w`, whether the offset decreases along the branch
-        there, the number of iterations, the initial ray parameter (s/m), and
-        the travel time (s).
+        One entry for each ray, in the order of the branches and along each of
+        them: its branch, the product :math:`g w`, whether the offset
+        decreases along the branch there, the number of iterations, the
+        initial ray parameter (s/m), and the travel time (s).
     undecided : numpy.ndarray of bool
         The branches with a ray that this search does not find.
     """
@@ -881,7 +886,7 @@ def _search_branches(
         s_lo, s_hi = np.concatenate([s_lo, middle]), np.concatenate([middle, s_hi])
         lo, hi = np.hstack([lo, half_way]), np.hstack([half_way, hi])
     b, *ends = (np.concatenate(parts) for parts in zip(*found))
-    order = np.argsort(b, kind="stable")
+    order = np.lexsort((ends[0], b))
     b, s_lo, s_hi, x_lo, x_hi, falling = (a[order] for a in (b, *ends))
 
     # A Newton iteration for s that never leaves the interval of its ray

@@ -8,7 +8,7 @@ from dataclasses import replace
 import numpy as np
 import pandas as pd
 import pytest
-from scipy.optimize import minimize_scalar
+from scipy.optimize import brentq, minimize_scalar
 from test_batch import (
     ARRAYS,
     KINDS,
@@ -284,6 +284,111 @@ def test_two_rays_with_the_same_time(trace):
             for receiver in receivers[::50]:
                 rays = laytracer.trace_all_direct_rays(source, receiver, model, requested=names)
                 assert rays.turning_layers.tolist() == [1, 0]
+
+
+def _root(a, b):
+    return np.sqrt((a - b) * (a + b))
+
+
+_THIN_LAYER = [0.0, 1000.0, 1001.0], [3000.0, 3001.0, 2500.0], [0.001, 0.5, 0.0]
+
+
+@pytest.mark.parametrize("trace", [_trace, _one_by_one])
+@pytest.mark.parametrize("upside_down", [False, True], ids=["below", "above"])
+@pytest.mark.parametrize("model, depths, x, layers", [
+    (([0.0, 1000.0, 1200.0], [3000.0, 3000.0, 2500.0], [0.0, 0.5, 0.0]),
+     [1000.0 - 1e-5] * 2, np.linspace(5e3, 5e4, 100), [-1, 1]),
+    (_THIN_LAYER, [990.0, 1000.0],
+     _root(3001.0, 3000.99) / 0.001 - np.linspace(0.1, 20.0, 100), [-1, 1]),
+    (_THIN_LAYER, [990.0, 1000.0 - 1e-6],
+     (_root(3001.0, 3000.99) + _root(3001.0, 3001.0 - 1e-9)) / 0.001 - np.linspace(0.05, 2.0, 100),
+     [0, 1]),
+    (([0.0, 900.0, 1000.0, 1001.0], [2900.0, 3000.9, 3001.0, 2500.0], [0.0, 0.001, 0.5, 0.0]),
+     [500.0, 1000.0 - 1e-6],
+     400.0 * 2900.0 / _root(3001.0, 2900.0)
+     + (_root(3001.0, 3000.9) + _root(3001.0, 3001.0 - 1e-9)) / 0.001 - np.linspace(0.05, 2.0, 100),
+     [1, 2]),
+    (([0.0, 1000.0], [3001.0, 3000.0], [-0.001, 0.001]),
+     [1000.0 - 2e-9] * 2, np.linspace(1e2, 5e3, 100), [0, 1]),
+], ids=["constant layer", "receiver on an interface", "arc", "turning rays", "channel"])
+def test_the_ray_that_stays_nearest_to_the_endpoints_comes_first(
+    model, depths, x, layers, upside_down, trace,
+):
+    """The other ray turns just beyond the next interface; the times differ only by rounding."""
+    tops, vp, g = (np.array(values) for values in model)
+    z, layers = np.array(depths), np.array(layers)
+    if upside_down:
+        bottoms = np.append(tops[1:], 2000.0)
+        tops, vp, g = 2000.0 - bottoms[::-1], (vp + g * (bottoms - tops))[::-1], -g[::-1]
+        z, layers = 2000.0 - z, np.where(layers < 0, -1, len(g) - 1 - layers)
+    model, source = _frame(tops, vp, g), [0.0, 0.0, z[0]]
+    receivers = np.column_stack([x, np.zeros(100), np.full(100, z[1])])
+    result = trace(source, receivers, model,
+                   requested=["travel_times", "turning_layers", "diagnostics"])["P"]
+    assert [record.n_rays for record in result.diagnostics] == [2] * 100
+    assert result.turning_layers.tolist() == [layers[0]] * 100
+    for receiver in receivers[::20]:
+        rays = laytracer.trace_all_direct_rays(
+            source, receiver, model, requested=["travel_times", "turning_layers"])
+        assert rays.turning_layers.tolist() == layers.tolist()
+        np.testing.assert_allclose(*rays.travel_times, rtol=1e-12)
+
+
+@pytest.mark.parametrize("trace", [_trace, _one_by_one])
+@pytest.mark.parametrize("edge", ["fold", "interface"])
+def test_the_ray_that_touches_no_caustic_comes_first_next_to_the_smallest_offset(trace, edge):
+    """The offset of the rays that turn in the third layer decreases to a fold or an interface."""
+    def offset(t):
+        """Offset of the ray with the turning velocity sqrt(3050^2 + t^2)."""
+        return 4.0 * (np.sqrt(550.0**2 + t * t) - t) + 600.0 * 3050.0 / t + 8.0 * t
+
+    depths, vp, g = [0.0, 100.0, 400.0], [3000.0, 3050.0, 3050.0], [0.5, 0.0, 0.25]
+    if edge == "fold":
+        smallest = minimize_scalar(offset, bounds=(1e2, 2e3), method="bounded").fun
+        x = smallest + np.linspace(1e-7, 2e-6, 20)
+    else:
+        depths, vp, g = depths + [450.0], vp + [3062.5], g + [0.01]
+        x = offset(_root(3062.5, 3050.0)) + np.linspace(1e-3, 5e-2, 20)
+    model = _frame(depths, vp, g)
+    receivers = np.column_stack([x, np.zeros((20, 2))])
+    result = trace(
+        [0.0, 0.0, 0.0], receivers, model,
+        requested=["travel_times", "turning_layers", "kmah_indices", "diagnostics"])["P"]
+    assert [record.n_rays for record in result.diagnostics] == [2] * 20
+    assert result.turning_layers.tolist() == [len(depths) - 1] * 20
+    assert result.kmah_indices.tolist() == [0] * 20
+    for receiver in receivers[::4]:
+        rays = laytracer.trace_all_direct_rays([0.0, 0.0, 0.0], receiver, model,
+                                               requested=["travel_times", "kmah_indices"])
+        assert rays.kmah_indices.tolist() == [0, 1]
+        np.testing.assert_allclose(*rays.travel_times, rtol=1e-12)
+
+
+@pytest.mark.parametrize("trace", [_trace, _one_by_one])
+@pytest.mark.parametrize("model, limits", [
+    (([0.0, 10.0, 250.0], [1500.0, 2990.0, 3000.0], [0.0, 0.0, 0.25]), (6120.0, 6230.0)),
+    (([0.0, 10.0, 500.0], [1500.0, 3000.0, 3300.0], [0.0, 0.25, 0.25]), (4000.0, 5200.0)),
+], ids=["one layer", "two layers"])
+def test_the_nearest_turning_point_comes_first_where_two_travel_time_curves_cross(
+    model, limits, trace,
+):
+    """Two rays that touch no caustic have the same time at one offset of a triplication."""
+    model = _frame(*model)
+
+    def both(x):
+        """Times and ray parameters of these two rays, the nearer turning point last."""
+        rays = laytracer.trace_all_direct_rays(
+            [0.0, 0.0, 0.0], [x, 0.0, 0.0], model,
+            requested=["travel_times", "ray_parameters", "turning_layers", "kmah_indices"])
+        keep = np.flatnonzero((rays.turning_layers > 0) & (rays.kmah_indices == 0))
+        keep = keep[np.argsort(rays.ray_parameters[keep])]
+        return rays.travel_times[keep], rays.ray_parameters[keep]
+
+    x = brentq(lambda x: np.diff(both(x)[0])[0], *limits, xtol=1e-10)
+    receivers = np.column_stack([x + np.linspace(-1e-8, 1e-8, 21), np.zeros((21, 2))])
+    result = trace([0.0, 0.0, 0.0], receivers, model,
+                   requested=["travel_times", "ray_parameters"])["P"]
+    np.testing.assert_allclose(result.ray_parameters, both(x)[1][1], rtol=1e-9)
 
 
 @pytest.mark.parametrize("g", [0.001, 0.05])

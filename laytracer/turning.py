@@ -850,7 +850,10 @@ def direct_turning_rays(
 
     *own* tells whether the ray without a turning point, or the arc, between
     the two endpoints also reaches *X*.  Returns ``(travel time, branch, s,
-    iterations, initial s, piece)`` for each ray.
+    iterations, initial s, piece)`` for each ray: first those that touch no
+    caustic, and then the others.  In both groups, the rays that turn below
+    both endpoints come before those above them, from the nearest turning
+    point to the farthest.
     """
     rays = []
     ended = {"own"} if own else set()
@@ -863,7 +866,7 @@ def direct_turning_rays(
             # family that the branch continues.
             roots = [root for root in roots if root[3] > 0]
         rays.extend((branch.time(root[0]), branch, *root) for root in roots)
-    return rays
+    return sorted(rays, key=lambda ray: ray[1].kmah(ray[-1]))
 
 
 # -- Waves along interfaces and channels -------------------------------------

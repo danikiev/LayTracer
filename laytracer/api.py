@@ -1117,8 +1117,8 @@ def _direct_rays(
 
     *values* and *q* describe the ray without a turning point, or the arc
     between two endpoints in one layer, which turns if *turned*.  The turning
-    rays of :func:`~laytracer.turning.direct_turning_rays` join it.  On a
-    tie, a ray that turns above the endpoints comes last (see ``_TIE_RTOL``).
+    rays of :func:`~laytracer.turning.direct_turning_rays` join it, and come
+    after it on a tie, in the order of that function (see ``_TIE_RTOL``).
     Returns ``(values, q)`` for each ray, with the branch
     (none), the turning layer and the KMAH index appended to the per-ray
     tuple.  Unless *all_rays*, only the earliest ray is returned.  Where no
@@ -1132,16 +1132,12 @@ def _direct_rays(
     runs = direct_runs(ma, sz, rz, source_phase) if needs.diagnostics else None
     channel = needs.diagnostics and direct_channel(ma, sz, rz, source_phase)
     own_layer = _lone_leg_layer(ma.depths, sz, rz) if turned else -1
-    candidates = sorted(
-        ([(values[0], None)] if own else [])
-        + [(ray[0] * (1.0 + (not ray[1].below) * _TIE_RTOL), ray) for ray in turning],
-        key=lambda candidate: candidate[0],
-    )
-    if not all_rays:
-        candidates = candidates[:1]
+    waiting = ([(values[0], None)] if own else []) + [(ray[0], ray) for ray in turning]
 
     rays = []
-    for _, ray in candidates:
+    while waiting and (all_rays or not rays):
+        latest = min(time for time, _ in waiting) * (1.0 + _TIE_RTOL)
+        _, ray = waiting.pop([time <= latest for time, _ in waiting].index(True))
         if ray is None:
             diagnostics = values[7]
             if diagnostics is not None:
@@ -2658,11 +2654,13 @@ def trace_all_direct_rays(
     -------
     TraceResult
         One entry for each ray, sorted by travel time. If rays have the same
-        time, a ray that turns above the endpoints comes last. The
-        ``n_rays`` of the diagnostics is the number of entries. Empty where
-        no ray exists, as in a shadow zone: :func:`trace_rays` then gives the
-        reason in its diagnostics. In a model without velocity gradients,
-        the only entry is the ray of :func:`trace_rays`.
+        time, the ray without a turning point, or the arc in the layer of both
+        endpoints, comes first, then a ray with the KMAH index 0, and then a
+        ray that turns below the endpoints. The ``n_rays`` of the diagnostics
+        is the number of entries. Empty where no ray exists, as in a shadow
+        zone: :func:`trace_rays` then gives the reason in its diagnostics. In
+        a model without velocity gradients, the only entry is the ray of
+        :func:`trace_rays`.
     """
     source = np.asarray(source, dtype=float).reshape(-1)
     receiver = np.asarray(receiver, dtype=float).reshape(-1)
